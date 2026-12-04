@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  launchd LaunchAgent for the Cortex .md mirror (Mac).
+  Install:
+    sed "s#__HOME__#$HOME#g; s#__BRAIN__#$(command -v brain)#g" dev.inm1nd.cortex.mirror.plist \
+      > ~/Library/LaunchAgents/dev.inm1nd.cortex.mirror.plist
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.inm1nd.cortex.mirror.plist
+  Logs: ~/Library/Logs/cortex-mirror.log. Requires a prior `brain login`.
+  `brain` is a Node script: __BRAIN__ must resolve to a path whose shebang finds node, or
+  replace ProgramArguments with the node binary followed by the script path.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.inm1nd.cortex.mirror</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__BRAIN__</string>
+    <string>mirror</string>
+    <string>--watch</string>
+    <string>--dir</string>
+    <string>__HOME__/brain</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/cortex-mirror.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/cortex-mirror.log</string>
+</dict>
+</plist>

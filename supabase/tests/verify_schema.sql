@@ -1,0 +1,321 @@
+-- Schema contract checks for 0001_init.sql, 0002_user_defaults.sql and 0003_security_hardening.sql. Run as the database owner (postgres):
+--   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/verify_schema.sql
+-- Everything runs in one transaction and is rolled back. Any failed check raises and aborts.
+
+BEGIN;
+
+SET LOCAL search_path = public, extensions;
+
+-- Two users. auth.uid() reads request.jwt.claim.sub or request.jwt.claims depending on version.
+CREATE TEMP TABLE t_users (name text PRIMARY KEY, id uuid NOT NULL);
+INSERT INTO t_users VALUES
+  ('alice', 'a0000000-0000-4000-8000-00000000000a'),
+  ('bob',   'b0000000-0000-4000-8000-00000000000b');
+GRANT SELECT ON t_users TO authenticated;
+
+CREATE TEMP TABLE t_vec (name text PRIMARY KEY, v vector(768) NOT NULL);
+INSERT INTO t_vec
+SELECT name, (SELECT array_agg(CASE WHEN i = axis THEN 1 ELSE 0 END)::real[]::vector(768)
+              FROM generate_series(1, 768) AS i)
+FROM (VALUES ('x', 1), ('y', 2), ('z', 3)) AS axes(name, axis);
+GRANT SELECT ON t_vec TO authenticated;
+
+CREATE FUNCTION pg_temp.act_as(p_name text) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+  v_id uuid := (SELECT id FROM t_users WHERE name = p_name);
+BEGIN
+  PERFORM set_config('request.jwt.claim.sub', v_id::text, true);
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_id, 'role', 'authenticated')::text, true);
+END $$;
+
+-- ---------------------------------------------------------------- alice's data
+SELECT pg_temp.act_as('alice');
+SET LOCAL ROLE authenticated;
+
+INSERT INTO projects (key, aliases, title) VALUES
+  ('cortex', ARRAY['github.com/inm1nd/cortex'], 'Cortex'),
+  ('_shared', '{}', 'Shared'),
+  ('other', '{}', 'Other');
+
+INSERT INTO notes (project_key, slug, type, title, summary, body_md, tags, status, dedupe_key) VALUES
+  ('cortex', 'pg-pooling', 'solution', 'Postgres connection pooling',
+   'Use pgbouncer transaction mode for serverless functions', 'Pool connections with pgbouncer.',
+   ARRAY['postgres', 'pooling'], 'active', NULL),
+  ('cortex', 'vector-only', 'note', 'Unrelated heading', 'Nothing lexical here', 'Body text.',
+   '{}', 'active', NULL),
+  ('_shared', 'shared-rule', 'rule', 'Always pin dependency versions', 'Pinned versions keep builds reproducible',
+   'Pin exact versions.', ARRAY['deps'], 'active', NULL),
+  ('other', 'other-pooling', 'solution', 'Postgres pooling elsewhere', 'Pooling notes for another project',
+   'Other project.', '{}', 'active', NULL),
+  ('cortex', 'archived', 'note', 'Postgres connection pooling archived', 'Old', 'Old.', '{}', 'archived', NULL);
+
+UPDATE notes SET embedding = (SELECT v FROM t_vec WHERE name = 'x') WHERE slug = 'vector-only';
+UPDATE notes SET embedding = (SELECT v FROM t_vec WHERE name = 'y') WHERE slug = 'pg-pooling';
+
+INSERT INTO captures (client_id, source, kind, raw_text)
+VALUES ('c0000000-0000-4000-8000-000000000001', 'android', 'text', 'idea: try pg_cron retries');
+
+-- ---------------------------------------------------------------- bob's data
+SELECT pg_temp.act_as('bob');
+
+INSERT INTO projects (key, title) VALUES ('cortex', 'Bob Cortex');
+INSERT INTO notes (project_key, slug, type, title, summary, body_md, status)
+VALUES ('cortex', 'pg-pooling', 'solution', 'Postgres connection pooling (bob)', 'Bob copy', 'Bob.', 'active');
+
+-- ---------------------------------------------------------------- RLS isolation
+DO $$
+DECLARE
+  v_alice uuid := (SELECT id FROM t_users WHERE name = 'alice');
+  v_alice_note uuid;
+  v_count int;
+BEGIN
+  ASSERT (SELECT count(*) FROM notes) = 1, 'bob must see only his own note';
+  ASSERT (SELECT count(*) FROM projects) = 1, 'bob must see only his own project';
+  ASSERT (SELECT count(*) FROM captures) = 0, 'bob must not see alice captures';
+
+  UPDATE notes SET title = 'hijack' WHERE owner_id = v_alice;
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  ASSERT v_count = 0, 'bob must not update alice notes';
+
+  BEGIN
+    INSERT INTO notes (owner_id, slug, type, title) VALUES (v_alice, 'forged', 'note', 'forged');
+    RAISE EXCEPTION 'insert with a foreign owner_id must fail';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+
+  BEGIN
+    PERFORM count(*) FROM cortex_internal_config;
+    RAISE EXCEPTION 'cortex_internal_config must not be readable by authenticated';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+
+  BEGIN
+    PERFORM cortex_invoke_function('embed', '{}'::jsonb);
+    RAISE EXCEPTION 'cortex_invoke_function must not be executable by authenticated';
+  EXCEPTION WHEN insufficient_privilege THEN NULL;
+  END;
+
+  ASSERT (SELECT count(*) FROM search_notes('postgres pooling', NULL, '*')) = 1,
+    'search_notes must only return the caller''s notes';
+END $$;
+
+RESET ROLE;
+SELECT pg_temp.act_as('bob');
+DO $$
+DECLARE
+  v_alice_note uuid := (SELECT id FROM notes WHERE slug = 'pg-pooling'
+                         AND owner_id = (SELECT id FROM t_users WHERE name = 'alice'));
+  v_bob_note uuid := (SELECT id FROM notes WHERE owner_id = (SELECT id FROM t_users WHERE name = 'bob'));
+BEGIN
+  SET LOCAL ROLE authenticated;
+  BEGIN
+    INSERT INTO links (from_id, to_id, kind) VALUES (v_bob_note, v_alice_note, 'relates');
+    RAISE EXCEPTION 'cross-owner link must fail';
+  EXCEPTION WHEN foreign_key_violation THEN NULL;
+  END;
+  RESET ROLE;
+END $$;
+
+-- ---------------------------------------------------------------- search_notes ranking (alice)
+SELECT pg_temp.act_as('alice');
+SET LOCAL ROLE authenticated;
+
+DO $$
+DECLARE
+  v_first text;
+  v_slugs text[];
+BEGIN
+  -- Lexical + trigram + vector agree on pg-pooling, so RRF must put it first.
+  SELECT slug INTO v_first
+  FROM search_notes('postgres connection pooling', (SELECT v FROM t_vec WHERE name = 'y'), 'cortex')
+  LIMIT 1;
+  ASSERT v_first = 'pg-pooling', format('expected pg-pooling first, got %s', v_first);
+
+  -- Project alias resolves to `cortex`; `_shared` is included, `other` and archived are not.
+  SELECT array_agg(slug ORDER BY slug) INTO v_slugs
+  FROM search_notes('pooling OR versions', NULL, 'github.com/inm1nd/cortex');
+  ASSERT v_slugs = ARRAY['pg-pooling', 'shared-rule'], format('alias scope returned %s', v_slugs);
+
+  SELECT array_agg(slug ORDER BY slug) INTO v_slugs
+  FROM search_notes('pooling OR versions', NULL, 'cortex', false);
+  ASSERT v_slugs = ARRAY['pg-pooling'], format('include_shared=false returned %s', v_slugs);
+
+  SELECT array_agg(slug ORDER BY slug) INTO v_slugs FROM search_notes('postgres pooling', NULL, '*');
+  ASSERT v_slugs = ARRAY['other-pooling', 'pg-pooling'], format('wildcard scope returned %s', v_slugs);
+
+  SELECT array_agg(slug ORDER BY slug) INTO v_slugs
+  FROM search_notes('postgres pooling', NULL, '*', true, NULL, ARRAY['archived']);
+  ASSERT v_slugs = ARRAY['archived'], format('status filter returned %s', v_slugs);
+
+  -- Vector-only query returns the nearest note first.
+  SELECT slug INTO v_first FROM search_notes('', (SELECT v FROM t_vec WHERE name = 'x'), 'cortex') LIMIT 1;
+  ASSERT v_first = 'vector-only', format('vector search returned %s first', v_first);
+
+  -- Trigram tolerates a typo the full-text branch cannot match.
+  SELECT slug INTO v_first FROM search_notes('conection poolin', NULL, 'cortex') LIMIT 1;
+  ASSERT v_first = 'pg-pooling', format('trigram search returned %s first', v_first);
+END $$;
+
+-- ---------------------------------------------------------------- dedupe_key NULLS DISTINCT upsert
+DO $$
+BEGIN
+  INSERT INTO notes (slug, type, title, dedupe_key) VALUES ('null-a', 'note', 'A', NULL), ('null-b', 'note', 'B', NULL);
+  INSERT INTO notes (slug, type, title, dedupe_key) VALUES ('dk', 'snippet', 'First', 'repo:file.ts#fn')
+  ON CONFLICT (owner_id, dedupe_key) DO UPDATE SET title = EXCLUDED.title;
+  INSERT INTO notes (slug, type, title, dedupe_key) VALUES ('dk', 'snippet', 'Second', 'repo:file.ts#fn')
+  ON CONFLICT (owner_id, dedupe_key) DO UPDATE SET title = EXCLUDED.title;
+  ASSERT (SELECT count(*) FROM notes WHERE dedupe_key = 'repo:file.ts#fn') = 1, 'dedupe upsert duplicated';
+  ASSERT (SELECT title FROM notes WHERE dedupe_key = 'repo:file.ts#fn') = 'Second', 'dedupe upsert did not update';
+  ASSERT (SELECT count(*) FROM notes WHERE slug IN ('null-a', 'null-b')) = 2, 'NULL dedupe keys must not collide';
+
+  BEGIN
+    INSERT INTO notes (project_key, slug, type, title) VALUES ('cortex', 'pg-pooling', 'note', 'Duplicate slug');
+    RAISE EXCEPTION 'duplicate (project, slug) must fail';
+  EXCEPTION WHEN unique_violation THEN NULL;
+  END;
+  INSERT INTO notes (slug, type, title) VALUES ('unassigned-slug', 'note', 'U');
+  BEGIN
+    INSERT INTO notes (slug, type, title) VALUES ('unassigned-slug', 'note', 'U2');
+    RAISE EXCEPTION 'duplicate unassigned slug must fail';
+  EXCEPTION WHEN unique_violation THEN NULL;
+  END;
+END $$;
+
+-- ---------------------------------------------------------------- size limits
+DO $$
+BEGIN
+  INSERT INTO notes (slug, type, title, body_md) VALUES ('max-body', 'note', 'Max', repeat('a', 6000));
+  ASSERT (SELECT token_estimate FROM notes WHERE slug = 'max-body') = 1500, 'token_estimate must be ceil(bytes/4)';
+
+  BEGIN
+    INSERT INTO notes (slug, type, title, body_md) VALUES ('too-big', 'note', 'Big', repeat('a', 6001));
+    RAISE EXCEPTION '6001-byte body must fail';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+
+  BEGIN
+    -- 3001 Cyrillic chars = 6002 bytes: the limit is bytes, not characters.
+    INSERT INTO notes (slug, type, title, body_md) VALUES ('too-big-ru', 'note', 'Big', repeat('я', 3001));
+    RAISE EXCEPTION '6002-byte Cyrillic body must fail';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+
+  INSERT INTO attachments (note_id, storage_path, filename, mime, bytes, status)
+  SELECT id, auth.uid()::text || '/max.pdf', 'max.pdf', 'application/pdf', 26214400, 'ready' FROM notes WHERE slug = 'max-body';
+
+  BEGIN
+    INSERT INTO attachments (storage_path, filename, mime, bytes) VALUES (auth.uid()::text || '/big.pdf', 'big.pdf', 'application/pdf', 26214401);
+    RAISE EXCEPTION '25 MB + 1 attachment must fail';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+
+  BEGIN
+    INSERT INTO attachments (storage_path, filename, mime, bytes) VALUES (auth.uid()::text || '/empty.txt', 'empty.txt', 'text/plain', 0);
+    RAISE EXCEPTION 'empty attachment must fail';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+END $$;
+
+-- ---------------------------------------------------------------- versioning
+DO $$
+DECLARE
+  v_id uuid := (SELECT id FROM notes WHERE slug = 'pg-pooling');
+  v_hash text := (SELECT content_hash FROM notes WHERE slug = 'pg-pooling');
+  v_count int;
+BEGIN
+  ASSERT (SELECT version FROM notes WHERE id = v_id) = 1, 'new note must start at version 1';
+  ASSERT v_hash = encode(digest('Postgres connection pooling' || E'\n'
+    || 'Use pgbouncer transaction mode for serverless functions' || E'\n'
+    || 'Pool connections with pgbouncer.', 'sha256'), 'hex'), 'content_hash must be sha256 of title/summary/body';
+
+  UPDATE notes SET body_md = 'Pool connections with pgbouncer or supavisor.' WHERE id = v_id AND version = 1;
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  ASSERT v_count = 1, 'update at expected version must apply';
+  ASSERT (SELECT version FROM notes WHERE id = v_id) = 2, 'content update must bump version';
+  ASSERT (SELECT content_hash FROM notes WHERE id = v_id) <> v_hash, 'content update must refresh content_hash';
+  ASSERT (SELECT embedding IS NULL FROM notes WHERE id = v_id), 'content update must clear the stale embedding';
+
+  UPDATE notes SET body_md = 'lost update' WHERE id = v_id AND version = 1;
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  ASSERT v_count = 0, 'update at a stale version must not apply';
+
+  UPDATE notes SET embedding = (SELECT v FROM t_vec WHERE name = 'z') WHERE id = v_id;
+  ASSERT (SELECT version FROM notes WHERE id = v_id) = 2, 'embedding write must not bump version';
+
+  UPDATE notes SET version = 99, tags = ARRAY['x'] WHERE id = v_id;
+  ASSERT (SELECT version FROM notes WHERE id = v_id) = 3, 'callers cannot set version directly';
+END $$;
+
+-- ---------------------------------------------------------------- captures, links, settings, FKs
+DO $$
+DECLARE
+  v_a uuid := (SELECT id FROM notes WHERE slug = 'pg-pooling');
+  v_b uuid := (SELECT id FROM notes WHERE slug = 'shared-rule');
+BEGIN
+  INSERT INTO captures (client_id, source, kind, raw_text)
+  VALUES ('c0000000-0000-4000-8000-000000000001', 'android', 'text', 'resend')
+  ON CONFLICT (owner_id, client_id) DO NOTHING;
+  ASSERT (SELECT count(*) FROM captures) = 1, 'client_id resend must be idempotent';
+
+  BEGIN
+    INSERT INTO captures (client_id, source, kind) VALUES (gen_random_uuid(), 'mac', 'text');
+    RAISE EXCEPTION 'text capture without raw_text must fail';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+
+  INSERT INTO links (from_id, to_id, kind, created_by) VALUES (v_a, v_b, 'relates', 'llm');
+  BEGIN
+    INSERT INTO links (from_id, to_id, kind) VALUES (v_a, v_a, 'relates');
+    RAISE EXCEPTION 'self link must fail';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+
+  INSERT INTO settings DEFAULT VALUES;
+  ASSERT (SELECT triage_provider = 'anthropic' AND triage_model = 'claude-opus-5-5' AND triage_effort = 'low'
+                 AND transcribe_model = 'gemini-2.5-flash' AND embed_model = 'gemini-embedding-001'
+                 AND audio_retention_days = 30 FROM settings), 'settings defaults drifted';
+
+  DELETE FROM projects WHERE key = 'other';
+  ASSERT (SELECT project_key IS NULL AND owner_id = auth.uid() FROM notes WHERE slug = 'other-pooling'),
+    'deleting a project must unassign its notes and keep owner_id';
+END $$;
+
+RESET ROLE;
+
+-- Webhooks are skipped when functions_base_url is not configured.
+DO $$
+BEGIN
+  DELETE FROM cortex_internal_config WHERE key = 'functions_base_url';
+  ASSERT cortex_invoke_function('embed', '{}'::jsonb) IS NULL, 'webhook must be skipped without functions_base_url';
+  ASSERT cortex_retry_stuck_captures() = 0, 'retry job must be a no-op without functions_base_url';
+END $$;
+
+-- New auth users get settings + `_shared`; ensure_user_defaults() is idempotent and owner-scoped.
+INSERT INTO auth.users (id, aud, role, email)
+VALUES ('c0000000-0000-4000-8000-00000000000c', 'authenticated', 'authenticated', 'carol@verify.invalid');
+INSERT INTO t_users VALUES ('carol', 'c0000000-0000-4000-8000-00000000000c');
+SELECT pg_temp.act_as('carol');
+SET LOCAL ROLE authenticated;
+DO $$
+BEGIN
+  ASSERT (SELECT count(*) FROM settings) = 1, 'auth user trigger must create settings';
+  ASSERT (SELECT title = 'Shared' AND summary = 'Cross-project reusable knowledge' FROM projects WHERE key = '_shared'),
+    'auth user trigger must create the _shared project';
+  PERFORM ensure_user_defaults();
+  PERFORM ensure_user_defaults();
+  ASSERT (SELECT count(*) FROM projects) = 1 AND (SELECT count(*) FROM settings) = 1,
+    'ensure_user_defaults must be idempotent';
+END $$;
+RESET ROLE;
+DO $$
+BEGIN
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  PERFORM set_config('request.jwt.claims', '', true);
+  PERFORM ensure_user_defaults();
+  RAISE EXCEPTION 'ensure_user_defaults without a user must fail';
+EXCEPTION WHEN invalid_authorization_specification THEN NULL;
+END $$;
+
+SELECT 'verify_schema: all checks passed' AS result;
+
+ROLLBACK;

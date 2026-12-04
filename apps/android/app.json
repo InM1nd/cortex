@@ -1,0 +1,85 @@
+{
+  "expo": {
+    "name": "Cortex",
+    "slug": "cortex",
+    "scheme": "cortex",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#0B0D10",
+    "android": {
+      "package": "dev.cortex.app",
+      "softwareKeyboardLayoutMode": "resize",
+      "adaptiveIcon": {
+        "backgroundColor": "#0B0D10"
+      },
+      "permissions": [
+        "android.permission.RECORD_AUDIO"
+      ],
+      "versionCode": 1
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-status-bar",
+        {}
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Cortex записывает голосовые заметки."
+        }
+      ],
+      "expo-sqlite",
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Cortex прикрепляет фото к заметкам.",
+          "cameraPermission": false
+        }
+      ],
+      "expo-quick-actions",
+      [
+        "expo-share-intent",
+        {
+          "androidIntentFilters": [
+            "text/*",
+            "image/*",
+            "*/*"
+          ],
+          "androidMultiIntentFilters": [
+            "image/*",
+            "*/*"
+          ],
+          "disableIOS": true
+        }
+      ],
+      [
+        "react-native-android-widget",
+        {
+          "widgets": [
+            {
+              "name": "CortexWidget",
+              "label": "Cortex",
+              "description": "Голос или текст в один тап",
+              "minWidth": "110dp",
+              "minHeight": "40dp",
+              "targetCellWidth": 4,
+              "targetCellHeight": 1,
+              "maxResizeHeight": "110dp",
+              "resizeMode": "horizontal|vertical",
+              "updatePeriodMillis": 0
+            }
+          ]
+        }
+      ],
+      "./plugins/withQuickSettingsTile.js",
+      "./plugins/withReleaseSigning.js",
+      "./plugins/withApkUpdater.js"
+    ],
+    "experiments": {
+      "typedRoutes": false
+    }
+  }
+}

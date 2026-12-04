@@ -1,0 +1,76 @@
+import type { Embedder } from "../_shared/llm/types.ts";
+import { EmbedWebhookSchema } from "../_shared/schemas.ts";
+import type { CortexStore } from "../_shared/store.ts";
+import {
+  json,
+  PAYLOAD_TOO_LARGE,
+  payloadTooLarge,
+  readJson,
+  verifyWebhookSecret,
+} from "../_shared/supabase.ts";
+
+export interface EmbedDeps {
+  store: CortexStore;
+  embedder: Embedder | null;
+}
+
+export type EmbedOutcome = { status: "not_found" | "stale" | "skipped" | "embedded" };
+
+export function noteEmbeddingText(
+  note: { title: string; summary: string; tags: string[]; body_md: string },
+): string {
+  return `${note.title}\n${note.summary}\n${note.tags.join(" ")}\n\n${note.body_md}`.slice(0, 8000);
+}
+
+export async function embedNote(noteId: string, deps: EmbedDeps): Promise<EmbedOutcome> {
+  if (!deps.embedder) return { status: "skipped" };
+  const note = await deps.store.getNoteById(noteId);
+  if (!note) return { status: "not_found" };
+  const settings = await deps.store.getSettings(note.owner_id);
+  const embedding = await deps.embedder.embedText(noteEmbeddingText(note), {
+    taskType: "RETRIEVAL_DOCUMENT",
+    model: settings.embed_model,
+  });
+  // A newer edit re-triggers this function, so losing the race just means skipping the write.
+  const stored = await deps.store.setNoteEmbedding(note.id, note.content_hash, embedding);
+  return { status: stored ? "embedded" : "stale" };
+}
+
+export async function embedAttachment(attachmentId: string, deps: EmbedDeps): Promise<EmbedOutcome> {
+  if (!deps.embedder) return { status: "skipped" };
+  const attachment = await deps.store.getAttachment(attachmentId);
+  if (!attachment) return { status: "not_found" };
+  if (attachment.status !== "ready") return { status: "skipped" };
+  const settings = await deps.store.getSettings(attachment.owner_id);
+  const embedding = await deps.embedder.embedText(
+    `${attachment.filename}\n${attachment.summary ?? ""}\n\n${attachment.extracted_text ?? ""}`.slice(
+      0,
+      8000,
+    ),
+    { taskType: "RETRIEVAL_DOCUMENT", model: settings.embed_model },
+  );
+  await deps.store.updateAttachment(attachment.id, { embedding });
+  return { status: "embedded" };
+}
+
+export interface HttpDeps extends EmbedDeps {
+  webhookSecret: string | undefined;
+  background(task: Promise<unknown>): void;
+}
+
+export function createEmbedHandler(deps: HttpDeps): (req: Request) => Promise<Response> {
+  return async (req) => {
+    if (req.method !== "POST") return json({ error: "method not allowed" }, 405);
+    if (!verifyWebhookSecret(req, deps.webhookSecret)) return json({ error: "unauthorized" }, 401);
+    const raw = await readJson(req);
+    if (raw === PAYLOAD_TOO_LARGE) return payloadTooLarge();
+    const body = EmbedWebhookSchema.safeParse(raw);
+    if (!body.success) return json({ error: "expected { note_id } or { attachment_id }" }, 400);
+    if (!deps.embedder) return json({ error: "GEMINI_API_KEY is not configured" }, 503);
+    const task = "note_id" in body.data
+      ? embedNote(body.data.note_id, deps)
+      : embedAttachment(body.data.attachment_id, deps);
+    deps.background(task);
+    return json({ accepted: true }, 202);
+  };
+}

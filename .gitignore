@@ -8,3 +8,19 @@ build/
 .DS_Store
 *.log
 supabase/.temp/
+
+# Secrets and signing material: never commit (CI reads them from GitHub Actions secrets)
+*.keystore
+*.jks
+*.key
+*.pem
+*.p12
+*.pfx
+tauri-updater.key*
+google-services.json
+
+# Native build output
+apps/android/android/
+apps/android/ios/
+apps/mac/src-tauri/target/
+apps/mac/src-tauri/gen/

@@ -1,0 +1,247 @@
+import { z } from "zod";
+import {
+  SHARED_PROJECT_KEY,
+  SearchNoteResultSchema,
+  type NoteStatus,
+  type NoteType,
+  type PromotionStatus,
+  type Tables,
+  type TablesUpdate,
+} from "@cortex/core";
+import type { CortexClient } from "./supabase";
+import type { AcceptApi } from "./accept";
+import { promotionTargets, type PromotionTargets } from "./promotion";
+
+export interface FeedFilter {
+  query: string;
+  /** null = all projects */
+  project: string | null;
+  type: NoteType | null;
+  includeArchived: boolean;
+}
+
+export interface FeedNote {
+  id: string;
+  project_key: string | null;
+  slug: string;
+  type: NoteType;
+  title: string;
+  summary: string;
+  status: NoteStatus;
+  stale: boolean;
+  token_estimate: number;
+  tags: string[];
+  updated_at: string;
+  attachment_count: number;
+  promotion: { status: PromotionStatus; card_status: string | null } | null;
+}
+
+export type NoteRow = Omit<Tables<"notes">, "fts" | "embedding">;
+export type AttachmentRow = Pick<
+  Tables<"attachments">,
+  "id" | "filename" | "mime" | "bytes" | "summary" | "status" | "storage_path" | "error"
+>;
+export type PromotionRow = Pick<
+  Tables<"promotions">,
+  "id" | "environment_key" | "status" | "card_status" | "error" | "created_at"
+>;
+export interface LinkedNote {
+  id: string;
+  title: string;
+  kind: string;
+  direction: "out" | "in";
+}
+
+export interface NoteDetail {
+  note: NoteRow;
+  attachments: AttachmentRow[];
+  links: LinkedNote[];
+  promotions: PromotionRow[];
+}
+
+export type ProjectRow = Pick<Tables<"projects">, "key" | "title" | "aliases">;
+
+const NOTE_COLUMNS =
+  "id, owner_id, project_key, slug, type, title, summary, body_md, tags, status, origin, capture_id, source, stale, dedupe_key, content_hash, token_estimate, version, created_at, updated_at";
+const FEED_COLUMNS =
+  "id, project_key, slug, type, title, summary, status, stale, token_estimate, tags, updated_at, attachments(count), promotions(status, card_status, created_at)";
+
+const ACTIVE_STATUSES: NoteStatus[] = ["inbox", "proposed", "draft", "active"];
+
+function check<T>(result: { data: T | null; error: { message: string } | null }): T {
+  if (result.error) throw new Error(result.error.message);
+  if (result.data === null) throw new Error("пустой ответ сервера");
+  return result.data;
+}
+
+interface FeedRowRaw {
+  id: string;
+  project_key: string | null;
+  slug: string;
+  type: NoteType;
+  title: string;
+  summary: string;
+  status: NoteStatus;
+  stale: boolean;
+  token_estimate: number;
+  tags: string[];
+  updated_at: string;
+  attachments: { count: number }[];
+  promotions: { status: PromotionStatus; card_status: string | null; created_at: string }[];
+}
+
+function toFeedNote(row: FeedRowRaw): FeedNote {
+  const latest = [...row.promotions].sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+  const { attachments, promotions: _promotions, ...rest } = row;
+  return {
+    ...rest,
+    attachment_count: attachments[0]?.count ?? 0,
+    promotion: latest ? { status: latest.status, card_status: latest.card_status } : null,
+  };
+}
+
+const SearchResponseSchema = z.object({ results: z.array(SearchNoteResultSchema) });
+
+export async function fetchFeed(client: CortexClient, filter: FeedFilter): Promise<FeedNote[]> {
+  const statuses: NoteStatus[] = filter.includeArchived ? [...ACTIVE_STATUSES, "archived"] : ACTIVE_STATUSES;
+  const query = filter.query.trim();
+
+  if (query) {
+    const { data, error } = await client.functions.invoke<unknown>("search", {
+      body: {
+        mode: "search",
+        query,
+        project_key: filter.project,
+        include_shared: filter.project === null || filter.project === SHARED_PROJECT_KEY,
+        types: filter.type ? [filter.type] : undefined,
+        statuses,
+        limit: 50,
+      },
+    });
+    if (error) throw new Error(error.message);
+    const ids = SearchResponseSchema.parse(data).results.map((row) => row.id);
+    if (ids.length === 0) return [];
+    const rows = check(await client.from("notes").select(FEED_COLUMNS).in("id", ids));
+    const byId = new Map(rows.map((row) => [row.id, toFeedNote(row)]));
+    return ids.flatMap((id) => byId.get(id) ?? []);
+  }
+
+  let request = client.from("notes").select(FEED_COLUMNS).in("status", statuses);
+  if (filter.project !== null) request = request.eq("project_key", filter.project);
+  if (filter.type !== null) request = request.eq("type", filter.type);
+  const rows = check(await request.order("updated_at", { ascending: false }).limit(100));
+  return rows.map(toFeedNote);
+}
+
+export async function fetchNoteDetail(client: CortexClient, id: string): Promise<NoteDetail> {
+  const [note, attachments, links, promotions] = await Promise.all([
+    client.from("notes").select(NOTE_COLUMNS).eq("id", id).single(),
+    client
+      .from("attachments")
+      .select("id, filename, mime, bytes, summary, status, storage_path, error")
+      .eq("note_id", id)
+      .order("created_at"),
+    client.from("links").select("from_id, to_id, kind").or(`from_id.eq.${id},to_id.eq.${id}`),
+    client
+      .from("promotions")
+      .select("id, environment_key, status, card_status, error, created_at")
+      .eq("note_id", id)
+      .order("created_at", { ascending: false }),
+  ]);
+  const linkRows = check(links);
+  const otherIds = [...new Set(linkRows.map((link) => (link.from_id === id ? link.to_id : link.from_id)))];
+  const titles = new Map<string, string>();
+  if (otherIds.length > 0) {
+    for (const row of check(await client.from("notes").select("id, title").in("id", otherIds))) {
+      titles.set(row.id, row.title);
+    }
+  }
+  return {
+    note: check(note),
+    attachments: check(attachments),
+    promotions: check(promotions),
+    links: linkRows.flatMap((link): LinkedNote[] => {
+      const out = link.from_id === id;
+      const other = out ? link.to_id : link.from_id;
+      const title = titles.get(other);
+      return title === undefined ? [] : [{ id: other, title, kind: link.kind, direction: out ? "out" : "in" }];
+    }),
+  };
+}
+
+/** Optimistic concurrency: `null` means someone else changed the note since `version`. */
+export async function updateNote(
+  client: CortexClient,
+  id: string,
+  version: number,
+  patch: TablesUpdate<"notes">,
+): Promise<NoteRow | null> {
+  const { data, error } = await client
+    .from("notes")
+    .update(patch)
+    .eq("id", id)
+    .eq("version", version)
+    .select(NOTE_COLUMNS)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return data;
+}
+
+export async function listProjects(client: CortexClient): Promise<ProjectRow[]> {
+  return check(await client.from("projects").select("key, title, aliases").order("key"));
+}
+
+export async function addProject(client: CortexClient, key: string, title: string): Promise<ProjectRow> {
+  const cleanKey = key.trim();
+  if (!cleanKey) throw new Error("Укажите ключ проекта");
+  return check(
+    await client
+      .from("projects")
+      .insert({ key: cleanKey, title: title.trim() || cleanKey })
+      .select("key, title, aliases")
+      .single(),
+  );
+}
+
+export async function loadPromotionTargets(client: CortexClient, projectKey: string | null): Promise<PromotionTargets> {
+  if (!projectKey) return promotionTargets(null, [], []);
+  const [environments, holders] = await Promise.all([
+    client.from("tandem_environments").select("environment_key, label, last_seen"),
+    client.from("project_environments").select("project_key, environment_key, last_seen").eq("project_key", projectKey),
+  ]);
+  return promotionTargets(projectKey, check(environments), check(holders));
+}
+
+export async function createPromotion(
+  client: CortexClient,
+  note: Pick<NoteRow, "id" | "project_key">,
+  environmentKey: string,
+): Promise<void> {
+  const { error } = await client
+    .from("promotions")
+    .insert({ note_id: note.id, environment_key: environmentKey, project_key: note.project_key, status: "pending" });
+  if (error) throw new Error(error.message);
+}
+
+export async function openAttachmentUrl(client: CortexClient, storagePath: string): Promise<string> {
+  const { data, error } = await client.storage.from("files").createSignedUrl(storagePath, 300);
+  if (error) throw new Error(error.message);
+  return data.signedUrl;
+}
+
+export function supabaseAcceptApi(client: CortexClient): AcceptApi {
+  return {
+    async upsertNote(row) {
+      const { data, error } = await client.from("notes").upsert(row, { onConflict: "owner_id,dedupe_key" }).select("id").single();
+      return error ? { error } : { id: data.id };
+    },
+    async insertLink(row) {
+      const { error } = await client.from("links").insert(row);
+      return error;
+    },
+    async setCaptureStatus(captureId, status) {
+      const { error } = await client.from("captures").update({ status }).eq("id", captureId);
+      return error;
+    },
+  };
+}

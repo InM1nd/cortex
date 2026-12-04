@@ -1,0 +1,16 @@
+# Only the settings Cortex needs; the Supabase CLI fills in defaults for the rest.
+project_id = "cortex"
+
+# Webhook functions authenticate with x-cortex-webhook-secret (DB triggers, pg_cron, self-invocation).
+[functions.process-capture]
+verify_jwt = false
+
+[functions.process-file]
+verify_jwt = false
+
+[functions.embed]
+verify_jwt = false
+
+# search verifies the caller itself (auth.getUser) and queries with the caller's JWT under RLS.
+[functions.search]
+verify_jwt = false

@@ -1,0 +1,22 @@
+# systemd --user unit for the Cortex .md mirror (PC).
+# Install:
+#   mkdir -p ~/.config/systemd/user
+#   cp cortex-mirror.service ~/.config/systemd/user/
+#   # adjust ExecStart if `brain` is not in ~/.local/bin (see `command -v brain`)
+#   systemctl --user daemon-reload && systemctl --user enable --now cortex-mirror
+#   journalctl --user -u cortex-mirror -f
+# Requires a prior `brain login` (session in ~/.config/cortex/session.json).
+[Unit]
+Description=Cortex read-only markdown mirror (~/brain)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/brain mirror --watch --dir %h/brain
+Restart=always
+RestartSec=30
+Environment=NODE_ENV=production
+
+[Install]
+WantedBy=default.target

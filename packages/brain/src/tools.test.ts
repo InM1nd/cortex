@@ -1,0 +1,264 @@
+import { createHash } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { estimateTokens, utf8ByteLength } from "@cortex/core";
+import { beforeEach, describe, expect, it } from "vitest";
+import { OfflineError } from "./config.ts";
+import { createMcpServer } from "./mcp.ts";
+import { renderMirror, writeMirror } from "./mirror.ts";
+import { resetProjectRegistry } from "./repo.ts";
+import { FakeStore, makeNote, makeRepo, tempDir } from "./test/fakes.ts";
+import { callTool, OFFLINE_NOTE, packForAgent, TOOL_DEFINITIONS, type ToolContext, type ToolResult } from "./tools.ts";
+
+const APP = "github.com/me/app";
+const out = (result: ToolResult) => result.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
+
+let store: FakeStore;
+let ctx: ToolContext;
+let ids = 0;
+
+beforeEach(() => {
+  resetProjectRegistry();
+  store = new FakeStore();
+  ctx = {
+    cwd: makeRepo(),
+    mirrorDir: tempDir("mirror"),
+    store: async () => {
+      if (store.offline) throw new OfflineError("fetch failed");
+      return store;
+    },
+    uuid: () => `aaaaaaaa-0000-4000-8000-${String(++ids).padStart(12, "0")}`,
+  };
+});
+
+describe("TOOL_DEFINITIONS", () => {
+  it("exposes exactly three tools within a 600-token budget", () => {
+    expect(TOOL_DEFINITIONS.map((t) => t.name)).toEqual(["brain_search", "brain_get", "brain_save"]);
+    expect(estimateTokens(JSON.stringify(TOOL_DEFINITIONS))).toBeLessThanOrEqual(600);
+  });
+});
+
+describe("brain_search", () => {
+  it("scopes to the current repo (registering it) plus _shared and returns compact lines", async () => {
+    store.notes.push(
+      makeNote({ slug: "retry", title: "Retry", project_key: APP, summary: "Backoff helper", type: "snippet", token_estimate: 12 }),
+      makeNote({ slug: "outbox", title: "Outbox", project_key: "_shared", summary: "Queue writes", stale: true, token_estimate: 5 }),
+      makeNote({ slug: "other", title: "Other", project_key: "github.com/x/y" }),
+    );
+    const result = await callTool(ctx, "brain_search", { query: "" });
+    expect(store.insertedProjects).toEqual([{ key: APP, aliases: [APP], title: expect.any(String) }]);
+    expect(store.searchCalls[0]?.projectKey).toBe(APP);
+    const lines = out(result).split("\n");
+    expect(lines).toEqual([
+      `${store.notes[0]?.id} · snippet · ${APP} · Retry — Backoff helper (~12 tok)`,
+      `${store.notes[1]?.id} · note · _shared · ⚠ Outbox — Queue writes (~5 tok)`,
+    ]);
+  });
+
+  it('searches every project with project: "*"', async () => {
+    await callTool(ctx, "brain_search", { query: "x", project: "*", type: "snippet", limit: 3 });
+    expect(store.searchCalls[0]).toEqual({ query: "x", projectKey: null, types: ["snippet"], limit: 3 });
+  });
+
+  it("falls back to the local mirror when the server is unreachable", async () => {
+    const notes = [
+      makeNote({ slug: "retry-jitter", title: "Retry with jitter", project_key: APP, summary: "Backoff", tags: ["network"] }),
+      makeNote({ slug: "outbox", title: "Outbox pattern", project_key: "_shared", summary: "Retry queue", stale: true }),
+      makeNote({ slug: "elsewhere", title: "Retry elsewhere", project_key: "github.com/x/y" }),
+      makeNote({ slug: "gone", title: "Retry archived", project_key: APP, status: "archived" }),
+    ];
+    const projects = [
+      { key: "_shared", aliases: [], title: "Shared" },
+      { key: APP, aliases: [], title: "app" },
+      { key: "github.com/x/y", aliases: [], title: "y" },
+    ];
+    await writeMirror(ctx.mirrorDir, renderMirror({ projects, notes, links: [], attachments: [] }), async () => new Uint8Array());
+    store.offline = true;
+
+    const scoped = out(await callTool(ctx, "brain_search", { query: "retry" })).split("\n");
+    expect(scoped[0]).toBe(OFFLINE_NOTE);
+    expect(scoped.slice(1)).toEqual([
+      `${notes[0]?.id} · note · ${APP} · Retry with jitter — Backoff (~${notes[0]?.token_estimate} tok)`,
+      `${notes[1]?.id} · note · _shared · ⚠ Outbox pattern — Retry queue (~${notes[1]?.token_estimate} tok)`,
+    ]);
+    const all = out(await callTool(ctx, "brain_search", { query: "retry", project: "*" }));
+    expect(all).toContain("Retry elsewhere");
+    expect(all).not.toContain("Retry archived");
+  });
+});
+
+describe("brain_get", () => {
+  it("packs whole notes within max_bytes, lists omitted ids and attachment metadata without bytes", async () => {
+    store.projects.push({ key: APP, aliases: [] });
+    const small = makeNote({ slug: "small", title: "Small", project_key: APP, body_md: "short body" });
+    const huge = makeNote({ slug: "huge", title: "Huge", project_key: APP, body_md: "x".repeat(5000) });
+    const medium = makeNote({ slug: "medium", title: "Medium", project_key: APP, body_md: "m".repeat(1500) });
+    const tail = makeNote({ slug: "tail", title: "Tail", project_key: APP, body_md: "t".repeat(1500) });
+    store.notes.push(small, huge, medium, tail);
+    store.attachments.push({
+      id: "bbbbbbbb-0000-4000-8000-000000000001",
+      note_id: small.id,
+      filename: "diagram.png",
+      mime: "image/png",
+      bytes: 2048,
+      sha256: "f".repeat(64),
+      summary: "Sequence diagram of the flush loop",
+      status: "ready",
+      storage_path: "u/b/diagram.png",
+      created_at: "2026-12-01T00:00:00.000Z",
+    });
+    const missing = "cccccccc-0000-4000-8000-000000000000";
+
+    const maxBytes = 3000;
+    const text = out(await callTool(ctx, "brain_get", { ids: [small.id, huge.id, medium.id, tail.id, missing], max_bytes: maxBytes }));
+    expect(utf8ByteLength(text)).toBeLessThanOrEqual(maxBytes);
+    expect(text).toContain("## Small\n");
+    expect(text).toContain("short body");
+    expect(text).toContain(`- diagram.png (image/png) — Sequence diagram of the flush loop · ${join(ctx.mirrorDir, "me-app", "_assets", "diagram.png")}`);
+    expect(text).toContain("m".repeat(1500));
+    expect(text).not.toContain("t".repeat(1500).slice(0, 100));
+    expect(text).not.toContain("xxxxxxxxxx");
+    const footer = text.split("\n").at(-1) ?? "";
+    expect(footer).toMatch(new RegExp(`^Omitted: ${huge.id} \\(oversized, \\d+ B\\); ${tail.id} \\(budget, \\d+ B\\); ${missing} \\(not found\\)$`));
+  });
+
+  it("never exceeds max_bytes even when the footer forces more omissions", () => {
+    const items = Array.from({ length: 6 }, (_, i) => ({ id: `id-${i}-${"z".repeat(30)}`, content: "c".repeat(150) }));
+    for (const max of [500, 620, 777, 1000]) {
+      expect(utf8ByteLength(packForAgent(items, [], max))).toBeLessThanOrEqual(max);
+    }
+  });
+
+  it("reads notes from the mirror when offline", async () => {
+    const note = makeNote({ slug: "cached", title: "Cached note", project_key: "_shared", body_md: "from disk" });
+    await writeMirror(
+      ctx.mirrorDir,
+      renderMirror({ projects: [{ key: "_shared", aliases: [], title: "Shared" }], notes: [note], links: [], attachments: [] }),
+      async () => new Uint8Array(),
+    );
+    store.offline = true;
+    const text = out(await callTool(ctx, "brain_get", { ids: [note.id, "nope"] }));
+    expect(text.startsWith(`${OFFLINE_NOTE}\n## Cached note\n`)).toBe(true);
+    expect(text).toContain("from disk");
+    expect(text).toContain("Omitted: nope (not in mirror)");
+  });
+});
+
+describe("brain_save", () => {
+  const harvest = {
+    title: "Retry with jitter",
+    summary: "Backoff helper",
+    body_md: "Use `retry()`.",
+    type: "snippet",
+    tags: ["network"],
+    source: { repo_key: APP, path: "src/retry.ts", blob_sha: "abc" },
+    dedupe_key: `harvest:${APP}:retry-with-jitter`,
+  };
+
+  it("saves a structured draft in the auto-registered repo project and upserts by dedupe_key", async () => {
+    const first = out(await callTool(ctx, "brain_save", harvest));
+    expect(first).toMatch(/^saved draft .+ · github\.com\/me\/app · retry-with-jitter$/);
+    expect(store.notes).toHaveLength(1);
+    expect(store.notes[0]).toMatchObject({ status: "draft", origin: "harvest", project_key: APP, type: "snippet", dedupe_key: harvest.dedupe_key });
+
+    expect(out(await callTool(ctx, "brain_save", harvest))).toMatch(/^unchanged /);
+    store.notes[0]!.status = "active";
+    expect(out(await callTool(ctx, "brain_save", { ...harvest, body_md: "Use `retry()` v2." }))).toMatch(/^updated draft /);
+    expect(store.notes).toHaveLength(1);
+    expect(store.notes[0]).toMatchObject({ status: "draft", body_md: "Use `retry()` v2." });
+  });
+
+  it("uses origin agent and collision-safe slugs without a harvest dedupe key", async () => {
+    store.projects.push({ key: APP, aliases: [] });
+    await callTool(ctx, "brain_save", { title: "Same", body_md: "a" });
+    const second = out(await callTool(ctx, "brain_save", { title: "Same", body_md: "b" }));
+    expect(second).toMatch(/· same-2$/);
+    expect(store.notes.map((n) => n.origin)).toEqual(["agent", "agent"]);
+  });
+
+  it("enforces the 6000-byte body and 160-char summary caps", async () => {
+    const big = await callTool(ctx, "brain_save", { title: "Big", body_md: "я".repeat(3001) });
+    expect(big.isError).toBe(true);
+    expect(out(big)).toContain("6002 bytes; max 6000");
+    const long = await callTool(ctx, "brain_save", { title: "Long", body_md: "ok", summary: "s".repeat(161) });
+    expect(long.isError).toBe(true);
+    expect(store.notes).toHaveLength(0);
+  });
+
+  it("rejects unknown projects", async () => {
+    const result = await callTool(ctx, "brain_save", { title: "T", body_md: "b", project: "github.com/nobody/none" });
+    expect(result.isError).toBe(true);
+    expect(out(result)).toContain("unknown project");
+  });
+
+  it("turns raw_text into an mcp capture and attaches a file to it", async () => {
+    const file = join(tempDir("file"), "notes.md");
+    writeFileSync(file, "# hello");
+    const result = out(await callTool(ctx, "brain_save", { raw_text: "idea: offline mirror", file_path: file }));
+    expect(store.captures).toEqual([{ id: expect.any(String), raw_text: "idea: offline mirror", client_id: expect.any(String) }]);
+    expect(result).toContain(`capture ${store.captures[0]?.id} queued for triage`);
+    const attachment = store.attachments[0];
+    expect(attachment).toMatchObject({
+      capture_id: store.captures[0]?.id,
+      note_id: null,
+      filename: "notes.md",
+      mime: "text/markdown",
+      bytes: 7,
+      sha256: createHash("sha256").update("# hello").digest("hex"),
+    });
+    expect([...store.uploads.keys()]).toEqual([`${store.userId}/${attachment?.id}/notes.md`]);
+  });
+
+  it("refuses missing files before writing anything", async () => {
+    const result = await callTool(ctx, "brain_save", { raw_text: "x", file_path: "/nonexistent/file.pdf" });
+    expect(result.isError).toBe(true);
+    expect(store.captures).toHaveLength(0);
+  });
+
+  it("reports offline saves as errors", async () => {
+    store.offline = true;
+    const result = await callTool(ctx, "brain_save", { raw_text: "x" });
+    expect(result.isError).toBe(true);
+    expect(out(result)).toContain("nothing was saved");
+  });
+});
+
+describe("MCP server", () => {
+  it("serves the tool list verbatim and calls handlers over a transport", async () => {
+    const server = createMcpServer(ctx);
+    const client = new Client({ name: "test", version: "0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    const { tools } = await client.listTools();
+    expect(tools).toEqual(TOOL_DEFINITIONS);
+    const result = await client.callTool({ name: "brain_save", arguments: { raw_text: "via mcp" } });
+    expect(result.isError).toBeUndefined();
+    expect(store.captures[0]?.raw_text).toBe("via mcp");
+    await client.close();
+  });
+
+  it("runs `brain mcp` over stdio", async () => {
+    const cli = fileURLToPath(new URL("./cli.ts", import.meta.url));
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [cli, "mcp"],
+      env: { PATH: process.env.PATH ?? "", CORTEX_CONFIG_DIR: tempDir("cfg"), CORTEX_MIRROR_DIR: ctx.mirrorDir },
+      stderr: "pipe",
+    });
+    const client = new Client({ name: "test", version: "0" });
+    await client.connect(transport);
+    try {
+      const { tools } = await client.listTools();
+      expect(tools.map((t) => t.name)).toEqual(["brain_search", "brain_get", "brain_save"]);
+      const result = await client.callTool({ name: "brain_get", arguments: { ids: ["x"] } });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain("brain login");
+    } finally {
+      await client.close();
+    }
+  }, 20_000);
+});

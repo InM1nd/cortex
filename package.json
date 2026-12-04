@@ -1,0 +1,18 @@
+{
+  "name": "cortex",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.26.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm -r --if-present test && node --test scripts/",
+    "build": "pnpm -r --if-present build",
+    "security:scan": "node scripts/security-scan.mjs"
+  },
+  "devDependencies": {
+    "typescript": "6.0.3"
+  }
+}

@@ -1,0 +1,48 @@
+# @cortex/brain
+
+`brain`: the Cortex CLI, MCP server (stdio) and read-only `.md` mirror. Node ≥ 22.18. It imports
+`@cortex/core` as TypeScript source, which relies on Node's built-in type stripping.
+
+```sh
+pnpm --filter @cortex/brain build
+ln -sf "$PWD/packages/brain/dist/cli.js" ~/.local/bin/brain
+brain login --url https://cortex.example.ts.net:8443   # password or --otp; or set CORTEX_SUPABASE_URL
+brain status
+```
+
+| Command | What it does |
+| --- | --- |
+| `brain login [--url] [--anon-key] [--email] [--password \| --otp]` | Saves `~/.config/cortex/session.json` (0600) and calls `ensure_user_defaults()` |
+| `brain mcp` | MCP server: `brain_search`, `brain_get`, `brain_save` (schemas ≤ 600 tokens, see `tools.test.ts`) |
+| `brain mirror [--watch] [--dir ~/brain]` | Writes the read-only mirror; `--watch` re-syncs on Realtime changes |
+| `brain capture <text>` | Inbox capture (`source: mcp`) for LLM triage |
+| `brain search <query> [--project <key\|*>] [--type] [--limit]` | Same output as `brain_search`, with the same offline fallback |
+| `brain check [dir]` | Flags notes whose `source.path` no longer matches `source.blob_sha`, clears the flag when it matches again, reports `tabula check`, and records `.tabula/ENTRY.md` on the project card |
+
+## Sessions shared by many processes
+
+Several `brain mcp` instances, harvest workers and `brain mirror --watch` can share one session.
+GoTrue rotates refresh tokens and revokes the whole family when one is reused. So no Supabase
+client refreshes on its own (`autoRefreshToken: false`). A refresh takes `session.lock`
+(`O_EXCL`; a lock older than 15 s or held by a dead PID is broken). It then re-reads
+`session.json` and spends the refresh token only if the token still expires within 60 s. The new
+session is written to a temp file and renamed into place.
+
+`CORTEX_CONFIG_DIR` and `CORTEX_MIRROR_DIR` override the default paths.
+
+## Mirror layout
+
+```
+~/brain/INDEX.md                      projects + active counts (≤ 10,000 bytes)
+~/brain/<project>/_index.md           active notes, newest first (≤ 10,000 bytes)
+~/brain/<project>/_archive.md         archived notes
+~/brain/<project>/<type>/<slug>.md    frontmatter + body + attachments footer
+~/brain/<project>/_assets/<filename>  ready attachments (skipped when sha256 matches)
+~/brain/.cortex-mirror.json           files the mirror manages; only these are ever pruned
+```
+
+`<project>` is the repo key without its host (`github.com/me/app` → `me-app`). Daemon templates:
+`templates/cortex-mirror.service` (systemd user unit) and
+`templates/dev.inm1nd.cortex.mirror.plist` (launchd).
+
+Harvesting repos into Cortex: see [`harvest/HARVEST.md`](../../harvest/HARVEST.md).

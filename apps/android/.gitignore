@@ -1,0 +1,7 @@
+# expo prebuild output: regenerate with `pnpm prebuild`, never commit
+/android/
+/ios/
+.expo/
+expo-env.d.ts.bak
+*.apk
+*.aab

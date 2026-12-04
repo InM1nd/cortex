@@ -1,0 +1,39 @@
+# @cortex/android
+
+Expo SDK 58 / React Native 0.88 app: capture (voice, text, files), Inbox triage, Feed, note detail with
+"На доску" promotion to Tandem, settings. Offline-first: captures queue in SQLite (`outbox_captures`)
+and sync with idempotent `client_id` upserts; recent notes and projects are cached for offline reading.
+
+## Entry points
+
+| Entry | Opens |
+| --- | --- |
+| Home-screen widget "Cortex" (4x1) | `cortex://capture?mode=voice` / `cortex://capture?mode=text` |
+| Quick Settings tile "Cortex: голос" | `cortex://capture?mode=voice` (`plugins/withQuickSettingsTile.js`) |
+| Launcher long-press shortcuts | "Голосовая заметка", "Быстрая заметка" (`expo-quick-actions`) |
+| Share sheet | text, URLs, images, PDFs and other files (`expo-share-intent`) |
+| Deep links | `cortex://inbox`, `cortex://note/<uuid>` |
+
+## Develop
+
+```sh
+cp .env.example .env          # set EXPO_PUBLIC_SUPABASE_ANON_KEY (URL/key are also editable in the app)
+pnpm typecheck && pnpm test   # Vitest runs the pure logic in Node
+pnpm prebuild --clean         # generates ./android (gitignored, never commit it)
+```
+
+## Build an installable APK (local)
+
+Needs JDK 17+ (21 recommended) and the Android SDK (platform 37, build-tools 37.0.0, NDK 27.1.12297006).
+
+```sh
+export JAVA_HOME=~/.local/jdk-21 PATH=~/.local/jdk-21/bin:$PATH   # user-space JDK, no sudo
+export ANDROID_HOME=~/Android/Sdk
+pnpm prebuild --clean
+cd android && ./gradlew assembleRelease
+# -> android/app/build/outputs/apk/release/app-release.apk (signed with the debug key; fine for sideloading)
+adb install -r app/build/outputs/apk/release/app-release.apk
+```
+
+`assembleDebug` builds an APK that loads JS from Metro (`pnpm start`), so use `assembleRelease` for a
+standalone install. Without a JDK, `eas build -p android --profile preview` builds in the cloud.

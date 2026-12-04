@@ -1,0 +1,30 @@
+{
+  "name": "@cortex/brain",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Cortex CLI, MCP server and read-only .md mirror",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "bin": {
+    "brain": "./dist/cli.js"
+  },
+  "files": ["dist", "templates"],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "build": "tsc -p tsconfig.build.json && chmod +x dist/cli.js"
+  },
+  "dependencies": {
+    "@cortex/core": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@supabase/supabase-js": "2.120.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "typescript": "6.0.3",
+    "vitest": "4.1.12"
+  }
+}
