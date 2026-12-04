@@ -124,6 +124,8 @@ jobs:
           args: --target aarch64-apple-darwin
           releaseId: ${{ needs.create-release.outputs.release_id }}
           tagName: ${{ needs.verify.outputs.tag }}
+          releaseName: "Cortex ${{ needs.verify.outputs.tag }}"
+          releaseDraft: true
           uploadUpdaterJson: true
 
   release-android:
