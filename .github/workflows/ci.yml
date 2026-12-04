@@ -25,7 +25,7 @@ jobs:
           node-version: 22
       # No install needed: the scanner uses only Node built-ins and git.
       - run: node scripts/security-scan.mjs
-      - run: node --test scripts/
+      - run: node --test scripts/*.test.mjs
 
   workspace:
     name: Typecheck, test, build (Node)

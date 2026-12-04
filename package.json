@@ -8,7 +8,7 @@
   },
   "scripts": {
     "typecheck": "pnpm -r --if-present typecheck",
-    "test": "pnpm -r --if-present test && node --test scripts/",
+    "test": "pnpm -r --if-present test && node --test scripts/*.test.mjs",
     "build": "pnpm -r --if-present build",
     "security:scan": "node scripts/security-scan.mjs"
   },
