@@ -217,6 +217,22 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ needs.verify.outputs.tag }}
+      VERSION: ${{ needs.verify.outputs.version }}
     steps:
       # releases/latest/download/* (used by both updaters) only resolves for a published, non-prerelease release.
       - run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+      - name: Point latest.json at public download URL
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p latest.json --clobber
+          TAR_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/Cortex_${VERSION}_aarch64.app.tar.gz" \
+            node -e '
+              const fs = require("node:fs");
+              const data = JSON.parse(fs.readFileSync("latest.json", "utf8"));
+              for (const key of Object.keys(data.platforms || {})) {
+                if (key.startsWith("darwin-aarch64")) {
+                  data.platforms[key].url = process.env.TAR_URL;
+                }
+              }
+              fs.writeFileSync("latest.json", JSON.stringify(data, null, 2) + "\n");
+            '
+          gh release upload "$TAG" latest.json --repo "$GITHUB_REPOSITORY" --clobber
