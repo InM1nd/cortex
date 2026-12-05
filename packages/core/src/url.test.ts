@@ -13,24 +13,38 @@ describe("validateServerUrl", () => {
   });
 
   it.each([
-    "",
-    "cortex",
-    "http://cortex.example.com",
-    "http://192.168.1.10:8000",
-    "http://localhost.evil.com",
-    "javascript:alert(1)",
-    "file:///etc/passwd",
-    "data:text/html,<script>1</script>",
-    "ftp://example.com",
-    "https://user:pass@example.com",
-    "https://user@example.com",
-    "https://example.com/?redirect=x",
-    "https://example.com/#x",
-    "https://exa mple.com",
-    "https://example.com/\u0000",
-  ])("rejects %j", (input) => {
+    ["", "empty"],
+    ["cortex", "not-https"],
+    ["http://cortex.example.com", "http-non-local"],
+    ["http://192.168.1.10:8000", "http-non-local"],
+    ["http://localhost.evil.com", "http-non-local"],
+    ["javascript:alert(1)", "not-https"],
+    ["file:///etc/passwd", "not-https"],
+    ["data:text/html,<script>1</script>", "not-https"],
+    ["ftp://example.com", "not-https"],
+    ["https://user:pass@example.com", "credentials"],
+    ["https://user@example.com", "credentials"],
+    ["https://example.com/?redirect=x", "query"],
+    ["https://example.com/#x", "query"],
+    ["https://exa mple.com", "invalid-chars"],
+    ["https://example.com/\u0000", "invalid-chars"],
+  ] as const)("rejects %j as %s", (input, reason) => {
     const result = validateServerUrl(input);
     expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toBe(reason);
+  });
+
+  it("returns English error messages", () => {
+    const error = (input: string) => {
+      const result = validateServerUrl(input);
+      return result.ok ? null : result.error;
+    };
+    expect(error(" ")).toBe("Enter the server URL");
+    expect(error("https://exa mple.com")).toBe("The URL contains invalid characters");
+    expect(error("cortex")).toBe("The URL must start with https://");
+    expect(error("http://cortex.example.com")).toBe("Use https:// (http:// is only allowed for localhost)");
+    expect(error("https://user:pass@example.com")).toBe("The URL must not contain a username or password");
+    expect(error("https://example.com/?a=b")).toBe("The URL must not contain ? or #");
   });
 });
 
