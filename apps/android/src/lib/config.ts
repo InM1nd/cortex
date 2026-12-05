@@ -16,12 +16,12 @@ export function envConnection(): ConnectionConfig {
   };
 }
 
-/** Returns a cleaned config or a Russian error message. */
+/** Returns a cleaned config or an English error message. */
 export function normalizeConnection(input: ConnectionConfig): ConnectionConfig | string {
   const checked = validateServerUrl(input.url);
   if (!checked.ok) return checked.error;
   const anonKey = input.anonKey.trim();
-  if (anonKey.length < 20) return "Укажите anon key";
+  if (anonKey.length < 20) return "Enter the anon key";
   return { url: checked.url, anonKey };
 }
 

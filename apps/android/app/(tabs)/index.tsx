@@ -26,7 +26,7 @@ async function persistFiles(files: readonly NewAttachment[]): Promise<NewAttachm
   for (const file of files) {
     const uri = await persistToOutbox(file.uri, file.name);
     const bytes = fileSize(uri) ?? file.bytes;
-    if (bytes > MAX_ATTACHMENT_BYTES) throw new Error(`${file.name}: больше 25 МБ`);
+    if (bytes > MAX_ATTACHMENT_BYTES) throw new Error(`${file.name}: larger than 25 MB`);
     stored.push({ ...file, uri, bytes });
   }
   return stored;
@@ -51,9 +51,13 @@ export default function CaptureScreen() {
   const recorderState = useAudioRecorderState(recorder, 500);
 
   const afterSave = useCallback(() => {
-    setNotice(online ? "Сохранено, отправляю…" : "Сохранено. Отправится, когда будет сеть");
+    setNotice(online ? "Saved, sending…" : "Saved. It will send when you're back online");
+    // A successful flush bumps `syncedVersion`, which reloads the Inbox captures app-wide.
     void syncNow().then((result) => {
-      if (result.synced > 0) setNotice("Отправлено в Инбокс");
+      if (result.synced > 0) setNotice("Sent to Inbox");
+      else if (result.signedOut) setNotice("Saved. Sign in to send it");
+      else if (result.failed > 0) setNotice("Saved, but sending failed. Tap Retry above");
+      else if (result.interrupted) setNotice("Saved. It will send when the connection is back");
     });
   }, [online, syncNow]);
 
@@ -63,7 +67,7 @@ export default function CaptureScreen() {
     try {
       const permission = await requestRecordingPermissionsAsync();
       if (!permission.granted) {
-        setError("Нет доступа к микрофону. Разрешите его в настройках Android.");
+        setError("No microphone access. Allow it in Android settings.");
         return;
       }
       await setAudioModeAsync({ allowsRecording: true });
@@ -71,7 +75,7 @@ export default function CaptureScreen() {
       recorder.record();
       setRecording(true);
     } catch (e) {
-      setError(`Не удалось начать запись: ${errorMessage(e)}`);
+      setError(`Could not start recording: ${errorMessage(e)}`);
     }
   }, [recorder]);
 
@@ -134,15 +138,15 @@ export default function CaptureScreen() {
     setText((current) => [current.trim(), draft.text].filter(Boolean).join("\n"));
     setFiles((current) => [...current, ...draft.files]);
     setSource("share");
-    setError(draft.rejected.length ? `Пропущено: ${draft.rejected.map((r) => `${r.name} (${r.reason})`).join(", ")}` : null);
-    setNotice("Получено из «Поделиться»");
+    setError(draft.rejected.length ? `Skipped: ${draft.rejected.map((r) => `${r.name} (${r.reason})`).join(", ")}` : null);
+    setNotice("Received via Share");
     resetShareIntent();
   }, [hasShareIntent, shareIntent, resetShareIntent]);
 
   const addFiles = useCallback((picked: NewAttachment[]) => {
     const tooBig = picked.filter((file) => file.bytes > MAX_ATTACHMENT_BYTES);
     setFiles((current) => [...current, ...picked.filter((file) => file.bytes <= MAX_ATTACHMENT_BYTES)]);
-    setError(tooBig.length ? `Больше 25 МБ: ${tooBig.map((f) => f.name).join(", ")}` : null);
+    setError(tooBig.length ? `Larger than 25 MB: ${tooBig.map((f) => f.name).join(", ")}` : null);
   }, []);
 
   const pickDocument = useCallback(async () => {
@@ -180,11 +184,11 @@ export default function CaptureScreen() {
           value={text}
           onChangeText={setText}
           multiline
-          placeholder="Мысль, задача, ссылка… Можно диктовать с клавиатуры"
+          placeholder="A thought, task, link… You can dictate with the keyboard"
           placeholderTextColor={colors.textFaint}
           selectionColor={colors.accent}
           style={styles.input}
-          accessibilityLabel="Текст заметки"
+          accessibilityLabel="Note text"
         />
         {files.length > 0 ? (
           <View style={styles.files}>
@@ -208,17 +212,17 @@ export default function CaptureScreen() {
               ● {formatDuration(recorderState.durationMillis)}
             </Text>
             <View style={styles.row}>
-              <Button label="Отмена" variant="danger" style={styles.flex} onPress={() => void stopRecording(false)} />
-              <Button label="Отправить" variant="primary" style={styles.flex} busy={sending} onPress={() => void stopRecording(true)} />
+              <Button label="Cancel" variant="danger" style={styles.flex} onPress={() => void stopRecording(false)} />
+              <Button label="Send" variant="primary" style={styles.flex} busy={sending} onPress={() => void stopRecording(true)} />
             </View>
           </View>
         ) : (
           <>
             <View style={styles.row}>
-              <Button label="Файл" style={styles.flex} onPress={() => void pickDocument()} accessibilityLabel="Прикрепить файл" />
-              <Button label="Фото" style={styles.flex} onPress={() => void pickImage()} accessibilityLabel="Прикрепить фото" />
+              <Button label="File" style={styles.flex} onPress={() => void pickDocument()} accessibilityLabel="Attach file" />
+              <Button label="Photo" style={styles.flex} onPress={() => void pickImage()} accessibilityLabel="Attach photo" />
               <Button
-                label="Отправить"
+                label="Send"
                 variant="primary"
                 style={styles.flex}
                 busy={sending}
@@ -228,12 +232,12 @@ export default function CaptureScreen() {
             </View>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Начать голосовую запись"
+              accessibilityLabel="Start voice recording"
               onPress={() => void startRecording()}
               style={({ pressed }) => [styles.mic, pressed && { opacity: 0.8 }]}
             >
               <Text style={styles.micGlyph}>●</Text>
-              <Text style={styles.micLabel}>Голос</Text>
+              <Text style={styles.micLabel}>Voice</Text>
             </Pressable>
           </>
         )}

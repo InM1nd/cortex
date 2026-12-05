@@ -27,7 +27,7 @@
       [
         "expo-audio",
         {
-          "microphonePermission": "Cortex записывает голосовые заметки."
+          "microphonePermission": "Cortex records voice notes."
         }
       ],
       "expo-sqlite",
@@ -35,7 +35,7 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "Cortex прикрепляет фото к заметкам.",
+          "photosPermission": "Cortex attaches photos to notes.",
           "cameraPermission": false
         }
       ],
@@ -62,7 +62,7 @@
             {
               "name": "CortexWidget",
               "label": "Cortex",
-              "description": "Голос или текст в один тап",
+              "description": "Voice or text in one tap",
               "minWidth": "110dp",
               "minHeight": "40dp",
               "targetCellWidth": 4,

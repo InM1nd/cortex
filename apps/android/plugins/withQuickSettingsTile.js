@@ -1,4 +1,4 @@
-// Expo config plugin: Quick Settings tile "Cortex: голос" that opens cortex://capture?mode=voice.
+// Expo config plugin: Quick Settings tile "Cortex: Voice" that opens cortex://capture?mode=voice.
 // Also writes the vector drawables used by the tile and the launcher shortcuts (expo-quick-actions
 // resolves `icon: "ic_cortex_mic"` to res/drawable/ic_cortex_mic.xml).
 const fs = require("node:fs");
@@ -49,7 +49,7 @@ class ${SERVICE} : TileService() {
     qsTile?.apply {
       state = Tile.STATE_INACTIVE
       label = "Cortex"
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) subtitle = "Голос"
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) subtitle = "Voice"
       updateTile()
     }
   }
@@ -88,7 +88,7 @@ function withTileManifest(config) {
       $: {
         "android:name": name,
         "android:exported": "true",
-        "android:label": "Cortex: голос",
+        "android:label": "Cortex: Voice",
         "android:icon": "@drawable/ic_cortex_tile",
         "android:permission": "android.permission.BIND_QUICK_SETTINGS_TILE",
       },

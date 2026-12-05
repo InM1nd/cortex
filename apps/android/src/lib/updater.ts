@@ -75,7 +75,7 @@ export type UpdateCheck = { status: "up-to-date"; installed: InstalledApp } | { 
 
 export async function checkForUpdate(deps: UpdaterDeps): Promise<UpdateCheck> {
   const parsed = AndroidReleaseSchema.safeParse(await deps.fetchJson(MANIFEST_URL));
-  if (!parsed.success) throw new UpdateError("Некорректный android-latest.json");
+  if (!parsed.success) throw new UpdateError("Invalid android-latest.json");
   const installed = deps.installed();
   return isUpdateAvailable(parsed.data, installed)
     ? { status: "available", release: parsed.data, installed }
@@ -85,8 +85,8 @@ export async function checkForUpdate(deps: UpdaterDeps): Promise<UpdateCheck> {
 /** Downloads, verifies SHA-256 and only then launches the installer; a mismatch deletes the file. */
 export async function downloadAndInstall(release: AndroidRelease, deps: UpdaterDeps): Promise<void> {
   // Re-checked here: callers may hold a release object that never went through the schema.
-  if (!isTrustedApkUrl(release.apkUrl)) throw new UpdateError("APK не из релизов InM1nd/cortex — установка отменена");
-  if (!/^[0-9a-f]{64}$/.test(release.sha256)) throw new UpdateError("Нет корректной SHA-256 в манифесте");
+  if (!isTrustedApkUrl(release.apkUrl)) throw new UpdateError("APK is not from InM1nd/cortex releases; installation cancelled");
+  if (!/^[0-9a-f]{64}$/.test(release.sha256)) throw new UpdateError("The manifest has no valid SHA-256");
   const uri = await deps.download(release.apkUrl, `cortex-${release.versionCode}.apk`);
   let actual: string;
   try {
@@ -97,7 +97,7 @@ export async function downloadAndInstall(release: AndroidRelease, deps: UpdaterD
   }
   if (actual !== release.sha256) {
     await deps.deleteFile(uri).catch(() => undefined);
-    throw new UpdateError("Контрольная сумма APK не совпала — файл удалён, установка отменена");
+    throw new UpdateError("APK checksum mismatch; the file was deleted and installation cancelled");
   }
   await deps.install(uri);
 }

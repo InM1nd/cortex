@@ -1,21 +1,22 @@
 import { NoteTypeSchema, SHARED_PROJECT_KEY, type NoteType } from "@cortex/core";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { OutboxBanner } from "../../src/components/OutboxBanner";
 import { AddProjectModal } from "../../src/components/ProjectPicker";
 import { Badge, Chip, Empty } from "../../src/components/ui";
 import { noteTypeLabel, projectLabel, promotionLabel } from "../../src/labels";
 import { cacheFeedNotes, searchCachedNotes } from "../../src/lib/db";
 import { fetchFeed, type FeedFilter, type FeedNote } from "../../src/lib/notes";
 import { useApp, useClient } from "../../src/state/app";
-import { useProjects } from "../../src/state/useProjects";
+import { useWorkspace } from "../../src/state/workspace";
 import { colors, font, radius, space, touch } from "../../src/theme";
 
 export default function FeedScreen() {
   const client = useClient();
   const { online } = useApp();
   const router = useRouter();
-  const { projects, add: addProject } = useProjects();
+  const { projects, notesVersion } = useWorkspace();
   const [query, setQuery] = useState("");
   const [project, setProject] = useState<string | null>(null);
   const [type, setType] = useState<NoteType | null>(null);
@@ -46,11 +47,20 @@ export default function FeedScreen() {
     [client, online],
   );
 
-  // Debounced so typing does not fire a request per keystroke.
+  // Debounced so typing does not fire a request per keystroke. Also re-runs when `online` flips (via `load`)
+  // and on realtime/local note changes (`notesVersion`); old rows stay visible until new ones arrive.
   useEffect(() => {
     const timer = setTimeout(() => void load({ query, project, type, includeArchived }), query ? 300 : 0);
     return () => clearTimeout(timer);
-  }, [load, query, project, type, includeArchived]);
+  }, [load, notesVersion, query, project, type, includeArchived]);
+
+  const filterRef = useRef<FeedFilter>({ query, project, type, includeArchived });
+  filterRef.current = { query, project, type, includeArchived };
+  useFocusEffect(
+    useCallback(() => {
+      void load(filterRef.current);
+    }, [load]),
+  );
 
   const refresh = useCallback(async () => {
     setRefreshing(true);
@@ -60,34 +70,35 @@ export default function FeedScreen() {
 
   const header = (
     <View style={styles.header}>
+      <OutboxBanner />
       <TextInput
         value={query}
         onChangeText={setQuery}
-        placeholder="Поиск по заметкам"
+        placeholder="Search notes"
         placeholderTextColor={colors.textFaint}
         selectionColor={colors.accent}
         style={styles.search}
         returnKeyType="search"
-        accessibilityLabel="Поиск"
+        accessibilityLabel="Search"
       />
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips} keyboardShouldPersistTaps="handled">
-        <Chip label="Все" selected={project === null} onPress={() => setProject(null)} />
-        <Chip label="Общее" selected={project === SHARED_PROJECT_KEY} onPress={() => setProject(SHARED_PROJECT_KEY)} />
+        <Chip label="All" selected={project === null} onPress={() => setProject(null)} />
+        <Chip label="Shared" selected={project === SHARED_PROJECT_KEY} onPress={() => setProject(SHARED_PROJECT_KEY)} />
         {projects
           .filter((p) => p.key !== SHARED_PROJECT_KEY)
           .map((p) => (
             <Chip key={p.key} label={projectLabel(p.key)} selected={project === p.key} onPress={() => setProject(p.key)} />
           ))}
-        <Chip label="+ Проект" color={colors.accent} onPress={() => setAdding(true)} />
+        <Chip label="+ Project" color={colors.accent} onPress={() => setAdding(true)} />
       </ScrollView>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips} keyboardShouldPersistTaps="handled">
-        <Chip label={includeArchived ? "✓ Архив" : "Архив"} selected={includeArchived} onPress={() => setIncludeArchived((v) => !v)} />
-        <Chip label="Любой тип" selected={type === null} onPress={() => setType(null)} />
+        <Chip label={includeArchived ? "✓ Archived" : "Archived"} selected={includeArchived} onPress={() => setIncludeArchived((v) => !v)} />
+        <Chip label="Any type" selected={type === null} onPress={() => setType(null)} />
         {NoteTypeSchema.options.map((t) => (
           <Chip key={t} label={noteTypeLabel[t]} selected={type === t} onPress={() => setType(type === t ? null : t)} />
         ))}
       </ScrollView>
-      {offline ? <Text style={font.small}>Офлайн: показан локальный кэш</Text> : null}
+      {offline ? <Text style={font.small}>Offline: showing local cache</Text> : null}
     </View>
   );
 
@@ -99,12 +110,12 @@ export default function FeedScreen() {
         data={notes}
         keyExtractor={(item) => item.id}
         ListHeaderComponent={header}
-        ListEmptyComponent={<Empty title="Ничего не найдено" hint={query ? "Измените запрос или фильтры" : "Принятые заметки появятся здесь"} />}
+        ListEmptyComponent={<Empty title="Nothing found" hint={query ? "Try a different search or filters" : "Accepted notes show up here"} />}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} tintColor={colors.accent} />}
         keyboardShouldPersistTaps="handled"
         renderItem={({ item }) => <NoteCard note={item} onPress={() => router.push({ pathname: "/note/[id]", params: { id: item.id } })} />}
       />
-      <AddProjectModal visible={adding} onClose={() => setAdding(false)} onCreated={addProject} />
+      <AddProjectModal visible={adding} onClose={() => setAdding(false)} />
     </>
   );
 }
@@ -125,7 +136,7 @@ function NoteCard({ note, onPress }: { note: FeedNote; onPress: () => void }) {
       <View style={styles.badges}>
         <Badge label={noteTypeLabel[note.type]} color={colors.accent} />
         <Badge label={projectLabel(note.project_key)} />
-        {note.status === "archived" ? <Badge label="Архив" color={colors.textFaint} /> : null}
+        {note.status === "archived" ? <Badge label="Archived" color={colors.textFaint} /> : null}
         {promotion ? (
           <Badge
             label={note.promotion?.card_status ? `${promotion.text} · ${note.promotion.card_status}` : promotion.text}

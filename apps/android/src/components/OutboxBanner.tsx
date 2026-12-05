@@ -6,28 +6,29 @@ import { Button } from "./ui";
 
 /** Shown only when offline or something is queued; hidden otherwise. */
 export function OutboxBanner() {
-  const { outbox, online, engine, syncNow } = useApp();
+  const { outbox, online, syncing, engine, syncNow } = useApp();
   const [busy, setBusy] = useState(false);
   const failed = outbox.filter((item) => item.state === "failed").length;
   const queued = outbox.length - failed;
   if (online && outbox.length === 0) return null;
 
   const parts: string[] = [];
-  if (!online) parts.push("Офлайн");
-  if (queued > 0) parts.push(`в очереди: ${queued}`);
-  if (failed > 0) parts.push(`ошибки: ${failed}`);
+  if (!online) parts.push("Offline");
+  else if (syncing) parts.push("Syncing…");
+  if (queued > 0) parts.push(`${queued} queued`);
+  if (failed > 0) parts.push(`${failed} failed`);
   const lastError = outbox.find((item) => item.last_error)?.last_error;
 
   return (
     <View style={[styles.banner, failed > 0 && { borderColor: colors.danger }]} accessibilityLiveRegion="polite">
       <View style={{ flex: 1 }}>
-        <Text style={styles.title}>{parts.join(" · ") || "Офлайн"}</Text>
+        <Text style={styles.title}>{parts.join(" · ") || "Offline"}</Text>
         {lastError ? <Text style={styles.detail} numberOfLines={1}>{lastError}</Text> : null}
       </View>
       {outbox.length > 0 ? (
         <Button
-          label="Синхронизировать"
-          busy={busy}
+          label={failed > 0 ? "Retry" : "Sync"}
+          busy={busy || syncing}
           onPress={() => {
             setBusy(true);
             void engine

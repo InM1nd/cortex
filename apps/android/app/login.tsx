@@ -28,7 +28,7 @@ export default function LoginScreen() {
   const run = async (key: string, action: () => Promise<void>) => {
     if (!client) {
       setEditServer(true);
-      setError("Сначала укажите сервер");
+      setError("Set the server first");
       return;
     }
     setBusy(key);
@@ -57,7 +57,7 @@ export default function LoginScreen() {
       const { data, error: authError } = await client!.auth.signUp({ email: cleanEmail, password });
       if (authError) throw authError;
       if (data.session) await ensureUserDefaults(client!);
-      else setInfo("Аккаунт создан. Подтвердите почту и войдите.");
+      else setInfo("Account created. Confirm your email, then sign in.");
     });
 
   const sendCode = () =>
@@ -65,7 +65,7 @@ export default function LoginScreen() {
       const { error: authError } = await client!.auth.signInWithOtp({ email: cleanEmail, options: { shouldCreateUser: true } });
       if (authError) throw authError;
       setCodeSent(true);
-      setInfo("Код отправлен на почту");
+      setInfo("Code sent to your email");
     });
 
   const verifyCode = () =>
@@ -80,7 +80,7 @@ export default function LoginScreen() {
       <KeyboardAvoidingView style={{ flex: 1 }} behavior="height">
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
           <Text style={[font.title, { fontSize: 30 }]}>Cortex</Text>
-          <Text style={font.small}>Второй мозг: голос, текст и файлы → заметки и задачи</Text>
+          <Text style={font.small}>Second brain: voice, text and files → notes and tasks</Text>
 
           {editServer ? (
             <ConnectionForm
@@ -94,16 +94,16 @@ export default function LoginScreen() {
           ) : (
             <View style={styles.server}>
               <Text style={[font.small, { flex: 1 }]} numberOfLines={1}>
-                Сервер: {config?.url}
+                Server: {config?.url}
               </Text>
-              <Button label="Изменить" variant="ghost" onPress={() => setEditServer(true)} />
+              <Button label="Change" variant="ghost" onPress={() => setEditServer(true)} />
             </View>
           )}
 
           <Segmented
             options={[
-              { value: "password", label: "Пароль" },
-              { value: "otp", label: "Код на почту" },
+              { value: "password", label: "Password" },
+              { value: "otp", label: "Email code" },
             ]}
             value={mode}
             onChange={setMode}
@@ -120,26 +120,26 @@ export default function LoginScreen() {
 
           {mode === "password" ? (
             <>
-              <Field label="Пароль" value={password} onChangeText={setPassword} secureTextEntry autoComplete="password" />
-              <Button label="Войти" variant="primary" busy={busy === "signin"} disabled={!cleanEmail || !password} onPress={() => void signIn()} />
-              <Button label="Создать аккаунт" busy={busy === "signup"} disabled={!cleanEmail || password.length < 6} onPress={() => void signUp()} />
+              <Field label="Password" value={password} onChangeText={setPassword} secureTextEntry autoComplete="password" />
+              <Button label="Sign in" variant="primary" busy={busy === "signin"} disabled={!cleanEmail || !password} onPress={() => void signIn()} />
+              <Button label="Create account" busy={busy === "signup"} disabled={!cleanEmail || password.length < 6} onPress={() => void signUp()} />
             </>
           ) : (
             <>
               {codeSent ? (
-                <Field label="Код из письма" value={code} onChangeText={setCode} keyboardType="number-pad" autoComplete="one-time-code" />
+                <Field label="Code from email" value={code} onChangeText={setCode} keyboardType="number-pad" autoComplete="one-time-code" />
               ) : null}
               {codeSent ? (
-                <Button label="Подтвердить" variant="primary" busy={busy === "verify"} disabled={code.trim().length < 6} onPress={() => void verifyCode()} />
+                <Button label="Verify" variant="primary" busy={busy === "verify"} disabled={code.trim().length < 6} onPress={() => void verifyCode()} />
               ) : null}
               <Button
-                label={codeSent ? "Отправить ещё раз" : "Получить код"}
+                label={codeSent ? "Send again" : "Get code"}
                 variant={codeSent ? "secondary" : "primary"}
                 busy={busy === "send"}
                 disabled={!cleanEmail}
                 onPress={() => void sendCode()}
               />
-              <Text style={font.small}>Код работает, если на сервере настроен SMTP (Supabase Cloud). Для домашнего сервера — вход по паролю.</Text>
+              <Text style={font.small}>Email codes work when the server has SMTP configured (Supabase Cloud). For a home server, sign in with a password.</Text>
             </>
           )}
           {info ? <Text style={{ color: colors.success }}>{info}</Text> : null}

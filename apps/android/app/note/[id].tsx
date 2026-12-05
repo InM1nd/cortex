@@ -1,11 +1,11 @@
 import { MAX_NOTE_BYTES, MAX_SUMMARY_CHARS, utf8ByteLength } from "@cortex/core";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useState } from "react";
-import { Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Linking, Modal, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Markdown } from "../../src/components/Markdown";
 import { Badge, Button, Card, Empty, ErrorText, Field, SectionTitle } from "../../src/components/ui";
-import { formatBytes, noteTypeLabel, projectLabel, promotionLabel } from "../../src/labels";
+import { formatBytes, formatDate, noteTypeLabel, projectLabel, promotionLabel } from "../../src/labels";
 import { parseTags } from "../../src/lib/accept";
 import { cacheNoteDetail, getCachedNote } from "../../src/lib/db";
 import { downloadAndOpen } from "../../src/lib/files";
@@ -21,12 +21,14 @@ import {
 import { errorMessage } from "../../src/lib/outboxSync";
 import type { PromotionTargets } from "../../src/lib/promotion";
 import { useApp, useClient } from "../../src/state/app";
+import { useWorkspace } from "../../src/state/workspace";
 import { colors, font, radius, space } from "../../src/theme";
 
 export default function NoteScreen() {
   const { id, promote } = useLocalSearchParams<{ id: string; promote?: string }>();
   const client = useClient();
   const { online } = useApp();
+  const { notesVersion, bumpNotesVersion } = useWorkspace();
   const router = useRouter();
   const [detail, setDetail] = useState<NoteDetail | null>(null);
   const [cached, setCached] = useState(false);
@@ -34,6 +36,7 @@ export default function NoteScreen() {
   const [editing, setEditing] = useState(false);
   const [promoting, setPromoting] = useState(promote === "1");
   const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const insets = useSafeAreaInsets();
 
   const load = useCallback(async () => {
@@ -50,13 +53,22 @@ export default function NoteScreen() {
         setDetail(local);
         setCached(true);
       } else {
-        setError(online ? errorMessage(e) : "Офлайн, и заметки нет в кэше");
+        setError(online ? errorMessage(e) : "Offline, and this note is not cached");
       }
     }
   }, [client, id, online]);
 
+  // Reload on realtime/local changes (`notesVersion`) and when `online` flips (via `load`), never over an open edit.
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
   useEffect(() => {
-    void load();
+    if (!editingRef.current) void load();
+  }, [load, notesVersion]);
+
+  const refresh = useCallback(async () => {
+    setRefreshing(true);
+    await load();
+    setRefreshing(false);
   }, [load]);
 
   const save = async (patch: Partial<Pick<NoteRow, "title" | "summary" | "body_md" | "tags" | "status">>) => {
@@ -66,7 +78,7 @@ export default function NoteScreen() {
     try {
       const updated = await updateNote(client, detail.note.id, detail.note.version, patch);
       if (!updated) {
-        setError("Заметку изменили на другом устройстве. Загружена свежая версия — повторите правку.");
+        setError("This note was changed on another device. The latest version is loaded; please redo your edit.");
         await load();
         return;
       }
@@ -74,6 +86,7 @@ export default function NoteScreen() {
       setDetail(next);
       void cacheNoteDetail(next);
       setEditing(false);
+      bumpNotesVersion();
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -82,7 +95,7 @@ export default function NoteScreen() {
   };
 
   if (!detail) {
-    return <View style={styles.root}>{error ? <Empty title="Не удалось открыть" hint={error} /> : null}</View>;
+    return <View style={styles.root}>{error ? <Empty title="Could not open" hint={error} /> : null}</View>;
   }
   const { note } = detail;
   const archived = note.status === "archived";
@@ -90,8 +103,14 @@ export default function NoteScreen() {
   return (
     <View style={styles.root}>
       <Stack.Screen options={{ title: projectLabel(note.project_key) }} />
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        {cached ? <Text style={font.small}>Офлайн: показана сохранённая копия</Text> : null}
+      <ScrollView
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+        refreshControl={
+          <RefreshControl refreshing={refreshing} enabled={!editing} onRefresh={() => void refresh()} tintColor={colors.accent} />
+        }
+      >
+        {cached ? <Text style={font.small}>Offline: showing a saved copy</Text> : null}
         {error ? <ErrorText>{error}</ErrorText> : null}
 
         {editing ? (
@@ -105,20 +124,20 @@ export default function NoteScreen() {
             <View style={styles.badges}>
               <Badge label={noteTypeLabel[note.type]} color={colors.accent} />
               <Badge label={projectLabel(note.project_key)} />
-              {archived ? <Badge label="Архив" color={colors.textFaint} /> : null}
+              {archived ? <Badge label="Archived" color={colors.textFaint} /> : null}
               <Text style={font.small}>~{note.token_estimate} tok · v{note.version}</Text>
             </View>
             {note.summary ? <Text style={[font.body, { color: colors.textMuted }]}>{note.summary}</Text> : null}
             {note.tags.length > 0 ? <Text style={[font.small, { color: colors.accent }]}>{note.tags.map((t) => `#${t}`).join("  ")}</Text> : null}
             <Card>
-              <Markdown source={note.body_md || "_Пусто_"} />
+              <Markdown source={note.body_md || "_Empty_"} />
             </Card>
           </>
         )}
 
         {note.source.repo_key || note.source.path ? (
           <>
-            <SectionTitle>Источник</SectionTitle>
+            <SectionTitle>Source</SectionTitle>
             <Text style={font.mono} selectable>
               {[note.source.repo_key, note.source.path, note.source.symbol, note.source.commit?.slice(0, 10)]
                 .filter(Boolean)
@@ -129,7 +148,7 @@ export default function NoteScreen() {
 
         {detail.attachments.length > 0 ? (
           <>
-            <SectionTitle>Вложения</SectionTitle>
+            <SectionTitle>Attachments</SectionTitle>
             {detail.attachments.map((attachment) => (
               <Pressable
                 key={attachment.id}
@@ -148,7 +167,7 @@ export default function NoteScreen() {
               >
                 <Text style={font.heading}>📎 {attachment.filename}</Text>
                 <Text style={font.small}>
-                  {formatBytes(attachment.bytes)} · {attachment.status === "ready" ? "готово" : attachment.status}
+                  {formatBytes(attachment.bytes)} · {attachment.status === "ready" ? "ready" : attachment.status}
                 </Text>
                 {attachment.summary ? <Text style={[font.small, { fontSize: 14 }]}>{attachment.summary}</Text> : null}
                 {attachment.error ? <ErrorText>{attachment.error}</ErrorText> : null}
@@ -159,7 +178,7 @@ export default function NoteScreen() {
 
         {detail.links.length > 0 ? (
           <>
-            <SectionTitle>Связи</SectionTitle>
+            <SectionTitle>Links</SectionTitle>
             {detail.links.map((link) => (
               <Pressable
                 key={`${link.id}-${link.kind}-${link.direction}`}
@@ -178,7 +197,7 @@ export default function NoteScreen() {
 
         {detail.promotions.length > 0 ? (
           <>
-            <SectionTitle>На доске Tandem</SectionTitle>
+            <SectionTitle>On the Tandem board</SectionTitle>
             {detail.promotions.map((promotion) => {
               const label = promotionLabel[promotion.status];
               return (
@@ -198,16 +217,16 @@ export default function NoteScreen() {
 
       {!editing ? (
         <View style={[styles.dock, { paddingBottom: space.lg + insets.bottom }]}>
-          <Button label="Изменить" style={styles.flex} disabled={cached} onPress={() => setEditing(true)} />
+          <Button label="Edit" style={styles.flex} disabled={cached} onPress={() => setEditing(true)} />
           <Button
-            label={archived ? "Вернуть" : "В архив"}
+            label={archived ? "Restore" : "Archive"}
             style={styles.flex}
             disabled={cached}
             busy={busy}
-            accessibilityLabel={archived ? "Вернуть из архива" : "Архивировать"}
+            accessibilityLabel={archived ? "Restore from archive" : "Archive note"}
             onPress={() => void save({ status: archived ? "active" : "archived" })}
           />
-          <Button label="На доску" variant="primary" style={styles.flex} disabled={cached} onPress={() => setPromoting(true)} />
+          <Button label="Add to board" variant="primary" style={styles.flex} disabled={cached} onPress={() => setPromoting(true)} />
         </View>
       ) : null}
 
@@ -218,6 +237,7 @@ export default function NoteScreen() {
         onCreated={() => {
           setPromoting(false);
           void load();
+          bumpNotesVersion();
         }}
       />
     </View>
@@ -245,9 +265,9 @@ function EditForm({
 
   return (
     <View style={{ gap: space.md }}>
-      <Field label="Заголовок" value={title} onChangeText={setTitle} />
+      <Field label="Title" value={title} onChangeText={setTitle} />
       <Field
-        label="Саммари"
+        label="Summary"
         hint={`${summaryChars}/${MAX_SUMMARY_CHARS}`}
         error={summaryChars > MAX_SUMMARY_CHARS}
         value={summary}
@@ -255,9 +275,9 @@ function EditForm({
         multiline
         style={{ minHeight: 64 }}
       />
-      <Field label="Теги" value={tags} onChangeText={setTags} autoCapitalize="none" />
+      <Field label="Tags" value={tags} onChangeText={setTags} autoCapitalize="none" />
       <Field
-        label="Текст (Markdown)"
+        label="Body (Markdown)"
         hint={`${bodyBytes}/${MAX_NOTE_BYTES} B`}
         error={bodyBytes > MAX_NOTE_BYTES}
         value={body}
@@ -266,9 +286,9 @@ function EditForm({
         style={{ minHeight: 240, fontFamily: "monospace", fontSize: 14 }}
       />
       <View style={styles.inlineRow}>
-        <Button label="Отмена" variant="ghost" style={styles.flex} onPress={onCancel} />
+        <Button label="Cancel" variant="ghost" style={styles.flex} onPress={onCancel} />
         <Button
-          label="Сохранить"
+          label="Save"
           variant="primary"
           style={styles.flex}
           busy={busy}
@@ -319,32 +339,32 @@ function PromoteModal({
     <Modal visible={visible} transparent animationType="none" onRequestClose={onClose}>
       <View style={styles.backdrop}>
         <View style={styles.sheet}>
-          <Text style={font.heading}>На доску Tandem</Text>
-          <Text style={font.small}>Проект: {projectLabel(note.project_key)}</Text>
-          {targets === null && !error ? <Text style={font.small}>Загрузка…</Text> : null}
+          <Text style={font.heading}>Add to Tandem board</Text>
+          <Text style={font.small}>Project: {projectLabel(note.project_key)}</Text>
+          {targets === null && !error ? <Text style={font.small}>Loading…</Text> : null}
           {targets?.kind === "no-project" ? (
             <Text style={font.body}>
-              У заметки нет проекта с репозиторием. Назначьте проект (не «Общее»), чтобы отправить карточку на доску.
+              This note has no project with a repository. Assign a project (not "Shared") to send a card to the board.
             </Text>
           ) : null}
           {targets?.kind === "not-synced" ? (
             <Text style={font.body}>
-              Ни один Tandem-коннектор ещё не сообщил, что держит этот репозиторий. Откройте проект в Tandem на нужной машине —
-              окружение появится здесь после синхронизации.
+              No Tandem connector has reported this repository yet. Open the project in Tandem on the right machine; the
+              environment will appear here after it syncs.
             </Text>
           ) : null}
           {targets?.kind === "ok"
             ? targets.environments.map((env) => (
                 <Button
                   key={env.environment_key}
-                  label={`${env.label ?? env.environment_key}${env.last_seen ? ` · ${new Date(env.last_seen).toLocaleDateString("ru-RU")}` : ""}`}
+                  label={`${env.label ?? env.environment_key}${env.last_seen ? ` · ${formatDate(env.last_seen)}` : ""}`}
                   busy={busy === env.environment_key}
                   onPress={() => void send(env.environment_key)}
                 />
               ))
             : null}
           {error ? <ErrorText>{error}</ErrorText> : null}
-          <Button label="Закрыть" variant="ghost" onPress={onClose} />
+          <Button label="Close" variant="ghost" onPress={onClose} />
         </View>
       </View>
     </Modal>

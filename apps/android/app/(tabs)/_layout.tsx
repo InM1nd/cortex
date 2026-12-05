@@ -5,6 +5,7 @@ import { useShareIntentContext } from "expo-share-intent";
 import { useEffect, type ComponentProps } from "react";
 import { View, type ColorValue } from "react-native";
 import { useApp } from "../../src/state/app";
+import { useWorkspace } from "../../src/state/workspace";
 import { colors } from "../../src/theme";
 
 type IconName = ComponentProps<typeof Ionicons>["name"];
@@ -17,6 +18,7 @@ function icon(name: IconName) {
 
 export default function TabsLayout() {
   const { ready, access, outbox } = useApp();
+  const { proposedCount } = useWorkspace();
   const { hasShareIntent } = useShareIntentContext();
   const router = useRouter();
   useQuickActionRouting();
@@ -45,14 +47,21 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="index"
         options={{
-          title: "Захват",
+          title: "Capture",
           tabBarIcon: icon("mic"),
           ...(outbox.length > 0 ? { tabBarBadge: outbox.length } : {}),
         }}
       />
-      <Tabs.Screen name="inbox" options={{ title: "Инбокс", tabBarIcon: icon("file-tray-full") }} />
-      <Tabs.Screen name="feed" options={{ title: "Лента", tabBarIcon: icon("albums") }} />
-      <Tabs.Screen name="settings" options={{ title: "Настройки", tabBarIcon: icon("settings") }} />
+      <Tabs.Screen
+        name="inbox"
+        options={{
+          title: "Inbox",
+          tabBarIcon: icon("file-tray-full"),
+          ...(proposedCount > 0 ? { tabBarBadge: proposedCount } : {}),
+        }}
+      />
+      <Tabs.Screen name="feed" options={{ title: "Feed", tabBarIcon: icon("albums") }} />
+      <Tabs.Screen name="settings" options={{ title: "Settings", tabBarIcon: icon("settings") }} />
     </Tabs>
   );
 }

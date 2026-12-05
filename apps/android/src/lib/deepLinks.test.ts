@@ -53,6 +53,6 @@ describe("share intent payloads", () => {
       { uri: "file:///cache/report.pdf", name: "report.pdf", mime: "application/pdf", bytes: 0 },
       { uri: "file:///cache/blob", name: "blob", mime: "application/octet-stream", bytes: MAX_ATTACHMENT_BYTES },
     ]);
-    expect(draft.rejected).toEqual([{ name: "movie.mp4", reason: "больше 25 МБ" }]);
+    expect(draft.rejected).toEqual([{ name: "movie.mp4", reason: "larger than 25 MB" }]);
   });
 });

@@ -11,6 +11,7 @@ import {
 import type { CortexClient } from "./supabase";
 import type { AcceptApi } from "./accept";
 import { promotionTargets, type PromotionTargets } from "./promotion";
+import { OPEN_CAPTURE_STATUSES } from "./workspace";
 
 export interface FeedFilter {
   query: string;
@@ -61,6 +62,11 @@ export interface NoteDetail {
 
 export type ProjectRow = Pick<Tables<"projects">, "key" | "title" | "aliases">;
 
+export type CaptureRow = Pick<
+  Tables<"captures">,
+  "id" | "kind" | "source" | "raw_text" | "transcript" | "status" | "proposal" | "error" | "retry_count" | "created_at"
+>;
+
 const NOTE_COLUMNS =
   "id, owner_id, project_key, slug, type, title, summary, body_md, tags, status, origin, capture_id, source, stale, dedupe_key, content_hash, token_estimate, version, created_at, updated_at";
 const FEED_COLUMNS =
@@ -70,7 +76,7 @@ const ACTIVE_STATUSES: NoteStatus[] = ["inbox", "proposed", "draft", "active"];
 
 function check<T>(result: { data: T | null; error: { message: string } | null }): T {
   if (result.error) throw new Error(result.error.message);
-  if (result.data === null) throw new Error("пустой ответ сервера");
+  if (result.data === null) throw new Error("Empty server response");
   return result.data;
 }
 
@@ -187,13 +193,25 @@ export async function updateNote(
   return data;
 }
 
+/** Newest open captures for the Inbox (pipeline, ready for review, failed). */
+export async function fetchOpenCaptures(client: CortexClient): Promise<CaptureRow[]> {
+  return check(
+    await client
+      .from("captures")
+      .select("id, kind, source, raw_text, transcript, status, proposal, error, retry_count, created_at")
+      .in("status", OPEN_CAPTURE_STATUSES)
+      .order("created_at", { ascending: false })
+      .limit(50),
+  );
+}
+
 export async function listProjects(client: CortexClient): Promise<ProjectRow[]> {
   return check(await client.from("projects").select("key, title, aliases").order("key"));
 }
 
 export async function addProject(client: CortexClient, key: string, title: string): Promise<ProjectRow> {
   const cleanKey = key.trim();
-  if (!cleanKey) throw new Error("Укажите ключ проекта");
+  if (!cleanKey) throw new Error("Enter a project key");
   return check(
     await client
       .from("projects")

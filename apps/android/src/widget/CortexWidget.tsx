@@ -45,8 +45,8 @@ export function CortexWidget() {
         padding: 6,
       }}
     >
-      <WidgetButton label="Микрофон" glyph="●" uri="cortex://capture?mode=voice" primary />
-      <WidgetButton label="Текст" glyph="✎" uri="cortex://capture?mode=text" />
+      <WidgetButton label="Voice" glyph="●" uri="cortex://capture?mode=voice" primary />
+      <WidgetButton label="Text" glyph="✎" uri="cortex://capture?mode=text" />
     </FlexWidget>
   );
 }

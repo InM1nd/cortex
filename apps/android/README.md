@@ -1,7 +1,7 @@
 # @cortex/android
 
 Expo SDK 58 / React Native 0.88 app: capture (voice, text, files), Inbox triage, Feed, note detail with
-"На доску" promotion to Tandem, settings. Offline-first: captures queue in SQLite (`outbox_captures`)
+"Add to board" promotion to Tandem, settings. Offline-first: captures queue in SQLite (`outbox_captures`)
 and sync with idempotent `client_id` upserts; recent notes and projects are cached for offline reading.
 
 ## Entry points
@@ -9,8 +9,8 @@ and sync with idempotent `client_id` upserts; recent notes and projects are cach
 | Entry | Opens |
 | --- | --- |
 | Home-screen widget "Cortex" (4x1) | `cortex://capture?mode=voice` / `cortex://capture?mode=text` |
-| Quick Settings tile "Cortex: голос" | `cortex://capture?mode=voice` (`plugins/withQuickSettingsTile.js`) |
-| Launcher long-press shortcuts | "Голосовая заметка", "Быстрая заметка" (`expo-quick-actions`) |
+| Quick Settings tile "Cortex: Voice" | `cortex://capture?mode=voice` (`plugins/withQuickSettingsTile.js`) |
+| Launcher long-press shortcuts | "Voice note", "Quick note" (`expo-quick-actions`) |
 | Share sheet | text, URLs, images, PDFs and other files (`expo-share-intent`) |
 | Deep links | `cortex://inbox`, `cortex://note/<uuid>` |
 

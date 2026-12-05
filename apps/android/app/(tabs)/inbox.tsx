@@ -1,17 +1,11 @@
-import {
-  MAX_NOTE_BYTES,
-  MAX_SUMMARY_CHARS,
-  NoteTypeSchema,
-  TriageResultSchema,
-  type CaptureStatus,
-  type Tables,
-} from "@cortex/core";
-import { useRouter } from "expo-router";
+import { MAX_NOTE_BYTES, MAX_SUMMARY_CHARS, NoteTypeSchema, TriageResultSchema } from "@cortex/core";
+import { useFocusEffect, useRouter } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
 import { FlatList, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { OutboxBanner } from "../../src/components/OutboxBanner";
 import { ProjectPicker } from "../../src/components/ProjectPicker";
 import { Badge, Button, Card, Chip, Empty, ErrorText, Field, SectionTitle } from "../../src/components/ui";
-import { captureStatusLabel, noteTypeLabel } from "../../src/labels";
+import { captureStatusLabel, formatDateTime, noteTypeLabel } from "../../src/labels";
 import {
   acceptProposal,
   draftCounters,
@@ -20,59 +14,40 @@ import {
   validateDraft,
   type ProposalDraft,
 } from "../../src/lib/accept";
-import { supabaseAcceptApi, type ProjectRow } from "../../src/lib/notes";
+import { supabaseAcceptApi, type CaptureRow, type ProjectRow } from "../../src/lib/notes";
 import { errorMessage } from "../../src/lib/outboxSync";
-import { useApp, useClient } from "../../src/state/app";
-import { useProjects } from "../../src/state/useProjects";
+import { pruneDrafts } from "../../src/lib/workspace";
+import { useClient } from "../../src/state/app";
+import { useWorkspace } from "../../src/state/workspace";
 import { colors, font, space } from "../../src/theme";
 
-type CaptureRow = Pick<
-  Tables<"captures">,
-  "id" | "kind" | "source" | "raw_text" | "transcript" | "status" | "proposal" | "error" | "retry_count" | "created_at"
->;
-
-const OPEN_STATUSES: CaptureStatus[] = ["queued", "transcribing", "triaging", "proposed", "failed"];
-
 export default function InboxScreen() {
-  const client = useClient();
-  const { online } = useApp();
-  const { projects, add: addProject } = useProjects();
-  const [captures, setCaptures] = useState<CaptureRow[]>([]);
+  const { captures, projects, inboxError, reloadCaptures, bumpNotesVersion } = useWorkspace();
   const [drafts, setDrafts] = useState<Record<string, ProposalDraft[]>>({});
+  // Accepted/discarded locally; hidden until the reload confirms it left the open list.
+  const [handled, setHandled] = useState<ReadonlySet<string>>(new Set());
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    const { data, error: loadError } = await client
-      .from("captures")
-      .select("id, kind, source, raw_text, transcript, status, proposal, error, retry_count, created_at")
-      .in("status", OPEN_STATUSES)
-      .order("created_at", { ascending: false })
-      .limit(50);
-    if (loadError) {
-      setError(online ? loadError.message : "Офлайн: Инбокс обновится, когда появится сеть");
-      return;
-    }
-    setError(null);
-    setCaptures(data);
-  }, [client, online]);
+  useFocusEffect(
+    useCallback(() => {
+      void reloadCaptures();
+    }, [reloadCaptures]),
+  );
 
+  // Background reloads keep edits for captures that are still proposed.
   useEffect(() => {
-    void load();
-    const channel = client
-      .channel("inbox-captures")
-      .on("postgres_changes", { event: "*", schema: "public", table: "captures" }, () => void load())
-      .subscribe();
-    return () => {
-      void client.removeChannel(channel);
-    };
-  }, [client, load]);
+    setDrafts((current) => pruneDrafts(current, captures));
+    setHandled((current) => {
+      const next = new Set([...current].filter((id) => captures.some((c) => c.id === id)));
+      return next.size === current.size ? current : next;
+    });
+  }, [captures]);
 
   const refresh = useCallback(async () => {
     setRefreshing(true);
-    await load();
+    await reloadCaptures();
     setRefreshing(false);
-  }, [load]);
+  }, [reloadCaptures]);
 
   const draftsFor = (capture: CaptureRow): ProposalDraft[] | null => {
     if (drafts[capture.id]) return drafts[capture.id] ?? null;
@@ -84,22 +59,27 @@ export default function InboxScreen() {
     <FlatList
       style={{ backgroundColor: colors.bg }}
       contentContainerStyle={styles.list}
-      data={captures}
+      data={captures.filter((c) => !handled.has(c.id))}
       keyExtractor={(item) => item.id}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} tintColor={colors.accent} />}
-      ListHeaderComponent={error ? <ErrorText>{error}</ErrorText> : undefined}
-      ListEmptyComponent={<Empty title="Инбокс пуст" hint="Новые захваты появятся здесь после обработки" />}
+      ListHeaderComponent={
+        <View style={styles.header}>
+          <OutboxBanner />
+          {inboxError ? <ErrorText>{inboxError}</ErrorText> : null}
+        </View>
+      }
+      ListEmptyComponent={<Empty title="Inbox is empty" hint="New captures show up here once processed" />}
       keyboardShouldPersistTaps="handled"
       renderItem={({ item }) => (
         <CaptureCard
           capture={item}
           drafts={draftsFor(item)}
           projects={projects}
-          onProjectAdded={addProject}
           onDraftsChange={(next) => setDrafts((current) => ({ ...current, [item.id]: next }))}
-          onDone={() => {
-            setCaptures((current) => current.filter((c) => c.id !== item.id));
-            void load();
+          onDone={(accepted) => {
+            setHandled((current) => new Set(current).add(item.id));
+            if (accepted) bumpNotesVersion();
+            void reloadCaptures();
           }}
         />
       )}
@@ -111,23 +91,21 @@ function CaptureCard({
   capture,
   drafts,
   projects,
-  onProjectAdded,
   onDraftsChange,
   onDone,
 }: {
   capture: CaptureRow;
   drafts: ProposalDraft[] | null;
   projects: readonly ProjectRow[];
-  onProjectAdded: (project: ProjectRow) => void;
   onDraftsChange: (drafts: ProposalDraft[]) => void;
-  onDone: () => void;
+  onDone: (accepted: boolean) => void;
 }) {
   const client = useClient();
   const router = useRouter();
   const [busy, setBusy] = useState<"accept" | "promote" | "discard" | "retry" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const status = captureStatusLabel[capture.status];
-  const source = capture.transcript ?? capture.raw_text ?? (capture.kind === "audio" ? "🎙 Голосовая заметка" : "");
+  const source = capture.transcript ?? capture.raw_text ?? (capture.kind === "audio" ? "🎙 Voice note" : "");
 
   const run = async (kind: NonNullable<typeof busy>, action: () => Promise<void>) => {
     setBusy(kind);
@@ -145,7 +123,7 @@ function CaptureCard({
     run(promote ? "promote" : "accept", async () => {
       if (!drafts) return;
       const result = await acceptProposal(supabaseAcceptApi(client), capture.id, drafts);
-      onDone();
+      onDone(true);
       const first = result.noteIds[0];
       if (promote && first) router.push({ pathname: "/note/[id]", params: { id: first, promote: "1" } });
     });
@@ -154,7 +132,7 @@ function CaptureCard({
     run("discard", async () => {
       const { error: updateError } = await client.from("captures").update({ status: "discarded" }).eq("id", capture.id);
       if (updateError) throw new Error(updateError.message);
-      onDone();
+      onDone(false);
     });
 
   const retry = () =>
@@ -176,7 +154,7 @@ function CaptureCard({
     <Card>
       <View style={styles.cardHeader}>
         <Badge label={status.text} color={status.color} />
-        <Text style={font.small}>{new Date(capture.created_at).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" })}</Text>
+        <Text style={font.small}>{formatDateTime(capture.created_at)}</Text>
       </View>
       {source ? (
         <Text style={[font.body, { color: colors.textMuted }]} numberOfLines={capture.status === "proposed" ? 3 : 6}>
@@ -186,10 +164,10 @@ function CaptureCard({
 
       {capture.status === "failed" ? (
         <>
-          <ErrorText>{capture.error ?? "Неизвестная ошибка"}</ErrorText>
+          <ErrorText>{capture.error ?? "Unknown error"}</ErrorText>
           <View style={styles.row}>
-            <Button label="Повторить" variant="primary" style={styles.flex} busy={busy === "retry"} onPress={() => void retry()} />
-            <Button label="Отклонить" variant="danger" style={styles.flex} busy={busy === "discard"} onPress={() => void discard()} />
+            <Button label="Retry" variant="primary" style={styles.flex} busy={busy === "retry"} onPress={() => void retry()} />
+            <Button label="Discard" variant="danger" style={styles.flex} busy={busy === "discard"} onPress={() => void discard()} />
           </View>
         </>
       ) : null}
@@ -202,20 +180,19 @@ function CaptureCard({
               draft={draft}
               multiple={drafts.length > 1}
               projects={projects}
-              onProjectAdded={onProjectAdded}
               onChange={(patch) => updateDraft(index, patch)}
             />
           ))}
           {error ? <ErrorText>{error}</ErrorText> : null}
           <View style={styles.row}>
-            <Button label="Отклонить" variant="danger" style={styles.flex} busy={busy === "discard"} onPress={() => void discard()} />
-            <Button label="Принять" variant="primary" style={styles.flex} busy={busy === "accept"} onPress={() => void accept(false)} />
+            <Button label="Discard" variant="danger" style={styles.flex} busy={busy === "discard"} onPress={() => void discard()} />
+            <Button label="Accept" variant="primary" style={styles.flex} busy={busy === "accept"} onPress={() => void accept(false)} />
           </View>
-          <Button label="Принять и на доску" busy={busy === "promote"} onPress={() => void accept(true)} />
+          <Button label="Accept and add to board" busy={busy === "promote"} onPress={() => void accept(true)} />
         </>
       ) : null}
 
-      {capture.status === "proposed" && !drafts ? <ErrorText>Предложение LLM не распознано</ErrorText> : null}
+      {capture.status === "proposed" && !drafts ? <ErrorText>Could not read the LLM proposal</ErrorText> : null}
       {capture.status !== "proposed" && error ? <ErrorText>{error}</ErrorText> : null}
     </Card>
   );
@@ -225,13 +202,11 @@ function DraftEditor({
   draft,
   multiple,
   projects,
-  onProjectAdded,
   onChange,
 }: {
   draft: ProposalDraft;
   multiple: boolean;
   projects: readonly ProjectRow[];
-  onProjectAdded: (project: ProjectRow) => void;
   onChange: (patch: Partial<ProposalDraft>) => void;
 }) {
   const [tagsText, setTagsText] = useState(draft.tags.join(", "));
@@ -241,11 +216,11 @@ function DraftEditor({
   return (
     <View style={[styles.draft, !draft.include && { opacity: 0.5 }]}>
       {multiple ? (
-        <Chip label={draft.include ? "✓ Включено" : "Пропустить"} selected={draft.include} onPress={() => onChange({ include: !draft.include })} />
+        <Chip label={draft.include ? "✓ Included" : "Skip"} selected={draft.include} onPress={() => onChange({ include: !draft.include })} />
       ) : null}
-      <Field label="Заголовок" value={draft.title} onChangeText={(title) => onChange({ title })} />
+      <Field label="Title" value={draft.title} onChangeText={(title) => onChange({ title })} />
       <Field
-        label="Саммари"
+        label="Summary"
         hint={`${counters.summaryChars}/${MAX_SUMMARY_CHARS}`}
         error={counters.summaryChars > MAX_SUMMARY_CHARS}
         value={draft.summary}
@@ -253,31 +228,30 @@ function DraftEditor({
         multiline
         style={{ minHeight: 64 }}
       />
-      <SectionTitle>Тип</SectionTitle>
+      <SectionTitle>Type</SectionTitle>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
         {NoteTypeSchema.options.map((type) => (
           <Chip key={type} label={noteTypeLabel[type]} selected={draft.type === type} onPress={() => onChange({ type })} />
         ))}
       </ScrollView>
-      <SectionTitle>Проект</SectionTitle>
+      <SectionTitle>Project</SectionTitle>
       <ProjectPicker
         projects={projects}
         value={draft.project_key}
         onChange={(project_key) => onChange({ project_key })}
-        onProjectAdded={onProjectAdded}
       />
       <Field
-        label="Теги"
+        label="Tags"
         value={tagsText}
         onChangeText={(value) => {
           setTagsText(value);
           onChange({ tags: parseTags(value) });
         }}
         autoCapitalize="none"
-        placeholder="через запятую"
+        placeholder="comma-separated"
       />
       <Field
-        label="Текст (Markdown)"
+        label="Body (Markdown)"
         hint={`${counters.bodyBytes}/${MAX_NOTE_BYTES} B`}
         error={counters.bodyBytes > MAX_NOTE_BYTES}
         value={draft.body_md}
@@ -287,7 +261,7 @@ function DraftEditor({
       />
       {draft.links.length > 0 ? (
         <>
-          <SectionTitle>Связи</SectionTitle>
+          <SectionTitle>Links</SectionTitle>
           {draft.links.map((link, index) => (
             <Chip
               key={`${link.note_id}-${link.kind}`}
@@ -307,6 +281,7 @@ function DraftEditor({
 
 const styles = StyleSheet.create({
   list: { padding: space.lg, gap: space.md },
+  header: { gap: space.md },
   cardHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
   row: { flexDirection: "row", gap: space.sm },
   flex: { flex: 1 },

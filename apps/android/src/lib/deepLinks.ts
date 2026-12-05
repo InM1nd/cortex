@@ -106,7 +106,7 @@ export function shareToDraft(payload: SharedPayload): ShareDraft {
   for (const file of payload.files ?? []) {
     const name = file.fileName?.trim() || file.path.split("/").pop() || "file";
     if (file.size !== null && file.size > MAX_ATTACHMENT_BYTES) {
-      rejected.push({ name, reason: "больше 25 МБ" });
+      rejected.push({ name, reason: "larger than 25 MB" });
       continue;
     }
     files.push({
