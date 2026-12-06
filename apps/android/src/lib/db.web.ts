@@ -1,0 +1,88 @@
+import type { AccountCache } from "./account";
+import type { FeedFilter, FeedNote, NoteDetail, ProjectRow } from "./notes";
+import type { LocalCapture, OutboxStore } from "./outboxSync";
+
+/** Browser preview stand-in for the SQLite outbox + read cache in `db.ts`; lives for the page session. */
+const outbox = new Map<string, LocalCapture>();
+const notes = new Map<string, { card: FeedNote; detail: NoteDetail | null }>();
+let projects: ProjectRow[] = [];
+let cacheUser: string | null = null;
+
+export const accountCache: AccountCache = {
+  setUser(userId) {
+    cacheUser = userId;
+  },
+  async wipe() {
+    notes.clear();
+    projects = [];
+  },
+};
+
+export const sqliteOutboxStore: OutboxStore = {
+  async list() {
+    return [...outbox.values()].sort((a, b) => a.created_at.localeCompare(b.created_at)).map((item) => structuredClone(item));
+  },
+  async put(item) {
+    outbox.set(item.client_id, structuredClone(item));
+  },
+  async remove(clientId) {
+    outbox.delete(clientId);
+  },
+};
+
+export async function cacheFeedNotes(rows: readonly FeedNote[]): Promise<void> {
+  if (!cacheUser) return;
+  for (const card of rows) notes.set(card.id, { card, detail: notes.get(card.id)?.detail ?? null });
+}
+
+export async function cacheNoteDetail(detail: NoteDetail): Promise<void> {
+  if (!cacheUser) return;
+  const { note } = detail;
+  const previous = notes.get(note.id)?.card;
+  notes.set(note.id, {
+    detail,
+    card: {
+      id: note.id,
+      project_key: note.project_key,
+      slug: note.slug,
+      type: note.type,
+      title: note.title,
+      summary: note.summary,
+      status: note.status,
+      stale: note.stale,
+      token_estimate: note.token_estimate,
+      tags: note.tags,
+      updated_at: note.updated_at,
+      attachment_count: detail.attachments.length,
+      promotion: previous?.promotion ?? null,
+    },
+  });
+}
+
+export async function getCachedNote(id: string): Promise<NoteDetail | null> {
+  return cacheUser ? (notes.get(id)?.detail ?? null) : null;
+}
+
+export async function searchCachedNotes(filter: FeedFilter): Promise<FeedNote[]> {
+  if (!cacheUser) return [];
+  const words = filter.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return [...notes.values()]
+    .map((entry) => entry.card)
+    .filter((card) => filter.includeArchived || card.status !== "archived")
+    .filter((card) => filter.project === null || card.project_key === filter.project)
+    .filter((card) => filter.type === null || card.type === filter.type)
+    .filter((card) => {
+      const text = `${card.title} ${card.summary} ${card.tags.join(" ")}`.toLowerCase();
+      return words.every((word) => text.includes(word));
+    })
+    .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+    .slice(0, 100);
+}
+
+export async function cacheProjects(rows: readonly ProjectRow[]): Promise<void> {
+  if (cacheUser) projects = [...rows];
+}
+
+export async function getCachedProjects(): Promise<ProjectRow[]> {
+  return cacheUser ? [...projects] : [];
+}

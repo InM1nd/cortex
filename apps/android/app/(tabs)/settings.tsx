@@ -1,16 +1,16 @@
 import { TriageEffortSchema, TriageProviderSchema, type Tables, type TablesUpdate } from "@cortex/core";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Modal, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
 import { ConnectionForm } from "../../src/components/ConnectionForm";
-import { Button, Card, Chip, ErrorText, Field, SectionTitle } from "../../src/components/ui";
+import { Button, Chip, Dot, ErrorText, Field, Icon, Segmented, SettingsGroup, SettingsRow, Sheet } from "../../src/components/ui";
 import { effortLabel, RETENTION } from "../../src/labels";
 import { errorMessage } from "../../src/lib/outboxSync";
 import { checkForUpdate, downloadAndInstall, type UpdateCheck } from "../../src/lib/updater";
 import { nativeUpdaterDeps } from "../../src/lib/updaterNative";
 import { ensureUserDefaults } from "../../src/lib/supabase";
 import { useApp, useClient } from "../../src/state/app";
-import { colors, font, radius, space } from "../../src/theme";
+import { colors, font, monoFamily, space } from "../../src/theme";
 
 type SettingsRow = Tables<"settings">;
 
@@ -87,159 +87,179 @@ export default function SettingsScreen() {
   };
 
   const failed = outbox.filter((item) => item.state === "failed").length;
+  const queued = outbox.length - failed;
+  const errors = outbox.filter((item) => item.last_error).slice(0, 3);
 
   return (
     <ScrollView style={styles.root} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       {error ? <ErrorText>{error}</ErrorText> : null}
 
-      <SectionTitle>Triage{saving ? " · saving…" : ""}</SectionTitle>
-      {settings ? (
-        <Card>
-          <Text style={font.small}>Provider</Text>
-          <View style={styles.chips}>
-            {TriageProviderSchema.options.map((provider) => (
-              <Chip
-                key={provider}
-                label={PROVIDER_LABEL[provider]}
-                selected={settings.triage_provider === provider}
-                onPress={() => void update({ triage_provider: provider })}
+      <SettingsGroup title="AI sorting" aside={saving ? <Text style={font.monoSm}>saving…</Text> : null}>
+        {settings ? (
+          <>
+            <SettingsRow first stacked label="Provider">
+              <View style={styles.chips}>
+                {TriageProviderSchema.options.map((provider) => (
+                  <Chip
+                    key={provider}
+                    label={PROVIDER_LABEL[provider]}
+                    selected={settings.triage_provider === provider}
+                    onPress={() => void update({ triage_provider: provider })}
+                  />
+                ))}
+              </View>
+            </SettingsRow>
+            <SettingsRow stacked label="Model" hint={settings.triage_model}>
+              <View style={styles.chips}>
+                {MODEL_PRESETS.map((model) => (
+                  <Chip key={model} label={model} selected={settings.triage_model === model} onPress={() => void update({ triage_model: model })} />
+                ))}
+              </View>
+              <View style={styles.row}>
+                <View style={{ flex: 1 }}>
+                  <Field value={customModel} onChangeText={setCustomModel} placeholder="Custom model" autoCapitalize="none" autoCorrect={false} mono />
+                </View>
+                <Button
+                  label="Set"
+                  disabled={!customModel.trim() || customModel.trim() === settings.triage_model}
+                  onPress={() => void update({ triage_model: customModel.trim() })}
+                />
+              </View>
+            </SettingsRow>
+            <SettingsRow stacked label="Effort">
+              <Segmented
+                options={TriageEffortSchema.options.map((effort) => ({ value: effort, label: effortLabel[effort] }))}
+                value={settings.triage_effort}
+                onChange={(effort) => void update({ triage_effort: effort })}
               />
+            </SettingsRow>
+            <SettingsRow stacked label="Keep audio" hint="Voice recordings are deleted after this period">
+              <View style={styles.chips}>
+                {RETENTION.map((option) => (
+                  <Chip
+                    key={option.days}
+                    label={option.label}
+                    selected={settings.audio_retention_days === option.days}
+                    onPress={() => void update({ audio_retention_days: option.days })}
+                  />
+                ))}
+              </View>
+            </SettingsRow>
+          </>
+        ) : (
+          <SettingsRow first label="Loading…" />
+        )}
+      </SettingsGroup>
+
+      <SettingsGroup title="Sync">
+        <SettingsRow first label="Queued">
+          <Text style={[styles.stat, queued > 0 && { color: colors.warning }]}>{queued}</Text>
+        </SettingsRow>
+        <SettingsRow label="Failed">
+          <Text style={[styles.stat, failed > 0 && { color: colors.danger }]}>{failed}</Text>
+        </SettingsRow>
+        {errors.length > 0 ? (
+          <SettingsRow stacked label="Recent errors">
+            {errors.map((item) => (
+              <View key={item.client_id} style={styles.errorLine}>
+                <Icon name={item.kind === "audio" ? "mic" : "edit-2"} size={12} color={colors.textMuted} />
+                <Text style={styles.errorText} numberOfLines={2}>
+                  {item.last_error}
+                </Text>
+                <Text style={font.monoSm}>×{item.attempts}</Text>
+              </View>
             ))}
-          </View>
-          <Text style={font.small}>Model</Text>
-          <View style={styles.chips}>
-            {MODEL_PRESETS.map((model) => (
-              <Chip key={model} label={model} selected={settings.triage_model === model} onPress={() => void update({ triage_model: model })} />
-            ))}
-          </View>
+          </SettingsRow>
+        ) : null}
+        <SettingsRow stacked label="Actions">
           <View style={styles.row}>
-            <View style={{ flex: 1 }}>
-              <Field value={customModel} onChangeText={setCustomModel} placeholder="Custom model" autoCapitalize="none" autoCorrect={false} />
-            </View>
             <Button
-              label="Set"
-              disabled={!customModel.trim() || customModel.trim() === settings.triage_model}
-              onPress={() => void update({ triage_model: customModel.trim() })}
+              label={syncing ? "Syncing…" : "Sync now"}
+              icon="refresh-cw"
+              size="sm"
+              busy={outboxBusy === "sync"}
+              disabled={outbox.length === 0}
+              onPress={() => void outboxAction("sync", syncNow)}
+            />
+            <Button
+              label="Retry failed"
+              size="sm"
+              busy={outboxBusy === "retry"}
+              disabled={failed === 0}
+              onPress={() =>
+                void outboxAction("retry", async () => {
+                  await engine.retryFailed();
+                  await syncNow();
+                })
+              }
+            />
+            <Button
+              label="Discard stuck"
+              variant="danger"
+              size="sm"
+              busy={outboxBusy === "discard"}
+              disabled={failed === 0}
+              onPress={() => void outboxAction("discard", () => engine.discardFailed())}
             />
           </View>
-          <Text style={font.small}>Effort</Text>
-          <View style={styles.chips}>
-            {TriageEffortSchema.options.map((effort) => (
-              <Chip
-                key={effort}
-                label={effortLabel[effort]}
-                selected={settings.triage_effort === effort}
-                onPress={() => void update({ triage_effort: effort })}
-              />
-            ))}
-          </View>
-          <Text style={font.small}>Keep audio</Text>
-          <View style={styles.chips}>
-            {RETENTION.map((option) => (
-              <Chip
-                key={option.days}
-                label={option.label}
-                selected={settings.audio_retention_days === option.days}
-                onPress={() => void update({ audio_retention_days: option.days })}
-              />
-            ))}
-          </View>
-        </Card>
-      ) : (
-        <Text style={font.small}>Loading…</Text>
-      )}
-
-      <SectionTitle>Outbox</SectionTitle>
-      <Card>
-        <Text style={font.body}>
-          Queued: {outbox.length - failed} · Failed: {failed}
-        </Text>
-        {outbox
-          .filter((item) => item.last_error)
-          .slice(0, 3)
-          .map((item) => (
-            <Text key={item.client_id} style={font.small} numberOfLines={2}>
-              {item.kind === "audio" ? "🎙" : "✎"} {item.last_error} (attempts: {item.attempts})
-            </Text>
-          ))}
-        <Button
-          label={syncing ? "Syncing…" : "Sync now"}
-          variant="primary"
-          busy={outboxBusy === "sync"}
-          disabled={outbox.length === 0}
-          onPress={() => void outboxAction("sync", syncNow)}
-        />
-        <View style={styles.row}>
-          <Button
-            label="Retry failed"
-            style={{ flex: 1 }}
-            busy={outboxBusy === "retry"}
-            disabled={failed === 0}
-            onPress={() => void outboxAction("retry", async () => {
-              await engine.retryFailed();
-              await syncNow();
-            })}
-          />
-          <Button
-            label="Discard stuck"
-            variant="danger"
-            style={{ flex: 1 }}
-            busy={outboxBusy === "discard"}
-            disabled={failed === 0}
-            onPress={() => void outboxAction("discard", () => engine.discardFailed())}
-          />
-        </View>
-      </Card>
+        </SettingsRow>
+      </SettingsGroup>
 
       <UpdatesSection />
 
-      <SectionTitle>Connection</SectionTitle>
-      <Card>
-        <Text style={font.body} numberOfLines={1}>{config?.url ?? "—"}</Text>
-        <Text style={[font.small, { color: online ? colors.success : colors.warning }]}>{online ? "Online" : "Offline"}</Text>
-        <Text style={font.small}>{session?.user.email ?? "Session expired: captures wait until you sign in"}</Text>
-        {!session && <Button label="Sign in" variant="primary" onPress={() => router.push("/login")} />}
-        <View style={styles.row}>
-          <Button label="Change server" style={{ flex: 1 }} onPress={() => setEditServer(true)} />
-          <Button label="Sign out" variant="danger" style={{ flex: 1 }} onPress={() => void signOut()} />
-        </View>
-      </Card>
-
-      <Modal visible={editServer} transparent animationType="none" onRequestClose={() => setEditServer(false)}>
-        <View style={styles.backdrop}>
-          <View style={styles.sheet}>
-            <Text style={font.heading}>Supabase server</Text>
-            <Text style={font.small}>You will need to sign in again after changing the server.</Text>
-            <ConnectionForm
-              initial={config}
-              onCancel={() => setEditServer(false)}
-              onSave={async (next) => {
-                setEditServer(false);
-                await setConnection(next);
-              }}
-            />
+      <SettingsGroup title="Account">
+        <SettingsRow first label="Server">
+          <View style={styles.status}>
+            <Dot color={online ? colors.success : colors.textFaint} />
+            <Text style={styles.stat}>{online ? "online" : "offline"}</Text>
           </View>
-        </View>
-      </Modal>
+        </SettingsRow>
+        <SettingsRow stacked label="URL">
+          <Text style={styles.monoValue} numberOfLines={1} selectable>
+            {config?.url ?? "—"}
+          </Text>
+        </SettingsRow>
+        <SettingsRow stacked label="Email">
+          <Text style={[styles.monoValue, !session && { color: colors.warning }]}>
+            {session?.user.email ?? "Session expired: captures wait until you sign in"}
+          </Text>
+        </SettingsRow>
+        <SettingsRow stacked label="Actions">
+          <View style={styles.row}>
+            {!session ? <Button label="Sign in" variant="primary" size="sm" onPress={() => router.push("/login")} /> : null}
+            <Button label="Change server" size="sm" onPress={() => setEditServer(true)} />
+            <Button label="Sign out" variant="danger" size="sm" onPress={() => void signOut()} />
+          </View>
+        </SettingsRow>
+      </SettingsGroup>
+
+      <Sheet visible={editServer} onClose={() => setEditServer(false)}>
+        <Text style={font.heading}>Supabase server</Text>
+        <Text style={font.small}>You will need to sign in again after changing the server.</Text>
+        <ConnectionForm
+          initial={config}
+          onCancel={() => setEditServer(false)}
+          onSave={async (next) => {
+            setEditServer(false);
+            await setConnection(next);
+          }}
+        />
+      </Sheet>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
-  content: { padding: space.lg, gap: space.sm, paddingBottom: space.xxl },
-  chips: { flexDirection: "row", flexWrap: "wrap", gap: space.sm },
-  row: { flexDirection: "row", gap: space.sm, alignItems: "center" },
-  backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.7)", justifyContent: "flex-end" },
-  sheet: {
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: radius.lg,
-    borderTopRightRadius: radius.lg,
-    padding: space.xl,
-    gap: space.md,
-    borderTopWidth: 1,
-    borderColor: colors.border,
-  },
+  content: { padding: space.lg, gap: space.xl, paddingBottom: space.xxl },
+  chips: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: space.sm },
+  row: { flexDirection: "row", flexWrap: "wrap", gap: space.sm, alignItems: "center", marginTop: space.sm },
+  stat: { fontFamily: monoFamily, fontSize: 13, color: colors.textSoft, fontVariant: ["tabular-nums"] },
+  status: { flexDirection: "row", alignItems: "center", gap: 6 },
+  monoValue: { fontFamily: monoFamily, fontSize: 12, color: colors.textSoft, marginTop: 2 },
+  errorLine: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 6 },
+  errorText: { flex: 1, fontSize: 12.5, lineHeight: 17, color: colors.textMuted },
+  note: { fontSize: 12, lineHeight: 17, color: colors.textFaint, marginTop: space.sm },
 });
 
 function UpdatesSection() {
@@ -261,45 +281,46 @@ function UpdatesSection() {
   };
 
   return (
-    <>
-      <SectionTitle>Updates</SectionTitle>
-      <Card>
-        <Text style={font.small}>
-          Installed version {installed.version ?? "—"} (build {installed.versionCode ?? "—"})
+    <SettingsGroup title="Updates">
+      <SettingsRow first label="Installed">
+        <Text style={styles.stat}>
+          {installed.version ?? "—"} ({installed.versionCode ?? "—"})
         </Text>
-        {check?.status === "up-to-date" && <Text style={font.body}>You have the latest version.</Text>}
-        {check?.status === "available" && (
-          <>
-            <Text style={font.body}>Version {check.release.version} is available</Text>
-            {check.release.releaseNotes.length > 0 && (
-              <Text style={font.small} numberOfLines={12}>
-                {check.release.releaseNotes}
-              </Text>
-            )}
-          </>
-        )}
-        {error && <ErrorText>{error}</ErrorText>}
+      </SettingsRow>
+      {check?.status === "up-to-date" ? <SettingsRow label="Latest" hint="You have the latest version." /> : null}
+      {check?.status === "available" ? (
+        <SettingsRow stacked label={`Version ${check.release.version} is available`}>
+          {check.release.releaseNotes.length > 0 ? (
+            <Text style={styles.errorText} numberOfLines={12}>
+              {check.release.releaseNotes}
+            </Text>
+          ) : null}
+        </SettingsRow>
+      ) : null}
+      <SettingsRow stacked label="Check">
+        {error ? <ErrorText>{error}</ErrorText> : null}
         <View style={styles.row}>
           <Button
             label="Check for updates"
-            style={{ flex: 1 }}
+            size="sm"
+            icon="refresh-cw"
             busy={busy === "check"}
             disabled={busy !== null}
             onPress={() => void run("check", async () => setCheck(await checkForUpdate(nativeUpdaterDeps)))}
           />
-          {check?.status === "available" && (
+          {check?.status === "available" ? (
             <Button
-              label="Update"
+              label="Install update"
               variant="primary"
-              style={{ flex: 1 }}
+              size="sm"
               busy={busy === "install"}
               disabled={busy !== null}
               onPress={() => void run("install", () => downloadAndInstall(check.release, nativeUpdaterDeps))}
             />
-          )}
+          ) : null}
         </View>
-        <Text style={font.small}>The APK is downloaded only from GitHub releases and installed after a SHA-256 check.</Text>
-      </Card>
-    </>
+        <Text style={styles.note}>The APK is downloaded only from GitHub releases and installed after a SHA-256 check.</Text>
+      </SettingsRow>
+    </SettingsGroup>
   );
 }

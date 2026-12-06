@@ -1,20 +1,38 @@
-import { Ionicons } from "@expo/vector-icons";
-import { useQuickActionRouting } from "expo-quick-actions/router";
+import { Feather } from "@expo/vector-icons";
 import { Redirect, Tabs, useRouter } from "expo-router";
-import { useShareIntentContext } from "expo-share-intent";
 import { useEffect, type ComponentProps } from "react";
 import { View, type ColorValue } from "react-native";
+import { chromeHeader } from "../../src/components/chrome";
+import { SyncStatus } from "../../src/components/SyncStatus";
+import { useQuickActionRouting, useShareIntentContext } from "../../src/lib/nativeShell";
 import { useApp } from "../../src/state/app";
 import { useWorkspace } from "../../src/state/workspace";
-import { colors } from "../../src/theme";
+import { colors, monoFamily } from "../../src/theme";
 
-type IconName = ComponentProps<typeof Ionicons>["name"];
+type IconName = ComponentProps<typeof Feather>["name"];
 
+/** Feather glyph with a 2px vermilion indicator above the active tab. */
 function icon(name: IconName) {
-  return ({ color, size }: { color: ColorValue; size: number }) => (
-    <Ionicons name={name} color={typeof color === "string" ? color : colors.textMuted} size={size} />
-  );
+  return function TabIcon({ color, focused }: { color: ColorValue; focused: boolean }) {
+    return (
+      <View style={{ alignItems: "center" }}>
+        <View style={{ position: "absolute", top: -9, width: 20, height: 2, backgroundColor: focused ? colors.accent : "transparent" }} />
+        <Feather name={name} color={typeof color === "string" ? color : colors.textMuted} size={19} />
+      </View>
+    );
+  };
 }
+
+const badgeStyle = {
+  backgroundColor: colors.accent,
+  color: colors.accentText,
+  fontSize: 10,
+  fontWeight: "700" as const,
+  fontFamily: monoFamily,
+  minWidth: 17,
+  height: 17,
+  lineHeight: 17,
+};
 
 export default function TabsLayout() {
   const { ready, access, outbox } = useApp();
@@ -34,14 +52,16 @@ export default function TabsLayout() {
   return (
     <Tabs
       screenOptions={{
-        headerStyle: { backgroundColor: colors.bg },
-        headerTintColor: colors.text,
-        headerShadowVisible: false,
-        tabBarStyle: { backgroundColor: colors.surface, borderTopColor: colors.border },
-        tabBarActiveTintColor: colors.accent,
-        tabBarInactiveTintColor: colors.textMuted,
-        tabBarLabelStyle: { fontSize: 13, fontWeight: "600" },
+        ...chromeHeader,
+        headerTitleAlign: "left",
+        headerRight: () => <SyncStatus />,
+        tabBarStyle: { backgroundColor: colors.chrome, borderTopColor: colors.surfaceRaised, borderTopWidth: 1, elevation: 0 },
+        tabBarActiveTintColor: colors.chromeText,
+        tabBarInactiveTintColor: "#6B6B6B",
+        tabBarLabelStyle: { fontSize: 11, fontWeight: "500" },
+        tabBarBadgeStyle: badgeStyle,
         sceneStyle: { backgroundColor: colors.bg },
+        animation: "none",
       }}
     >
       <Tabs.Screen
@@ -56,11 +76,11 @@ export default function TabsLayout() {
         name="inbox"
         options={{
           title: "Inbox",
-          tabBarIcon: icon("file-tray-full"),
+          tabBarIcon: icon("inbox"),
           ...(proposedCount > 0 ? { tabBarBadge: proposedCount } : {}),
         }}
       />
-      <Tabs.Screen name="feed" options={{ title: "Feed", tabBarIcon: icon("albums") }} />
+      <Tabs.Screen name="feed" options={{ title: "Notes", tabBarIcon: icon("file-text") }} />
       <Tabs.Screen name="settings" options={{ title: "Settings", tabBarIcon: icon("settings") }} />
     </Tabs>
   );

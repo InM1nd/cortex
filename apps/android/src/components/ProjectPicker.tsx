@@ -1,13 +1,13 @@
 import { useState } from "react";
-import { Modal, ScrollView, StyleSheet, Text, View } from "react-native";
-import { projectLabel } from "../labels";
+import { ScrollView, StyleSheet, Text, View } from "react-native";
+import { projectColor, projectLabel } from "../labels";
 import type { ProjectRow } from "../lib/notes";
 import { errorMessage } from "../lib/outboxSync";
 import { useWorkspace } from "../state/workspace";
-import { colors, font, radius, space } from "../theme";
-import { Button, Chip, ErrorText, Field } from "./ui";
+import { colors, font, space } from "../theme";
+import { Button, Chip, ErrorText, Field, Sheet } from "./ui";
 
-/** Modal to create a project; `key` is usually a repo key like `github.com/me/repo`. New projects appear app-wide. */
+/** Sheet to create a project; `key` is usually a repo key like `github.com/me/repo`. New projects appear app-wide. */
 export function AddProjectModal({
   visible,
   onClose,
@@ -40,32 +40,29 @@ export function AddProjectModal({
   };
 
   return (
-    <Modal visible={visible} transparent animationType="none" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
-        <View style={styles.sheet}>
-          <Text style={font.heading}>New project</Text>
-          <Field
-            label="Key"
-            hint="github.com/owner/repo or a short name"
-            value={key}
-            onChangeText={setKey}
-            autoCapitalize="none"
-            autoCorrect={false}
-            autoFocus
-          />
-          <Field label="Title" value={title} onChangeText={setTitle} placeholder="How it shows in the Feed" />
-          {error ? <ErrorText>{error}</ErrorText> : null}
-          <View style={styles.row}>
-            <Button label="Cancel" variant="ghost" style={styles.flex} onPress={onClose} />
-            <Button label="Add" variant="primary" style={styles.flex} busy={busy} disabled={!key.trim()} onPress={() => void submit()} />
-          </View>
-        </View>
+    <Sheet visible={visible} onClose={onClose}>
+      <Text style={font.heading}>New project</Text>
+      <Field
+        label="Key"
+        hint="github.com/owner/repo"
+        value={key}
+        onChangeText={setKey}
+        autoCapitalize="none"
+        autoCorrect={false}
+        autoFocus
+        mono
+      />
+      <Field label="Title" value={title} onChangeText={setTitle} placeholder="How it shows in Notes" />
+      {error ? <ErrorText>{error}</ErrorText> : null}
+      <View style={styles.row}>
+        <Button label="Cancel" variant="ghost" style={styles.flex} onPress={onClose} />
+        <Button label="Add project" variant="primary" style={styles.flex} busy={busy} disabled={!key.trim()} onPress={() => void submit()} />
       </View>
-    </Modal>
+    </Sheet>
   );
 }
 
-/** Horizontal project chips with "no project" and an inline "+ Add project". */
+/** Horizontal project chips with hue dots, "No project" and an inline "+ Project". */
 export function ProjectPicker({
   projects,
   value,
@@ -79,34 +76,28 @@ export function ProjectPicker({
   return (
     <>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips} keyboardShouldPersistTaps="handled">
-        <Chip label="No project" selected={value === null} onPress={() => onChange(null)} />
+        <Chip label="No project" dotColor={projectColor(null)} selected={value === null} onPress={() => onChange(null)} />
         {projects.map((project) => (
-          <Chip key={project.key} label={projectLabel(project.key)} selected={value === project.key} onPress={() => onChange(project.key)} />
+          <Chip
+            key={project.key}
+            label={projectLabel(project.key)}
+            dotColor={projectColor(project.key)}
+            selected={value === project.key}
+            onPress={() => onChange(project.key)}
+          />
         ))}
-        {value !== null && !projects.some((p) => p.key === value) ? <Chip label={`${projectLabel(value)} ?`} selected /> : null}
-        <Chip label="+ Add project" color={colors.accent} onPress={() => setAdding(true)} />
+        {value !== null && !projects.some((p) => p.key === value) ? (
+          <Chip label={`${projectLabel(value)} ?`} dotColor={projectColor(value)} selected />
+        ) : null}
+        <Chip label="Project" icon="plus" color={colors.textSoft} onPress={() => setAdding(true)} />
       </ScrollView>
-      <AddProjectModal
-        visible={adding}
-        onClose={() => setAdding(false)}
-        onCreated={(project) => onChange(project.key)}
-      />
+      <AddProjectModal visible={adding} onClose={() => setAdding(false)} onCreated={(project) => onChange(project.key)} />
     </>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.7)", justifyContent: "flex-end" },
-  sheet: {
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: radius.lg,
-    borderTopRightRadius: radius.lg,
-    padding: space.xl,
-    gap: space.md,
-    borderTopWidth: 1,
-    borderColor: colors.border,
-  },
   row: { flexDirection: "row", gap: space.sm },
   flex: { flex: 1 },
-  chips: { gap: space.sm, paddingVertical: 2 },
+  chips: { gap: 6, paddingVertical: 2 },
 });

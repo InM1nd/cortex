@@ -6,12 +6,12 @@
     "version": "0.1.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
-    "backgroundColor": "#0B0D10",
+    "backgroundColor": "#0A0A0A",
     "android": {
       "package": "dev.cortex.app",
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
-        "backgroundColor": "#0B0D10"
+        "backgroundColor": "#0E0D0F"
       },
       "permissions": [
         "android.permission.RECORD_AUDIO"
@@ -80,6 +80,12 @@
     ],
     "experiments": {
       "typedRoutes": false
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "backgroundColor": "#050505",
+      "name": "Cortex"
     }
   }
 }

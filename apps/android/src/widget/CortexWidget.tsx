@@ -1,9 +1,5 @@
 import { FlexWidget, TextWidget } from "react-native-android-widget";
-
-const BG = "#0B0D10";
-const BUTTON = "#1C2027";
-const ACCENT = "#7CC4FF";
-const TEXT = "#F2F4F7";
+import { WIDGET } from "./widgetTheme";
 
 function WidgetButton({ label, glyph, uri, primary }: { label: string; glyph: string; uri: string; primary?: boolean }) {
   return (
@@ -17,21 +13,18 @@ function WidgetButton({ label, glyph, uri, primary }: { label: string; glyph: st
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "center",
-        borderRadius: 16,
-        backgroundColor: primary ? ACCENT : BUTTON,
-        marginHorizontal: 4,
+        borderRadius: 10,
+        backgroundColor: primary ? WIDGET.primary : WIDGET.raised,
+        marginHorizontal: 3,
       }}
     >
-      <TextWidget text={glyph} style={{ fontSize: 20, color: primary ? BG : ACCENT }} />
-      <TextWidget
-        text={`  ${label}`}
-        style={{ fontSize: 16, fontWeight: "600", color: primary ? BG : TEXT }}
-      />
+      <TextWidget text={glyph} style={{ fontSize: 15, color: primary ? WIDGET.primaryText : WIDGET.muted }} />
+      <TextWidget text={`  ${label}`} style={{ fontSize: 15, fontWeight: "600", color: primary ? WIDGET.primaryText : WIDGET.text }} />
     </FlexWidget>
   );
 }
 
-/** 4x1 dark widget: two big tap targets straight into capture. */
+/** 4x1 Bazalt widget: two big tap targets straight into capture. */
 export function CortexWidget() {
   return (
     <FlexWidget
@@ -40,9 +33,11 @@ export function CortexWidget() {
         width: "match_parent",
         flexDirection: "row",
         alignItems: "center",
-        backgroundColor: BG,
-        borderRadius: 22,
-        padding: 6,
+        backgroundColor: WIDGET.bg,
+        borderRadius: 16,
+        borderWidth: 1,
+        borderColor: WIDGET.border,
+        padding: 5,
       }}
     >
       <WidgetButton label="Voice" glyph="●" uri="cortex://capture?mode=voice" primary />

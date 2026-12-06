@@ -1,15 +1,16 @@
 import NetInfo from "@react-native-community/netinfo";
 import type { Session } from "@supabase/supabase-js";
 import * as Crypto from "expo-crypto";
-import * as SecureStore from "expo-secure-store";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppState } from "react-native";
 import { loadConnection, saveConnection, type ConnectionConfig } from "../lib/config";
 import { captureAccess, lastSignedInUserId, onSignedIn, signOutAndWipe, type CaptureAccess } from "../lib/account";
+import { demo, type NetworkState } from "../dev/demo";
 import { accountCache, sqliteOutboxStore } from "../lib/db";
 import { localFiles } from "../lib/files";
 import { OutboxSyncEngine, type FlushResult, type LocalCapture } from "../lib/outboxSync";
 import { createSupabaseRemote } from "../lib/remote";
+import { secureStore } from "../lib/secureStore";
 import { isSyncing } from "../lib/workspace";
 import { createCortexClient, type CortexClient } from "../lib/supabase";
 
@@ -46,6 +47,7 @@ const engine = new OutboxSyncEngine({
   uuid: () => Crypto.randomUUID(),
   random: Math.random,
 });
+demo?.attachEngine(engine);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [configLoaded, setConfigLoaded] = useState(false);
@@ -102,13 +104,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const unsubscribe = engine.subscribe(() => void refreshOutbox());
     void (async () => {
-      const remembered = await lastSignedInUserId(SecureStore);
+      const remembered = await lastSignedInUserId(secureStore);
       accountCache.setUser(remembered);
       ownerRef.current = remembered;
       setLastUserId(remembered);
       await engine.recover();
       await refreshOutbox();
-      applyConfig(await loadConnection());
+      applyConfig(demo ? demo.connection : await loadConnection());
       setConfigLoaded(true);
     })();
     return unsubscribe;
@@ -119,7 +121,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     let active = true;
     const adopt = async (next: Session | null) => {
       if (next) {
-        await onSignedIn(SecureStore, accountCache, next.user.id);
+        await onSignedIn(secureStore, accountCache, next.user.id);
         ownerRef.current = next.user.id;
         setLastUserId(next.user.id);
       }
@@ -141,12 +143,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let wasOnline = true;
-    return NetInfo.addEventListener((state) => {
+    const handle = (state: NetworkState) => {
       const isOnline = state.isConnected === true && state.isInternetReachable !== false;
       setOnline(isOnline);
       if (isOnline && !wasOnline) autoSync();
       wasOnline = isOnline;
-    });
+    };
+    return demo ? demo.addNetworkListener(handle) : NetInfo.addEventListener(handle);
   }, [autoSync]);
 
   useEffect(() => {
@@ -172,7 +175,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     ownerRef.current = null;
     setLastUserId(null);
-    await signOutAndWipe(SecureStore, accountCache, async () => client?.auth.signOut());
+    await signOutAndWipe(secureStore, accountCache, async () => client?.auth.signOut());
     setSession(null);
   }, [client]);
 

@@ -1,5 +1,5 @@
 import { validateServerUrl } from "@cortex/core";
-import * as SecureStore from "expo-secure-store";
+import { secureStore } from "./secureStore";
 
 export interface ConnectionConfig {
   url: string;
@@ -26,7 +26,7 @@ export function normalizeConnection(input: ConnectionConfig): ConnectionConfig |
 }
 
 export async function loadConnection(): Promise<ConnectionConfig | null> {
-  const raw = await SecureStore.getItemAsync(KEY);
+  const raw = await secureStore.getItemAsync(KEY);
   if (raw) {
     try {
       const parsed = JSON.parse(raw) as Partial<ConnectionConfig>;
@@ -43,5 +43,5 @@ export async function loadConnection(): Promise<ConnectionConfig | null> {
 }
 
 export async function saveConnection(config: ConnectionConfig): Promise<void> {
-  await SecureStore.setItemAsync(KEY, JSON.stringify(config));
+  await secureStore.setItemAsync(KEY, JSON.stringify(config));
 }

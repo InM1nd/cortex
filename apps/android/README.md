@@ -22,6 +22,22 @@ pnpm typecheck && pnpm test   # Vitest runs the pure logic in Node
 pnpm prebuild --clean         # generates ./android (gitignored, never commit it)
 ```
 
+## Browser preview
+
+The real screens run in a browser through `react-native-web`, inside a 390×844 phone frame
+with a dev bar (network scenarios, Login / 4×1 widget views, reset). Native-only modules have
+`.web.ts(x)` shims (`src/lib/*.web.ts`); the demo backend lives in `src/dev/` and is never
+bundled into Android builds.
+
+```sh
+pnpm web                      # Metro dev server, opens http://localhost:8081
+pnpm build:web                # static export to ./dist (gitignored)
+pnpm serve:web                # serve ./dist on http://localhost:8081
+```
+
+Demo data is in memory by default; add `?live=1` to sign in to a real Supabase server instead.
+The export inlines `EXPO_PUBLIC_*` values from `.env`, so do not publish `dist/` built with private values.
+
 ## Build an installable APK (local)
 
 Needs JDK 17+ (21 recommended) and the Android SDK (platform 37, build-tools 37.0.0, NDK 27.1.12297006).

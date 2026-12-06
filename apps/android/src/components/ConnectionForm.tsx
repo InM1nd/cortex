@@ -43,8 +43,9 @@ export function ConnectionForm({
         autoCapitalize="none"
         autoCorrect={false}
         keyboardType="url"
+        mono
       />
-      <Field label="Anon key" value={anonKey} onChangeText={setAnonKey} autoCapitalize="none" autoCorrect={false} secureTextEntry />
+      <Field label="Anon key" value={anonKey} onChangeText={setAnonKey} autoCapitalize="none" autoCorrect={false} secureTextEntry mono />
       {error ? <ErrorText>{error}</ErrorText> : null}
       <View style={{ flexDirection: "row", gap: space.sm }}>
         {onCancel ? <Button label="Cancel" variant="ghost" style={{ flex: 1 }} onPress={onCancel} /> : null}

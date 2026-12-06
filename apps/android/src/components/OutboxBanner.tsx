@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
+import { plural } from "../labels";
 import { useApp } from "../state/app";
-import { colors, radius, space } from "../theme";
-import { Button } from "./ui";
+import { colors, monoFamily, radius, space } from "../theme";
+import { Button, Dot, Icon } from "./ui";
 
-/** Shown only when offline or something is queued; hidden otherwise. */
+/** Compact Console strip, shown only when offline or something is queued; hidden otherwise. */
 export function OutboxBanner() {
   const { outbox, online, syncing, engine, syncNow } = useApp();
   const [busy, setBusy] = useState(false);
@@ -19,15 +20,39 @@ export function OutboxBanner() {
   if (failed > 0) parts.push(`${failed} failed`);
   const lastError = outbox.find((item) => item.last_error)?.last_error;
 
+  const tone =
+    failed > 0
+      ? { bg: colors.dangerSurface, fg: colors.danger }
+      : !online || !syncing
+        ? { bg: colors.warningSurface, fg: colors.warning }
+        : { bg: colors.surfaceRaised, fg: colors.textSoft };
+
   return (
-    <View style={[styles.banner, failed > 0 && { borderColor: colors.danger }]} accessibilityLiveRegion="polite">
+    <View style={[styles.banner, { backgroundColor: tone.bg }]} accessibilityLiveRegion="polite">
+      {failed > 0 ? (
+        <Icon name="alert-triangle" size={14} color={tone.fg} />
+      ) : !online ? (
+        <Icon name="cloud-off" size={14} color={tone.fg} />
+      ) : (
+        <Dot color={colors.warning} />
+      )}
       <View style={{ flex: 1 }}>
-        <Text style={styles.title}>{parts.join(" · ") || "Offline"}</Text>
-        {lastError ? <Text style={styles.detail} numberOfLines={1}>{lastError}</Text> : null}
+        <Text style={[styles.title, { color: tone.fg }]}>{parts.join(" · ") || "Offline"}</Text>
+        {lastError ? (
+          <Text style={styles.detail} numberOfLines={1}>
+            {lastError}
+          </Text>
+        ) : !online && queued > 0 ? (
+          <Text style={styles.detail} numberOfLines={1}>
+            {plural(queued, "capture")} will send when you're back online
+          </Text>
+        ) : null}
       </View>
       {outbox.length > 0 ? (
         <Button
+          size="sm"
           label={failed > 0 ? "Retry" : "Sync"}
+          icon="refresh-cw"
           busy={busy || syncing}
           onPress={() => {
             setBusy(true);
@@ -46,13 +71,13 @@ const styles = StyleSheet.create({
   banner: {
     flexDirection: "row",
     alignItems: "center",
-    gap: space.md,
-    padding: space.md,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.warning,
-    backgroundColor: colors.surface,
+    gap: 10,
+    paddingVertical: space.sm,
+    paddingLeft: space.md,
+    paddingRight: space.sm,
+    borderRadius: radius.sm,
+    minHeight: 44,
   },
-  title: { color: colors.text, fontSize: 15, fontWeight: "600" },
-  detail: { color: colors.textMuted, fontSize: 13 },
+  title: { fontSize: 13, fontWeight: "600", fontFamily: monoFamily },
+  detail: { color: colors.textMuted, fontSize: 12, marginTop: 1 },
 });

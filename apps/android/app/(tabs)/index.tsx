@@ -1,25 +1,19 @@
 import { MAX_ATTACHMENT_BYTES } from "@cortex/core";
-import {
-  RecordingPresets,
-  requestRecordingPermissionsAsync,
-  setAudioModeAsync,
-  useAudioRecorder,
-  useAudioRecorderState,
-} from "expo-audio";
 import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useShareIntentContext } from "expo-share-intent";
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
 import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { OutboxBanner } from "../../src/components/OutboxBanner";
-import { Button, Chip, ErrorText } from "../../src/components/ui";
-import { formatBytes, formatDuration } from "../../src/labels";
+import { Button, Dot, Icon } from "../../src/components/ui";
+import { formatBytes, plural } from "../../src/labels";
+import { useVoiceRecorder } from "../../src/lib/audioRecorder";
 import { shareToDraft } from "../../src/lib/deepLinks";
 import { fileSize, persistToOutbox } from "../../src/lib/files";
+import { useShareIntentContext } from "../../src/lib/nativeShell";
 import { errorMessage, type NewAttachment } from "../../src/lib/outboxSync";
 import { useApp } from "../../src/state/app";
-import { colors, font, radius, space, touch } from "../../src/theme";
+import { colors, font, monoFamily, radius, space, touchLarge } from "../../src/theme";
 
 async function persistFiles(files: readonly NewAttachment[]): Promise<NewAttachment[]> {
   const stored: NewAttachment[] = [];
@@ -32,6 +26,14 @@ async function persistFiles(files: readonly NewAttachment[]): Promise<NewAttachm
   return stored;
 }
 
+/** "00:04" */
+function timer(ms: number): string {
+  const total = Math.floor(ms / 1000);
+  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+}
+
+type Notice = { text: string; tone: "success" | "muted" | "warning" };
+
 export default function CaptureScreen() {
   const params = useLocalSearchParams<{ mode?: string; share?: string }>();
   const router = useRouter();
@@ -41,23 +43,22 @@ export default function CaptureScreen() {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<NewAttachment[]>([]);
   const [source, setSource] = useState<"android" | "share">("android");
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [focused, setFocused] = useState(false);
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
-
-  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
-  const recorderState = useAudioRecorderState(recorder, 500);
+  const recorder = useVoiceRecorder();
 
   const afterSave = useCallback(() => {
-    setNotice(online ? "Saved, sending…" : "Saved. It will send when you're back online");
+    setNotice(online ? { text: "Saved, sending…", tone: "muted" } : { text: "Saved. It will send when you're back online", tone: "warning" });
     // A successful flush bumps `syncedVersion`, which reloads the Inbox captures app-wide.
     void syncNow().then((result) => {
-      if (result.synced > 0) setNotice("Sent to Inbox");
-      else if (result.signedOut) setNotice("Saved. Sign in to send it");
-      else if (result.failed > 0) setNotice("Saved, but sending failed. Tap Retry above");
-      else if (result.interrupted) setNotice("Saved. It will send when the connection is back");
+      if (result.synced > 0) setNotice({ text: "Sent to Inbox", tone: "success" });
+      else if (result.signedOut) setNotice({ text: "Saved. Sign in to send it", tone: "warning" });
+      else if (result.failed > 0) setNotice({ text: "Saved, but sending failed. Tap Retry above", tone: "warning" });
+      else if (result.interrupted) setNotice({ text: "Saved. It will send when the connection is back", tone: "warning" });
     });
   }, [online, syncNow]);
 
@@ -65,14 +66,7 @@ export default function CaptureScreen() {
     setError(null);
     setNotice(null);
     try {
-      const permission = await requestRecordingPermissionsAsync();
-      if (!permission.granted) {
-        setError("No microphone access. Allow it in Android settings.");
-        return;
-      }
-      await setAudioModeAsync({ allowsRecording: true });
-      await recorder.prepareToRecordAsync();
-      recorder.record();
+      await recorder.start();
       setRecording(true);
     } catch (e) {
       setError(`Could not start recording: ${errorMessage(e)}`);
@@ -82,10 +76,8 @@ export default function CaptureScreen() {
   const stopRecording = useCallback(
     async (send: boolean) => {
       try {
-        await recorder.stop();
+        const uri = await recorder.stop();
         setRecording(false);
-        await setAudioModeAsync({ allowsRecording: false });
-        const uri = recorder.uri;
         if (!send || !uri) return;
         setSending(true);
         const localAudio = await persistToOutbox(uri, "voice.m4a", true);
@@ -139,7 +131,7 @@ export default function CaptureScreen() {
     setFiles((current) => [...current, ...draft.files]);
     setSource("share");
     setError(draft.rejected.length ? `Skipped: ${draft.rejected.map((r) => `${r.name} (${r.reason})`).join(", ")}` : null);
-    setNotice("Received via Share");
+    setNotice({ text: "Received via Share", tone: "muted" });
     resetShareIntent();
   }, [hasShareIntent, shareIntent, resetShareIntent]);
 
@@ -175,55 +167,99 @@ export default function CaptureScreen() {
     );
   }, [addFiles]);
 
+  const chars = Array.from(text).length;
+  const meta = [`${chars} ch`, files.length > 0 ? plural(files.length, "file") : null].filter(Boolean).join(" · ");
+  const noticeColor = notice?.tone === "success" ? colors.success : notice?.tone === "warning" ? colors.warning : colors.textFaint;
+
   return (
     <KeyboardAvoidingView style={styles.root} behavior="height">
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <OutboxBanner />
-        <TextInput
-          ref={inputRef}
-          value={text}
-          onChangeText={setText}
-          multiline
-          placeholder="A thought, task, link… You can dictate with the keyboard"
-          placeholderTextColor={colors.textFaint}
-          selectionColor={colors.accent}
-          style={styles.input}
-          accessibilityLabel="Note text"
-        />
-        {files.length > 0 ? (
-          <View style={styles.files}>
-            {files.map((file, index) => (
-              <Chip
-                key={`${file.uri}-${index}`}
-                label={`${file.name} · ${file.bytes ? formatBytes(file.bytes) : "?"}  ✕`}
-                onPress={() => setFiles((current) => current.filter((_, i) => i !== index))}
-              />
-            ))}
+        <View style={[styles.panel, (focused || recording) && { borderColor: colors.accent }]}>
+          <View style={styles.panelHeader}>
+            <Text style={styles.panelLabel}>CAPTURE</Text>
+            <Text style={styles.panelMeta}>
+              {source} · {meta}
+            </Text>
           </View>
-        ) : null}
-        {notice ? <Text style={styles.notice}>{notice}</Text> : null}
-        {error ? <ErrorText>{error}</ErrorText> : null}
+          <TextInput
+            ref={inputRef}
+            value={text}
+            onChangeText={setText}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            multiline
+            placeholder="Thought, task, link…"
+            placeholderTextColor={colors.textFaint}
+            selectionColor={colors.accent}
+            style={styles.input}
+            accessibilityLabel="Note text"
+          />
+          {files.length > 0 ? (
+            <View style={styles.files}>
+              {files.map((file, index) => (
+                <View key={`${file.uri}-${index}`} style={styles.file}>
+                  <Icon name="paperclip" size={12} color={colors.textMuted} />
+                  <Text style={styles.fileName} numberOfLines={1}>
+                    {file.name}
+                  </Text>
+                  <Text style={styles.fileSize}>{file.bytes ? formatBytes(file.bytes) : "?"}</Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ${file.name}`}
+                    hitSlop={8}
+                    onPress={() => setFiles((current) => current.filter((_, i) => i !== index))}
+                  >
+                    <Icon name="x" size={13} color={colors.textMuted} />
+                  </Pressable>
+                </View>
+              ))}
+            </View>
+          ) : null}
+          {notice || error ? (
+            <View style={styles.status}>
+              {notice && !error ? (
+                <>
+                  <Dot color={noticeColor} />
+                  <Text style={[styles.statusText, { color: notice.tone === "success" ? colors.textSoft : noticeColor }]}>{notice.text}</Text>
+                </>
+              ) : null}
+              {error ? <Text style={[styles.statusText, { color: colors.danger }]}>{error}</Text> : null}
+            </View>
+          ) : null}
+        </View>
       </ScrollView>
 
       <View style={styles.dock}>
         {recording ? (
-          <View style={styles.recordingPanel}>
-            <Text style={styles.timer} accessibilityLiveRegion="polite">
-              ● {formatDuration(recorderState.durationMillis)}
-            </Text>
-            <View style={styles.row}>
-              <Button label="Cancel" variant="danger" style={styles.flex} onPress={() => void stopRecording(false)} />
-              <Button label="Send" variant="primary" style={styles.flex} busy={sending} onPress={() => void stopRecording(true)} />
+          <>
+            <View style={styles.hud} accessibilityLiveRegion="polite">
+              <Dot color={colors.record} size={9} />
+              <Text style={styles.hudLabel}>REC</Text>
+              <Text style={styles.timer}>{timer(recorder.durationMillis)}</Text>
+              <Text style={styles.hudFormat}>m4a</Text>
             </View>
-          </View>
+            <View style={styles.row}>
+              <Button label="Cancel" variant="danger" icon="x" style={[styles.flex, styles.large]} onPress={() => void stopRecording(false)} />
+              <Button
+                label="Send voice"
+                variant="primary"
+                icon="arrow-up-right"
+                style={[styles.flex, styles.large]}
+                busy={sending}
+                onPress={() => void stopRecording(true)}
+              />
+            </View>
+          </>
         ) : (
           <>
             <View style={styles.row}>
-              <Button label="File" style={styles.flex} onPress={() => void pickDocument()} accessibilityLabel="Attach file" />
-              <Button label="Photo" style={styles.flex} onPress={() => void pickImage()} accessibilityLabel="Attach photo" />
+              <Button label="File" icon="paperclip" onPress={() => void pickDocument()} accessibilityLabel="Attach file" />
+              <Button label="Photo" icon="image" onPress={() => void pickImage()} accessibilityLabel="Attach photo" />
               <Button
                 label="Send"
                 variant="primary"
+                icon="arrow-up-right"
                 style={styles.flex}
                 busy={sending}
                 disabled={!text.trim() && files.length === 0}
@@ -234,10 +270,14 @@ export default function CaptureScreen() {
               accessibilityRole="button"
               accessibilityLabel="Start voice recording"
               onPress={() => void startRecording()}
-              style={({ pressed }) => [styles.mic, pressed && { opacity: 0.8 }]}
+              style={({ pressed }) => [styles.voice, pressed && { backgroundColor: colors.overlay }]}
             >
-              <Text style={styles.micGlyph}>●</Text>
-              <Text style={styles.micLabel}>Voice</Text>
+              <View style={styles.recordRing}>
+                <Dot color={colors.record} size={10} />
+              </View>
+              <Text style={styles.voiceLabel}>Record voice</Text>
+              <Icon name="mic" size={15} color={colors.textMuted} />
+              <Text style={styles.voiceTag}>m4a</Text>
             </Pressable>
           </>
         )}
@@ -248,40 +288,107 @@ export default function CaptureScreen() {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
-  content: { padding: space.lg, gap: space.md },
-  input: {
-    ...font.body,
-    minHeight: 160,
-    textAlignVertical: "top",
+  content: { flexGrow: 1, padding: space.lg, gap: space.md },
+  panel: {
+    flexGrow: 1,
+    minHeight: 240,
     backgroundColor: colors.surface,
-    borderRadius: radius.lg,
+    borderRadius: radius.md,
     borderWidth: 1,
-    borderColor: colors.border,
-    padding: space.lg,
+    borderColor: colors.input,
+    overflow: "hidden",
   },
-  files: { flexDirection: "row", flexWrap: "wrap", gap: space.sm },
-  notice: { color: colors.success, fontSize: 15 },
-  dock: {
-    padding: space.lg,
-    gap: space.md,
+  panelHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  panelLabel: { ...font.monoSm, letterSpacing: 1.2 },
+  panelMeta: { ...font.monoSm },
+  input: {
+    flexGrow: 1,
+    minHeight: 160,
+    fontSize: 16,
+    lineHeight: 23,
+    color: colors.text,
+    textAlignVertical: "top",
+    paddingHorizontal: 14,
+    paddingVertical: space.md,
+    backgroundColor: "transparent",
+  },
+  files: { flexDirection: "row", flexWrap: "wrap", gap: 6, paddingHorizontal: space.md, paddingBottom: space.md },
+  file: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    maxWidth: "100%",
+    height: 30,
+    paddingHorizontal: 10,
+    borderRadius: radius.pill,
+    backgroundColor: colors.surfaceRaised,
+  },
+  fileName: { fontSize: 12.5, color: colors.textSoft, maxWidth: 160 },
+  fileSize: { ...font.monoSm },
+  status: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
     borderTopWidth: 1,
     borderTopColor: colors.border,
-    backgroundColor: colors.bg,
+  },
+  statusText: { flex: 1, fontSize: 12.5 },
+  dock: {
+    paddingHorizontal: space.lg,
+    paddingTop: space.md,
+    paddingBottom: space.md,
+    gap: 10,
+    borderTopWidth: 1,
+    borderTopColor: colors.surfaceRaised,
+    backgroundColor: colors.chrome,
   },
   row: { flexDirection: "row", gap: space.sm },
   flex: { flex: 1 },
-  mic: {
-    height: 88,
-    borderRadius: radius.lg,
-    backgroundColor: colors.record,
+  large: { minHeight: touchLarge },
+  voice: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-    gap: space.md,
-    minHeight: touch,
+    gap: 10,
+    height: 52,
+    paddingHorizontal: 14,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.input,
+    backgroundColor: colors.surfaceRaised,
   },
-  micGlyph: { fontSize: 28, color: colors.text },
-  micLabel: { fontSize: 22, fontWeight: "700", color: colors.text },
-  recordingPanel: { gap: space.md, alignItems: "stretch" },
-  timer: { fontSize: 40, fontWeight: "700", color: colors.record, textAlign: "center", fontVariant: ["tabular-nums"] },
+  recordRing: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: colors.accentSurface,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  voiceLabel: { flex: 1, fontSize: 14.5, fontWeight: "500", color: colors.text },
+  voiceTag: { ...font.monoSm, paddingHorizontal: 6, paddingVertical: 1, borderRadius: radius.xs, backgroundColor: colors.bg },
+  hud: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    height: 64,
+    paddingHorizontal: 16,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.accentSurface,
+    backgroundColor: colors.surface,
+  },
+  hudLabel: { fontFamily: monoFamily, fontSize: 11, fontWeight: "700", color: colors.record, letterSpacing: 1.5 },
+  timer: { flex: 1, fontFamily: monoFamily, fontSize: 30, fontWeight: "600", color: colors.text, fontVariant: ["tabular-nums"], textAlign: "center" },
+  hudFormat: { ...font.monoSm },
 });
