@@ -18,17 +18,17 @@ export function timingSafeEqual(given: string, expected: string): boolean {
   return diff === 0;
 }
 
-/** Reads a JSON body up to `maxBytes` (declared or streamed). Invalid JSON yields undefined. */
-export async function readJsonLimited(
+/** Reads a body up to `maxBytes` (declared or streamed); null when there is no body. */
+export async function readBodyLimited(
   req: Request,
-  maxBytes = MAX_JSON_BYTES,
-): Promise<unknown | typeof PAYLOAD_TOO_LARGE> {
+  maxBytes: number,
+): Promise<Uint8Array<ArrayBuffer> | null | typeof PAYLOAD_TOO_LARGE> {
   const declared = Number(req.headers.get("content-length") ?? "0");
   if (Number.isFinite(declared) && declared > maxBytes) {
     await req.body?.cancel();
     return PAYLOAD_TOO_LARGE;
   }
-  if (!req.body) return undefined;
+  if (!req.body) return null;
   const reader = req.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -48,6 +48,16 @@ export async function readJsonLimited(
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
+  return bytes;
+}
+
+/** Reads a JSON body up to `maxBytes` (declared or streamed). Invalid JSON yields undefined. */
+export async function readJsonLimited(
+  req: Request,
+  maxBytes = MAX_JSON_BYTES,
+): Promise<unknown | typeof PAYLOAD_TOO_LARGE> {
+  const bytes = await readBodyLimited(req, maxBytes);
+  if (bytes === PAYLOAD_TOO_LARGE || bytes === null) return bytes ?? undefined;
   try {
     return JSON.parse(new TextDecoder().decode(bytes));
   } catch {

@@ -14,3 +14,7 @@ verify_jwt = false
 # search verifies the caller itself (auth.getUser) and queries with the caller's JWT under RLS.
 [functions.search]
 verify_jwt = false
+
+# transcribe (dictation into the capture field) verifies the caller like search.
+[functions.transcribe]
+verify_jwt = false

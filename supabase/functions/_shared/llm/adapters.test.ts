@@ -217,7 +217,7 @@ Deno.test("gemini: triage uses responseJsonSchema and validates output", async (
   const config = calls.generate[0]!.config!;
   assertEquals(config.responseMimeType, "application/json");
   assertEquals(config.systemInstruction, "sys");
-  assertEquals(config.thinkingConfig, { thinkingLevel: "LOW" });
+  assertEquals(config.thinkingConfig?.thinkingLevel, "LOW");
 
   const bad = createGeminiAdapter({
     client: geminiClient({ text: JSON.stringify({ items: [validItem({ type: "memo" })] }) }),

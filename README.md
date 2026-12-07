@@ -11,7 +11,7 @@ Personal Second Brain & reusable solutions library across Android, Mac, CLI/MCP 
 - `packages/core` — `@cortex/core`: Zod schemas, budget/token helpers, repo identity, outbox, typed `Database`. Runs in Node, browsers, React Native and Deno.
 - `supabase/migrations/0001_init.sql` — schema, RLS, hybrid `search_notes`, webhooks, cron jobs, storage buckets.
 - `supabase/migrations/0002_user_defaults.sql` — `settings` row + `_shared` project per user (`on_auth_user_created` trigger, `ensure_user_defaults()` RPC).
-- `supabase/functions` — Edge Functions (`process-capture`, `process-file`, `embed`, `search`, and `main` router for self-hosted edge-runtime).
+- `supabase/functions` — Edge Functions (`process-capture`, `process-file`, `embed`, `search`, `transcribe` for dictation, and `main` router for self-hosted edge-runtime).
 - `supabase/migrations/0003_security_hardening.sql` — FORCE RLS on internal tables, `search_notes` owner-spoofing guard, owned-path checks on `audio_path`/`storage_path` and Storage policies, pinned `search_path` on SECURITY DEFINER functions.
 - `supabase/migrations/0004_multi_speaker.sql` — `settings.multi_speaker` (default off): speaker labels in transcripts and meeting overviews.
 - `supabase/migrations/0005_gemini_35.sql` — `transcribe_model` default `gemini-3.5-flash`; rows still on the retired `gemini-2.5-flash` move to it.
