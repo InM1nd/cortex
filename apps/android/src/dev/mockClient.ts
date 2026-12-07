@@ -468,6 +468,14 @@ export function createMockClient(backend: MockBackend): CortexClient {
       async invoke(name: string, options: { body?: Row } = {}) {
         const refused = await backend.gate("functions", false);
         if (refused) return { data: null, error: refused };
+        if (name === "transcribe") {
+          await delay(2500); // long enough to see "Transcribing…"
+          if (backend.network === "rejecting") {
+            const context = new Response(JSON.stringify({ error: "transcription failed" }), { status: 502 });
+            return { data: null, error: { message: "Edge Function returned a non-2xx status code", context } };
+          }
+          return { data: { text: "Demo transcript: check the pg_cron retry job before Friday." }, error: null };
+        }
         if (name !== "search") return { data: null, error: { message: `Unknown function ${name}` } };
         return { data: { results: search(backend, options.body ?? {}) }, error: null };
       },

@@ -3,17 +3,18 @@ import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
 import { Redirect, Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
-import { BackHandler, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, BackHandler, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { BrandMark } from "../src/components/BrandMark";
 import { OutboxBanner } from "../src/components/OutboxBanner";
 import { Button, Dot, Icon, IconButton } from "../src/components/ui";
 import { formatBytes, plural } from "../src/labels";
 import { useVoiceRecorder } from "../src/lib/audioRecorder";
 import { shareToDraft } from "../src/lib/deepLinks";
-import { fileSize, persistToOutbox } from "../src/lib/files";
+import { fileSize, localFiles, persistToOutbox } from "../src/lib/files";
 import { useShareIntentContext } from "../src/lib/nativeShell";
 import { errorMessage, type NewAttachment } from "../src/lib/outboxSync";
-import { useApp } from "../src/state/app";
+import { appendDictation, transcribeRecording } from "../src/lib/transcribe";
+import { useApp, useClient } from "../src/state/app";
 import { makeStyles, useTheme } from "../src/state/uiStyle";
 import { cardRadius, monoFamily, radius, space, touchLarge } from "../src/theme";
 
@@ -36,6 +37,9 @@ function timer(ms: number): string {
 
 type Notice = { text: string; tone: "success" | "muted" | "warning" };
 
+/** A stopped recording on its way to text; the file stays in the outbox dir until it is text or a voice note. */
+type Dictation = { uri: string; status: "transcribing" } | { uri: string; status: "failed"; error: string };
+
 /** Root stack screen (not a tab): opened by the `+` button, widgets, the tile, shortcuts and share intents. */
 export default function CaptureRoute() {
   const { ready, access } = useApp();
@@ -52,6 +56,7 @@ function CaptureScreen() {
   const params = useLocalSearchParams<{ mode?: string; share?: string }>();
   const router = useRouter();
   const { engine, syncNow, online } = useApp();
+  const client = useClient();
   const { hasShareIntent, shareIntent, resetShareIntent } = useShareIntentContext();
 
   const [text, setText] = useState("");
@@ -62,14 +67,23 @@ function CaptureScreen() {
   const [sending, setSending] = useState(false);
   const [recording, setRecording] = useState(false);
   const [focused, setFocused] = useState(false);
+  const [dictation, setDictation] = useState<Dictation | null>(null);
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const recorder = useVoiceRecorder();
 
+  // Leaving with an untranscribed recording queues it as a voice note instead of dropping it.
+  const dictationRef = useRef<Dictation | null>(null);
+  dictationRef.current = dictation;
   const close = useCallback(() => {
     if (recording) void recorder.stop().catch(() => undefined);
+    const pending = dictationRef.current;
+    if (pending) {
+      dictationRef.current = null;
+      void engine.enqueue({ kind: "audio", source, local_audio_uri: pending.uri }).then(() => syncNow());
+    }
     if (router.canGoBack()) router.back();
     else router.replace("/inbox");
-  }, [recording, recorder, router]);
+  }, [recording, recorder, router, engine, source, syncNow]);
 
   // Opened cold from a widget or shortcut there is nothing underneath: back goes to Inbox, not out of the app.
   // Subscribed once; the ref sees the latest `close` (the recorder object changes every timer tick).
@@ -106,16 +120,37 @@ function CaptureScreen() {
     }
   }, [recorder]);
 
-  const stopRecording = useCallback(
-    async (send: boolean) => {
+  const transcribe = useCallback(
+    async (uri: string) => {
+      setDictation({ uri, status: "transcribing" });
+      setError(null);
       try {
-        const uri = await recorder.stop();
-        setRecording(false);
-        if (!send || !uri) return;
-        setSending(true);
-        const localAudio = await persistToOutbox(uri, "voice.m4a", true);
+        const transcript = await transcribeRecording(client, await localFiles.read(uri));
+        if (dictationRef.current?.uri !== uri) return; // closed or sent as a voice note meanwhile
+        dictationRef.current = null;
+        setDictation(null);
+        if (transcript) setText((current) => appendDictation(current, transcript));
+        else setNotice({ text: "Nothing to transcribe: no speech heard", tone: "warning" });
+        void localFiles.remove(uri);
+        setTimeout(() => inputRef.current?.focus(), 50);
+      } catch (e) {
+        if (dictationRef.current?.uri !== uri) return;
+        setDictation({ uri, status: "failed", error: online ? errorMessage(e) : "Offline: couldn't transcribe" });
+      }
+    },
+    [client, online],
+  );
+
+  /** The pre-dictation path: the recording itself becomes an audio capture (transcribed on the server). */
+  const sendVoiceNote = useCallback(
+    async (localAudio: string) => {
+      setSending(true);
+      setError(null);
+      try {
         const attachments = await persistFiles(files);
         await engine.enqueue({ kind: "audio", source, local_audio_uri: localAudio, attachments });
+        dictationRef.current = null;
+        setDictation(null);
         setFiles([]);
         setSource("android");
         afterSave();
@@ -125,8 +160,34 @@ function CaptureScreen() {
         setSending(false);
       }
     },
-    [recorder, files, engine, source, afterSave],
+    [files, engine, source, afterSave],
   );
+
+  /** Stop: "text" dictates into the field, "voice" sends a voice note, "cancel" drops it. */
+  const stopRecording = useCallback(
+    async (then: "text" | "voice" | "cancel") => {
+      try {
+        const uri = await recorder.stop();
+        setRecording(false);
+        if (then === "cancel" || !uri) return;
+        // Moved out of the recorder's temp file first, so a failed upload can always be retried.
+        const localAudio = await persistToOutbox(uri, "voice.m4a", true);
+        if (then === "voice") await sendVoiceNote(localAudio);
+        else await transcribe(localAudio);
+      } catch (e) {
+        setRecording(false);
+        setError(errorMessage(e));
+      }
+    },
+    [recorder, sendVoiceNote, transcribe],
+  );
+
+  const discardDictation = useCallback(() => {
+    const pending = dictationRef.current;
+    dictationRef.current = null;
+    setDictation(null);
+    if (pending) void localFiles.remove(pending.uri);
+  }, []);
 
   const sendText = useCallback(async () => {
     if (!text.trim() && files.length === 0) return;
@@ -275,6 +336,32 @@ function CaptureScreen() {
       </ScrollView>
 
       <View style={styles.dock}>
+        {dictation ? (
+          <View style={[styles.dictation, dictation.status === "failed" && { borderColor: colors.danger }]} accessibilityLiveRegion="polite">
+            {dictation.status === "transcribing" ? (
+              <View style={styles.dictationHead}>
+                <ActivityIndicator size="small" color={colors.accent} />
+                <Text style={styles.dictationText}>Transcribing…</Text>
+                <Text style={styles.hudFormat}>m4a</Text>
+              </View>
+            ) : (
+              <>
+                <View style={styles.dictationHead}>
+                  <Icon name="alert-circle" size={15} color={colors.danger} />
+                  <Text style={[styles.dictationText, { color: colors.textSoft }]} numberOfLines={2}>
+                    {dictation.error}
+                  </Text>
+                </View>
+                <Text style={styles.dictationHint}>The recording is kept on this phone.</Text>
+                <View style={styles.row}>
+                  <Button label="Retry" icon="refresh-cw" size="sm" onPress={() => void transcribe(dictation.uri)} />
+                  <Button label="Send as voice note" icon="mic" size="sm" busy={sending} style={styles.flex} onPress={() => void sendVoiceNote(dictation.uri)} />
+                  <IconButton icon="trash-2" accessibilityLabel="Discard recording" onPress={discardDictation} />
+                </View>
+              </>
+            )}
+          </View>
+        ) : null}
         {recording ? (
           <>
             <View style={styles.hud} accessibilityLiveRegion="polite">
@@ -284,14 +371,15 @@ function CaptureScreen() {
               <Text style={styles.hudFormat}>m4a</Text>
             </View>
             <View style={styles.row}>
-              <Button label="Cancel" variant="danger" icon="x" style={[styles.flex, styles.large]} onPress={() => void stopRecording(false)} />
+              <Button label="Cancel" variant="danger" icon="x" style={styles.large} onPress={() => void stopRecording("cancel")} accessibilityLabel="Cancel recording" />
+              <Button label="Voice note" icon="mic" style={styles.large} onPress={() => void stopRecording("voice")} accessibilityLabel="Stop and send as voice note" />
               <Button
-                label="Send voice"
+                label="Stop"
                 variant="primary"
-                icon="arrow-up-right"
+                icon="square"
                 style={[styles.flex, styles.large]}
-                busy={sending}
-                onPress={() => void stopRecording(true)}
+                onPress={() => void stopRecording("text")}
+                accessibilityLabel="Stop and transcribe into the note"
               />
             </View>
           </>
@@ -300,29 +388,31 @@ function CaptureScreen() {
             <View style={styles.row}>
               <Button label="File" icon="paperclip" onPress={() => void pickDocument()} accessibilityLabel="Attach file" />
               <Button label="Photo" icon="image" onPress={() => void pickImage()} accessibilityLabel="Attach photo" />
-              <Button
-                label="Send"
-                variant="primary"
-                icon="arrow-up-right"
-                style={styles.flex}
-                busy={sending}
-                disabled={!text.trim() && files.length === 0}
-                onPress={() => void sendText()}
-              />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Record voice and transcribe into the note"
+                accessibilityState={{ disabled: dictation !== null }}
+                disabled={dictation !== null}
+                onPress={() => void startRecording()}
+                style={({ pressed }) => [styles.voice, pressed && { backgroundColor: colors.overlay }, dictation !== null && { opacity: 0.4 }]}
+              >
+                <View style={styles.recordRing}>
+                  <Dot color={colors.record} size={10} />
+                </View>
+                <Text style={styles.voiceLabel} numberOfLines={1}>
+                  Record voice
+                </Text>
+              </Pressable>
             </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Start voice recording"
-              onPress={() => void startRecording()}
-              style={({ pressed }) => [styles.voice, pressed && { backgroundColor: colors.overlay }]}
-            >
-              <View style={styles.recordRing}>
-                <Dot color={colors.record} size={10} />
-              </View>
-              <Text style={styles.voiceLabel}>Record voice</Text>
-              <Icon name="mic" size={15} color={colors.textMuted} />
-              <Text style={styles.voiceTag}>m4a</Text>
-            </Pressable>
+            <Button
+              label="Send"
+              variant="primary"
+              icon="arrow-up-right"
+              style={styles.send}
+              busy={sending}
+              disabled={dictation?.status === "transcribing" || (!text.trim() && files.length === 0)}
+              onPress={() => void sendText()}
+            />
           </>
         )}
       </View>
@@ -399,13 +489,26 @@ const useStyles = makeStyles((colors, font) => ({
   row: { flexDirection: "row", gap: space.sm },
   flex: { flex: 1 },
   large: { minHeight: touchLarge },
+  send: { minHeight: 52 },
+  dictation: {
+    gap: space.sm,
+    padding: space.md,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.accentSurface,
+    backgroundColor: colors.surface,
+  },
+  dictationHead: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 24 },
+  dictationText: { flex: 1, fontSize: 14, fontWeight: "500", color: colors.text },
+  dictationHint: { ...font.small },
   voice: {
+    flex: 1,
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
-    height: 52,
-    paddingHorizontal: 14,
-    borderRadius: radius.md,
+    minHeight: touchLarge,
+    paddingHorizontal: 12,
+    borderRadius: colors.skin === "desk" ? radius.pill : radius.md,
     borderWidth: 1,
     borderColor: colors.input,
     backgroundColor: colors.surfaceRaised,
@@ -420,7 +523,6 @@ const useStyles = makeStyles((colors, font) => ({
     justifyContent: "center",
   },
   voiceLabel: { flex: 1, fontSize: 14.5, fontWeight: "500", color: colors.text },
-  voiceTag: { ...font.monoSm, paddingHorizontal: 6, paddingVertical: 1, borderRadius: radius.xs, backgroundColor: colors.bg },
   hud: {
     flexDirection: "row",
     alignItems: "center",
