@@ -116,6 +116,26 @@ function toFeedNote(row: FeedRowRaw): FeedNote {
   };
 }
 
+/** Notes loaded for the list, the counts and the offline cache; matches the Mac index (`INDEX_CACHE_LIMIT`). */
+export const FEED_LIMIT = 2000;
+/** PostgREST `max-rows` (1000 on the stack): a bigger request is silently cut, so pages stay at or below it. */
+const PAGE_SIZE = 1000;
+
+/** Reads `range()` pages until a short page or `FEED_LIMIT`. `page` must apply a stable order. */
+export async function fetchPages<T>(
+  page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+  pageSize = PAGE_SIZE,
+): Promise<T[]> {
+  const rows: T[] = [];
+  while (rows.length < FEED_LIMIT) {
+    const size = Math.min(pageSize, FEED_LIMIT - rows.length);
+    const batch = check(await page(rows.length, rows.length + size - 1));
+    rows.push(...batch);
+    if (batch.length < size) break;
+  }
+  return rows;
+}
+
 const SearchResponseSchema = z.object({ results: z.array(SearchNoteResultSchema) });
 
 export async function fetchFeed(client: CortexClient, filter: FeedFilter): Promise<FeedNote[]> {
@@ -147,7 +167,8 @@ export async function fetchFeed(client: CortexClient, filter: FeedFilter): Promi
     if (projectKey !== null) request = request.eq("project_key", projectKey);
     if (originRepo !== undefined) request = request.eq("source->>repo_key", originRepo);
     if (filter.type !== null) request = request.eq("type", filter.type);
-    return check(await request.order("updated_at", { ascending: false }).limit(100)).map(toFeedNote);
+    const ordered = request.order("updated_at", { ascending: false }).order("id");
+    return (await fetchPages((from, to) => ordered.range(from, to))).map(toFeedNote);
   };
   // A real project also brings the Shared notes harvested from its repo; the screen shows them in their own section.
   const fromShared = filter.project !== null && filter.project !== SHARED_PROJECT_KEY;
@@ -186,9 +207,13 @@ export function aggregateProjectStats(
 
 /** Active-note counts for the Projects tab; one light query, no bodies. */
 export async function fetchProjectStats(client: CortexClient): Promise<Map<string | null, ProjectStats>> {
-  const rows = check(
-    await client.from("notes").select("id, project_key, stale, promotions(status, created_at)").in("status", ACTIVE_STATUSES),
-  );
+  const query = client
+    .from("notes")
+    .select("id, project_key, stale, promotions(status, created_at)")
+    .in("status", ACTIVE_STATUSES)
+    .order("updated_at", { ascending: false })
+    .order("id");
+  const rows = await fetchPages((from, to) => query.range(from, to));
   return aggregateProjectStats(
     rows.map((row) => {
       const latest = latestPromotion(row.promotions);

@@ -208,7 +208,8 @@ class MockQuery implements PromiseLike<{ data: unknown; error: DbError | null }>
   private changes: Row = {};
   private conflict: string[] = [];
   private filters: Filter[] = [];
-  private sort: { column: string; ascending: boolean } | null = null;
+  private sorts: { column: string; ascending: boolean }[] = [];
+  private offset = 0;
   private max: number | null = null;
   private mode: "many" | "single" | "maybe" = "many";
 
@@ -260,11 +261,16 @@ class MockQuery implements PromiseLike<{ data: unknown; error: DbError | null }>
     return this;
   }
   order(column: string, options: { ascending?: boolean } = {}) {
-    this.sort = { column, ascending: options.ascending ?? true };
+    this.sorts.push({ column, ascending: options.ascending ?? true });
     return this;
   }
   limit(count: number) {
     this.max = count;
+    return this;
+  }
+  range(from: number, to: number) {
+    this.offset = from;
+    this.max = to - from + 1;
     return this;
   }
   single() {
@@ -295,11 +301,16 @@ class MockQuery implements PromiseLike<{ data: unknown; error: DbError | null }>
     if (this.op !== "select" && !this.returning) return { data: null, error: null };
 
     let rows = result.rows;
-    if (this.sort) {
-      const { column, ascending } = this.sort;
-      rows = [...rows].sort((a, b) => String(a[column] ?? "").localeCompare(String(b[column] ?? "")) * (ascending ? 1 : -1));
+    if (this.sorts.length > 0) {
+      rows = [...rows].sort((a, b) => {
+        for (const { column, ascending } of this.sorts) {
+          const order = String(a[column] ?? "").localeCompare(String(b[column] ?? "")) * (ascending ? 1 : -1);
+          if (order !== 0) return order;
+        }
+        return 0;
+      });
     }
-    if (this.max !== null) rows = rows.slice(0, this.max);
+    if (this.max !== null) rows = rows.slice(this.offset, this.offset + this.max);
     const data = rows.map((row) => project(this.backend, row, this.columns));
     if (this.mode === "many") return { data, error: null };
     if (data.length === 1) return { data: data[0], error: null };
