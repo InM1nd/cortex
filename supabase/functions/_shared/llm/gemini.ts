@@ -133,7 +133,8 @@ export function createGeminiAdapter(options: GeminiAdapterOptions): GeminiAdapte
                   text:
                     "Transcribe this recording verbatim. The speaker may mix Russian and English: keep every " +
                     "word in the language it was spoken, do not translate, summarize or add commentary. " +
-                    "Use punctuation and paragraphs. " + speakers + "Output only the transcript." + vocabulary,
+                    "Use punctuation and paragraphs. " + speakers + "Output only the transcript." +
+                    vocabulary,
                 },
               ],
             },
