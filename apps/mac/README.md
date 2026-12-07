@@ -21,6 +21,9 @@ pnpm --filter @cortex/mac dev           # browser-only preview (no hotkey/tray/S
   `localStorage` (`cortex.ui.style`, default Console): **Desk** (floating cards, pill buttons) and **Console**
   (command bar + icon rail, mono metadata). Each has a light and a dark theme (default: Console dark, Desk light; or follow macOS) and
   an accent color (Settings → Appearance). Both live in `src/styles.css`; `⌘\` hides the sidebar in either.
+  Drag the sidebar edge to resize it (180–420 px, saved per skin; double-click resets). Picking a project
+  lists its notes plus "From this project in Shared" (Shared notes whose `source.repo_key` is that repo);
+  Notes filters (type, tag, archived) sit in the Filter chip.
   Review shortcuts: `J`/`K` move, `↵` keep, `B` keep & send to board, `E` edit, `⌫` dismiss.
   UI copy is English (`src/labels.ts`); Android stays Russian.
 - Demo data: `VITE_MOCK=1 pnpm tauri dev` swaps Supabase for an in-memory fake (`src/dev/`); dev builds only.
