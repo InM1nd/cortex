@@ -303,8 +303,13 @@ export function createMockClient(): CortexClient {
     from: (table: string) => new Query(db, table),
     rpc: async () => ({ data: null, error: null }),
     functions: {
-      invoke: async (name: string, options: { body: Parameters<typeof search>[1] }) =>
-        name === "search" ? { data: search(db, options.body), error: null } : { data: null, error: { message: `mock: no function ${name}` } },
+      invoke: async (name: string, options: { body: Parameters<typeof search>[1] }) => {
+        if (name === "transcribe") {
+          await new Promise((resolve) => setTimeout(resolve, 2000)); // long enough to see "Transcribing…"
+          return { data: { text: "Demo transcript: check the pg_cron retry job before Friday." }, error: null };
+        }
+        return name === "search" ? { data: search(db, options.body), error: null } : { data: null, error: { message: `mock: no function ${name}` } };
+      },
     },
     storage: {
       from: () => ({
