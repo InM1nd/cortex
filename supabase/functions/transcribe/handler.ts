@@ -20,6 +20,14 @@ export interface TranscribeDeps {
   transcriber: Transcriber | null;
 }
 
+/**
+ * Reads (and drops) an upload before an early error reply. Cancelling it mid-upload aborts the
+ * connection, and mobile clients (okhttp) then report a network failure instead of the status.
+ */
+async function drainBody(req: Request): Promise<void> {
+  await readBodyLimited(req, MAX_AUDIO_BYTES);
+}
+
 /** Dictation: POST raw audio (`Content-Type: audio/*`) with a user JWT, get `{ text }` back. Nothing is stored. */
 export function createTranscribeHandler(deps: TranscribeDeps): (req: Request) => Promise<Response> {
   const reply = (body: unknown, status = 200) => json(body, status, CORS_HEADERS);
@@ -31,13 +39,13 @@ export function createTranscribeHandler(deps: TranscribeDeps): (req: Request) =>
     const jwt = bearerToken(req);
     const caller = jwt ? await deps.authenticate(jwt) : null;
     if (!caller) {
-      await req.body?.cancel();
+      await drainBody(req);
       return reply({ error: "unauthorized" }, 401);
     }
 
     const mimeType = (req.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
     if (!AUDIO_TYPE.test(mimeType)) {
-      await req.body?.cancel();
+      await drainBody(req);
       return reply({ error: "expected an audio/* body" }, 400);
     }
     const audio = await readBodyLimited(req, MAX_AUDIO_BYTES);

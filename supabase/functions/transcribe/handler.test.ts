@@ -44,6 +44,27 @@ Deno.test("transcribe: rejects missing, forged and anon tokens", async () => {
   assertEquals(seen.length, 0);
 });
 
+Deno.test("transcribe: reads the whole upload before an early 401/400 (no mid-upload abort)", async () => {
+  const handler = setup();
+  for (const opts of [{ auth: "Bearer forged" }, { type: "application/json" }]) {
+    let pulls = 0;
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (++pulls > 3) return controller.close();
+        controller.enqueue(new Uint8Array(64 * 1024));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const response = await handler(request(stream, opts));
+    assert(response.status === 401 || response.status === 400);
+    assertEquals(pulls, 4);
+    assertEquals(cancelled, false);
+  }
+});
+
 Deno.test("transcribe: validates method, content type and body", async () => {
   const handler = setup();
   assertEquals(

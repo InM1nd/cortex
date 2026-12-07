@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CortexClient } from "./supabase";
-import { appendDictation, MAX_DICTATION_BYTES, transcribeRecording } from "./transcribe";
+import { appendDictation, MAX_DICTATION_BYTES, TRANSCRIBE_TIMEOUT_MS, transcribeRecording } from "./transcribe";
 
 function fakeClient(result: { data: unknown; error: unknown }, calls: unknown[] = []): CortexClient {
   return {
@@ -31,12 +31,17 @@ describe("transcribeRecording", () => {
     expect(calls[0]!.options.body).toBeInstanceOf(ArrayBuffer);
     expect([...new Uint8Array(calls[0]!.options.body as ArrayBuffer)]).toEqual([1, 2, 3]);
     expect(calls[0]!.options.headers["Content-Type"]).toBe("audio/mp4");
+    expect((calls[0]!.options as { timeout?: number }).timeout).toBe(TRANSCRIBE_TIMEOUT_MS);
   });
 
   it("reports server errors and offline failures", async () => {
     const http = { message: "non-2xx", context: new Response(JSON.stringify({ error: "transcription failed" }), { status: 502 }) };
     await expect(transcribeRecording(fakeClient({ data: null, error: http }), new Uint8Array([1]))).rejects.toThrow("Transcription failed: transcription failed");
     await expect(transcribeRecording(fakeClient({ data: null, error: { message: "fetch failed" } }), new Uint8Array([1]))).rejects.toThrow("Couldn't reach");
+    const unauthorized = { message: "non-2xx", context: new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 }) };
+    await expect(transcribeRecording(fakeClient({ data: null, error: unauthorized }), new Uint8Array([1]))).rejects.toThrow("session has expired");
+    const timeout = { message: "aborted", context: Object.assign(new Error("aborted"), { name: "AbortError" }) };
+    await expect(transcribeRecording(fakeClient({ data: null, error: timeout }), new Uint8Array([1]))).rejects.toThrow("timed out");
   });
 
   it("refuses recordings over the server cap without uploading", async () => {

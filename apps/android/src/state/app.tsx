@@ -176,7 +176,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     ownerRef.current = null;
     setLastUserId(null);
-    await signOutAndWipe(secureStore, accountCache, async () => client?.auth.signOut());
+    // Local scope, like Mac: a global sign-out would revoke the user's other devices too.
+    await signOutAndWipe(secureStore, accountCache, async () => client?.auth.signOut({ scope: "local" }));
     await resetProjectStyles();
     setSession(null);
   }, [client]);
