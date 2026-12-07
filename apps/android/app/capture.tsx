@@ -88,7 +88,7 @@ function CaptureScreen() {
     setNotice(online ? { text: "Saved, sending…", tone: "muted" } : { text: "Saved. It will send when you're back online", tone: "warning" });
     // A successful flush bumps `syncedVersion`, which reloads the Inbox captures app-wide.
     void syncNow().then((result) => {
-      if (result.synced > 0) setNotice({ text: "Sent to Inbox", tone: "success" });
+      if (result.synced > 0) setNotice({ text: "Sent to Review", tone: "success" });
       else if (result.signedOut) setNotice({ text: "Saved. Sign in to send it", tone: "warning" });
       else if (result.failed > 0) setNotice({ text: "Saved, but sending failed. Tap Retry above", tone: "warning" });
       else if (result.interrupted) setNotice({ text: "Saved. It will send when the connection is back", tone: "warning" });

@@ -134,7 +134,7 @@ export default function InboxScreen() {
 
   let body: ReactNode;
   if (queue.length === 0) {
-    body = processing.length === 0 ? <Empty icon="inbox" title="Inbox zero" hint="New captures show up here once they're sorted" /> : null;
+    body = processing.length === 0 ? <Empty icon="inbox" title="Nothing to review" hint="New captures show up here once they're sorted" /> : null;
   } else if (reviewLayout === "cards") {
     // Every pending capture stays visible: scan the stream, expand one for details, act in one tap.
     body = <View style={{ gap: 10 }}>{queue.map((item) => card(item))}</View>;

@@ -92,7 +92,7 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="inbox"
         options={{
-          title: "Inbox",
+          title: "Review",
           tabBarIcon: icon("inbox", colors),
           ...(proposedCount > 0 ? { tabBarBadge: proposedCount } : {}),
         }}

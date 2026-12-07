@@ -37,7 +37,7 @@ export function CortexMonogram({ size = 22 }: { size?: number }) {
   );
 }
 
-/** Header brand: monogram + "Cortex", optionally followed by the current section ("Cortex / Inbox"). */
+/** Header brand: monogram + "Cortex", optionally followed by the current section ("Cortex / Review"). */
 export function BrandMark({ section }: { section?: string }) {
   const { colors } = useTheme();
   return (
