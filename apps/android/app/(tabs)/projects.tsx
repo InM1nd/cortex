@@ -8,7 +8,7 @@ import { ProjectEditor } from "../../src/components/ProjectEditor";
 import { ProjectTile } from "../../src/components/ProjectGlyph";
 import { AddProjectModal } from "../../src/components/ProjectPicker";
 import { Button, Dot, Empty, Icon, IconButton } from "../../src/components/ui";
-import { plural, projectLabel } from "../../src/labels";
+import { plural } from "../../src/labels";
 import { searchCachedNotes } from "../../src/lib/db";
 import {
   aggregateProjectStats,
@@ -33,7 +33,7 @@ export default function ProjectsScreen() {
   const router = useRouter();
   const { colors } = useTheme();
   const styles = useStyles();
-  const { projects, notesVersion, reloadProjects } = useWorkspace();
+  const { projects, projectName, notesVersion, reloadProjects } = useWorkspace();
   const [stats, setStats] = useState<Stats>(new Map());
   const [refreshing, setRefreshing] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -68,7 +68,7 @@ export default function ProjectsScreen() {
     setRefreshing(false);
   };
 
-  const title = (p: ProjectRow) => p.title || projectLabel(p.key);
+  const title = (p: ProjectRow) => projectName(p.key);
   // Mac sidebar order: named projects A–Z, Shared last.
   const ordered = [
     ...projects.filter((p) => p.key !== SHARED_PROJECT_KEY).sort((a, b) => title(a).localeCompare(title(b))),

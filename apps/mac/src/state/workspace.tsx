@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { projectDisplayName } from "@cortex/core";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   addProject as insertProject,
   renameProject as updateProjectTitle,
@@ -18,6 +19,8 @@ import { useClient } from "./app.tsx";
 
 interface WorkspaceValue {
   projects: ProjectRow[];
+  /** Display name for a project key (title when it is a real name, else the repo name). */
+  projectName(key: string | null): string;
   addProject(key: string, title: string): Promise<ProjectRow>;
   renameProject(key: string, title: string): Promise<void>;
   index: NoteIndexRow[];
@@ -101,8 +104,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [client],
   );
 
+  const projectName = useMemo(() => {
+    const titles = new Map(projects.map((p) => [p.key, p.title]));
+    return (key: string | null) => projectDisplayName(key, key === null ? null : titles.get(key));
+  }, [projects]);
+
   return (
-    <WorkspaceContext.Provider value={{ projects, addProject, renameProject, index, links, captures, harvestCount, notesVersion, error, reload }}>
+    <WorkspaceContext.Provider value={{ projects, projectName, addProject, renameProject, index, links, captures, harvestCount, notesVersion, error, reload }}>
       {children}
     </WorkspaceContext.Provider>
   );

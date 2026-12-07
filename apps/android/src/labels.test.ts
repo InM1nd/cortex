@@ -17,7 +17,6 @@ import {
   formatDate,
   formatDateTime,
   noteTypeLabel,
-  projectLabel,
   promotionLabel,
   RETENTION,
 } from "./labels";
@@ -43,12 +42,6 @@ describe("English labels", () => {
     expect(RETENTION.map((r) => r.label)).toEqual(["7 days", "14 days", "30 days", "90 days", "Forever"]);
   });
 
-  it("labels projects", () => {
-    expect(projectLabel(null)).toBe("No project");
-    expect(projectLabel("_shared")).toBe("Shared");
-    expect(projectLabel("github.com/me/repo")).toBe("repo");
-  });
-
   it("formats bytes and dates in English", () => {
     expect(formatBytes(512)).toBe("512 B");
     expect(formatBytes(2048)).toBe("2 KB");
@@ -59,7 +52,7 @@ describe("English labels", () => {
   });
 
   it("contains no Cyrillic", () => {
-    const all = JSON.stringify([captureStatusLabel, noteTypeLabel, promotionLabel, effortLabel, RETENTION, projectLabel(null)]);
+    const all = JSON.stringify([captureStatusLabel, noteTypeLabel, promotionLabel, effortLabel, RETENTION]);
     expect(all).not.toMatch(/[\u0400-\u04FF]/);
   });
 });

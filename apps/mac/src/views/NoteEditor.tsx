@@ -8,7 +8,7 @@ import { ProjectSelect } from "../components/ProjectSelect.tsx";
 import { PromoteModal } from "../components/PromoteModal.tsx";
 import { Icon } from "../components/icons.tsx";
 import { Button, Counter, ErrorText } from "../components/ui.tsx";
-import { attachmentStatusLabel, formatBytes, formatDate, linkGroupLabel, noteTypeLabel, plural, projectColor, projectLabel, promotionLabel, timeAgo } from "../labels.ts";
+import { attachmentStatusLabel, formatBytes, formatDate, linkGroupLabel, noteTypeLabel, plural, projectColor, promotionLabel, timeAgo } from "../labels.ts";
 import { parseTags } from "../lib/accept.ts";
 import { readFiles } from "../lib/files.ts";
 import { saveNoteVersioned, type NotePatch } from "../lib/noteSave.ts";
@@ -65,7 +65,7 @@ type Layout = "edit" | "preview";
 export function NoteEditor({ noteId, promote }: { noteId: string; promote: boolean }) {
   const client = useClient();
   const userId = useUserId();
-  const { index, projects, addProject, notesVersion, reload } = useWorkspace();
+  const { index, projects, projectName, addProject, notesVersion, reload } = useWorkspace();
   const [detail, setDetail] = useState<NoteDetail | null>(null);
   const [fields, setFields] = useState<Fields | null>(null);
   // Desk opens notes as a document to read; Console opens straight into the Markdown source.
@@ -225,7 +225,7 @@ export function NoteEditor({ noteId, promote }: { noteId: string; promote: boole
         </button>
         <span className="note-crumb truncate" data-tauri-drag-region>
           <span className="dot" style={{ background: projectColor(fields.project_key) }} />
-          {projects.find((p) => p.key === fields.project_key)?.title || projectLabel(fields.project_key)}
+          {projectName(fields.project_key)}
           <span className="faint">/</span>
           {noteTypeLabel[fields.type]}
         </span>

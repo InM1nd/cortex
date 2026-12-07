@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { formatDate, projectLabel } from "../labels.ts";
+import { formatDate } from "../labels.ts";
 import { createPromotion, loadPromotionTargets, type NoteRow } from "../lib/notes.ts";
 import type { PromotionTargets } from "../lib/promotion.ts";
 import type { CortexClient } from "../lib/supabase.ts";
+import { useWorkspace } from "../state/workspace.tsx";
 import { Button, ErrorText, Modal } from "./ui.tsx";
 
 /** "Send to Board": only Tandem environments whose connector reported this project's repo. */
@@ -17,6 +18,7 @@ export function PromoteModal({
   onClose: () => void;
   onDone: () => void;
 }) {
+  const { projectName } = useWorkspace();
   const [targets, setTargets] = useState<PromotionTargets | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -43,7 +45,7 @@ export function PromoteModal({
       {targets?.kind === "no-project" && <p className="muted">This note has no project with a repository, so there is no board to send it to.</p>}
       {targets?.kind === "not-synced" && (
         <p className="muted">
-          No Tandem environment has reported the {projectLabel(note.project_key)} repository yet. Open the project in Tandem, then try again.
+          No Tandem environment has reported the {projectName(note.project_key)} repository yet. Open the project in Tandem, then try again.
         </p>
       )}
       {targets?.kind === "ok" && (

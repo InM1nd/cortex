@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { PROJECT_HUES, projectColor, projectLabel } from "../labels.ts";
+import { PROJECT_HUES, projectColor } from "../labels.ts";
 import { errorMessage } from "../lib/outbox.ts";
 import { projectStyles, setProjectStyle } from "../lib/projectStyle.ts";
 import { useWorkspace } from "../state/workspace.tsx";
@@ -11,10 +11,11 @@ const EMOJI = ["📁", "💼", "🧠", "💡", "🛠️", "🚀", "📝", "📚"
 
 /** Rename a project (synced) and pick its icon and color (this Mac). */
 export function ProjectEditor({ projectKey, onClose }: { projectKey: string; onClose: () => void }) {
-  const { projects, renameProject } = useWorkspace();
+  const { projects, projectName, renameProject } = useWorkspace();
   const project = projects.find((p) => p.key === projectKey);
   const saved = projectStyles()[projectKey] ?? {};
-  const [title, setTitle] = useState(project?.title ?? projectLabel(projectKey));
+  const shownName = projectName(projectKey);
+  const [title, setTitle] = useState(shownName);
   const [icon, setIcon] = useState(saved.icon ?? "");
   const [kind, setKind] = useState<"dot" | "line" | "emoji">(!saved.icon ? "dot" : saved.icon.startsWith("i:") ? "line" : "emoji");
   const [hue, setHue] = useState<number | undefined>(saved.hue);
@@ -25,7 +26,8 @@ export function ProjectEditor({ projectKey, onClose }: { projectKey: string; onC
     setBusy(true);
     setError(null);
     try {
-      if (project && title.trim() !== project.title) await renameProject(projectKey, title);
+      // Compare with the shown name: saving only an icon must not rename "github.com/x/y" behind the user's back.
+      if (project && title.trim() !== shownName) await renameProject(projectKey, title);
       setProjectStyle(projectKey, { ...(icon.trim() ? { icon: icon.trim() } : {}), ...(hue !== undefined ? { hue } : {}) });
       onClose();
     } catch (e) {

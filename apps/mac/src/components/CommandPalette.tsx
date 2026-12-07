@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { noteTypeLabel, projectLabel } from "../labels.ts";
+import { noteTypeLabel } from "../labels.ts";
 import { createNote } from "../lib/notes.ts";
 import { errorMessage } from "../lib/outbox.ts";
 import { showCaptureWindow } from "../lib/tauriBridge.ts";
@@ -20,7 +20,7 @@ interface Entry {
 export function CommandPalette({ onClose }: { onClose: () => void }) {
   const client = useClient();
   const { syncNow } = useApp();
-  const { index } = useWorkspace();
+  const { index, projectName } = useWorkspace();
   const style = useUiStyle();
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
@@ -47,7 +47,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
     const notes = index
       .filter((n) => n.status !== "archived" && matches(`${n.title} ${n.slug} ${n.tags.join(" ")}`))
       .slice(0, words.length > 0 ? 8 : 5)
-      .map((n): Entry => ({ id: n.id, label: n.title, hint: `${noteTypeLabel[n.type]} · ${projectLabel(n.project_key)}`, section: "Notes", run: () => navigate(noteHref(n.id)) }));
+      .map((n): Entry => ({ id: n.id, label: n.title, hint: `${noteTypeLabel[n.type]} · ${projectName(n.project_key)}`, section: "Notes", run: () => navigate(noteHref(n.id)) }));
     return [...notes, ...commands.filter((c) => matches(c.label))];
   }, [client, index, query, style, syncNow]);
 

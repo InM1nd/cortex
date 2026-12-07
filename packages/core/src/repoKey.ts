@@ -1,3 +1,5 @@
+import { SHARED_PROJECT_KEY } from "./constants.ts";
+
 const URL_SCHEME = /^(?:ssh|git|https?|git\+ssh):\/\//i;
 // `[user@]host:path`; a single-letter host is a Windows drive, not an SCP host.
 const SCP_REMOTE = /^(?:[^@/\\:\s]+@)?([^@/\\:\s]{2,}):\/?([^\s]+)$/;
@@ -93,4 +95,17 @@ export function slugify(text: string): string {
     .slice(0, SLUG_MAX_LENGTH)
     .replace(/-+$/g, "");
   return slug.length > 0 ? slug : SLUG_FALLBACK;
+}
+
+/**
+ * Name to show for a project: "Shared" for `_shared`, "No project" for null, the user's title when it is a
+ * real name (not the key, no "/"), otherwise the repo name (last key segment). Harvest leaves titles empty
+ * or equal to the key, which would print "github.com/owner/repo" everywhere.
+ */
+export function projectDisplayName(key: string | null, title?: string | null): string {
+  if (key === null) return "No project";
+  if (key === SHARED_PROJECT_KEY) return "Shared";
+  const clean = title?.trim();
+  if (clean && clean !== key && !clean.includes("/")) return clean;
+  return key.replace(/\/+$/, "").split("/").pop() || key;
 }

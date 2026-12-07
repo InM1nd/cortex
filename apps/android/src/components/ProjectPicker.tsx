@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
-import { projectLabel } from "../labels";
+import { projectDisplayName } from "@cortex/core";
 import type { ProjectRow } from "../lib/notes";
 import { errorMessage } from "../lib/outboxSync";
 import { useWorkspace } from "../state/workspace";
@@ -85,14 +85,14 @@ export function ProjectPicker({
         {projects.map((project) => (
           <Chip
             key={project.key}
-            label={projectLabel(project.key)}
+            label={projectDisplayName(project.key, project.title)}
             leading={<ProjectGlyph projectKey={project.key} size={13} />}
             selected={value === project.key}
             onPress={() => onChange(project.key)}
           />
         ))}
         {value !== null && !projects.some((p) => p.key === value) ? (
-          <Chip label={`${projectLabel(value)} ?`} leading={<ProjectGlyph projectKey={value} size={13} />} selected />
+          <Chip label={`${projectDisplayName(value)} ?`} leading={<ProjectGlyph projectKey={value} size={13} />} selected />
         ) : null}
         <Chip label="Project" icon="plus" color={colors.textSoft} onPress={() => setAdding(true)} />
       </HorizontalScroll>

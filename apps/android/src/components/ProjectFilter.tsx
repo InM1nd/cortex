@@ -1,7 +1,6 @@
-import { SHARED_PROJECT_KEY } from "@cortex/core";
+import { projectDisplayName, SHARED_PROJECT_KEY } from "@cortex/core";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import { projectLabel } from "../labels";
 import { NO_PROJECT_FILTER, type ProjectRow } from "../lib/notes";
 import { makeStyles, useTheme } from "../state/uiStyle";
 import { monoFamily, radius, space } from "../theme";
@@ -30,13 +29,13 @@ export function ProjectFilter({
   const styles = useStyles();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const title = (p: ProjectRow) => p.title || projectLabel(p.key);
+  const title = (p: ProjectRow) => projectDisplayName(p.key, p.title);
   const named = projects.filter((p) => p.key !== SHARED_PROJECT_KEY);
   const needle = query.trim().toLowerCase();
   const matches = needle ? named.filter((p) => `${title(p)} ${p.key}`.toLowerCase().includes(needle)) : named;
   const current = projects.find((p) => p.key === value);
   const label =
-    value === null ? "All projects" : value === SHARED_PROJECT_KEY ? "Shared" : value === NO_PROJECT_FILTER ? "No project" : current ? title(current) : projectLabel(value);
+    value === null ? "All projects" : value === NO_PROJECT_FILTER ? "No project" : projectDisplayName(value, current?.title);
 
   const pick = (next: string | null) => {
     onChange(next);

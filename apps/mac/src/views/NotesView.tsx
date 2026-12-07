@@ -7,7 +7,7 @@ import { Dropdown } from "../components/Dropdown.tsx";
 import { AddProjectModal } from "../components/ProjectSelect.tsx";
 import { Resizer, savedWidth } from "../components/Resizer.tsx";
 import { Button, Empty, ErrorText } from "../components/ui.tsx";
-import { groupNotes, noteStatusLabel, noteTypeLabel, plural, projectColor, projectLabel, relativeTime, type NoteGrouping } from "../labels.ts";
+import { groupNotes, noteStatusLabel, noteTypeLabel, plural, projectColor, relativeTime, type NoteGrouping } from "../labels.ts";
 import { parseTags } from "../lib/accept.ts";
 import { useDraftIds } from "../lib/drafts.ts";
 import { rangeBetween, setPinned, usePinnedIds } from "../lib/pins.ts";
@@ -28,7 +28,7 @@ const SORT_LABEL: Record<Sort, string> = { edited: "Last edited", title: "Title 
 
 export function NotesView({ noteId, promote, project }: { noteId: string | null; promote: boolean; project: string | null }) {
   const client = useClient();
-  const { index, links, projects, addProject, reload } = useWorkspace();
+  const { index, links, projects, projectName, addProject, reload } = useWorkspace();
   const [query, setQuery] = useState("");
   const [type, setType] = useState<NoteType | null>(null);
   const [includeArchived, setIncludeArchived] = useState(false);
@@ -197,7 +197,6 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
       setBulkBusy(false);
     }
   };
-  const projectName = (key: string | null | undefined) => projects.find((p) => p.key === key)?.title || projectLabel(key ?? null);
 
   return (
     <section ref={section} className={`notes${listMode === "hidden" ? " list-hidden" : ""}`} style={{ "--list-w": `${width}px` } as CSSProperties}>
@@ -222,7 +221,7 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
                 options={[
                   { value: "", label: "All projects" },
                   ...otherProjects.map((p) => ({ value: p.key, label: projectName(p.key), dot: projectColor(p.key) })),
-                  { value: SHARED_PROJECT_KEY, label: projectLabel(SHARED_PROJECT_KEY), dot: projectColor(SHARED_PROJECT_KEY) },
+                  { value: SHARED_PROJECT_KEY, label: projectName(SHARED_PROJECT_KEY), dot: projectColor(SHARED_PROJECT_KEY) },
                 ]}
                 onChange={(next) => navigate(projectHref(next || null))}
                 footer={{ label: "New project…", onSelect: () => setAddingProject(true) }}
@@ -376,7 +375,7 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
                   options={[
                     { value: "__none__", label: "No project", dot: projectColor(null) },
                     ...otherProjects.map((p) => ({ value: p.key, label: projectName(p.key), dot: projectColor(p.key) })),
-                    { value: SHARED_PROJECT_KEY, label: projectLabel(SHARED_PROJECT_KEY), dot: projectColor(SHARED_PROJECT_KEY) },
+                    { value: SHARED_PROJECT_KEY, label: projectName(SHARED_PROJECT_KEY), dot: projectColor(SHARED_PROJECT_KEY) },
                   ]}
                   onChange={(key) => void bulk(() => bulkUpdateNotes(client, [...selection], { project_key: key === "__none__" ? null : key }))}
                 />

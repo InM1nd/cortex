@@ -11,7 +11,6 @@ import {
   formatBytes,
   linkGroupLabel,
   noteTypeLabel,
-  projectLabel,
   promotionLabel,
   relativeTime,
 } from "../../src/labels";
@@ -40,7 +39,7 @@ export default function NoteScreen() {
   const { id, promote, edit } = useLocalSearchParams<{ id: string; promote?: string; edit?: string }>();
   const client = useClient();
   const { online } = useApp();
-  const { notesVersion, bumpNotesVersion } = useWorkspace();
+  const { notesVersion, bumpNotesVersion, projectName } = useWorkspace();
   const router = useRouter();
   const [detail, setDetail] = useState<NoteDetail | null>(null);
   const [cached, setCached] = useState(false);
@@ -126,7 +125,7 @@ export default function NoteScreen() {
             <View style={styles.headerTitle}>
               <ProjectGlyph projectKey={note.project_key} size={14} />
               <Text style={styles.headerText} numberOfLines={1}>
-                {projectLabel(note.project_key)}
+                {projectName(note.project_key)}
               </Text>
             </View>
           ),
@@ -161,7 +160,7 @@ export default function NoteScreen() {
               <PropertyRow label="type">{noteTypeLabel[note.type]}</PropertyRow>
               <PropertyRow label="project">
                 <ProjectGlyph projectKey={note.project_key} size={13} />
-                <Text style={styles.value}>{projectLabel(note.project_key)}</Text>
+                <Text style={styles.value}>{projectName(note.project_key)}</Text>
               </PropertyRow>
               <PropertyRow label="tags">
                 <TagList tags={note.tags} />

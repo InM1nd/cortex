@@ -2,7 +2,6 @@ import { SHARED_PROJECT_KEY } from "@cortex/core";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { Icon, type IconName } from "./components/icons.tsx";
-import { projectLabel } from "./labels.ts";
 import { ProjectGlyph, ProjectTile } from "./components/ProjectGlyph.tsx";
 import appIcon from "../src-tauri/icons/128x128@2x.png";
 import { ProjectEditor } from "./components/ProjectEditor.tsx";
@@ -105,20 +104,21 @@ function Workspace() {
 
 /** Projects for the sidebar (Shared last: it's the catch-all) with their live note counts. */
 function useSidebarProjects() {
-  const { projects, index } = useWorkspace();
+  const { projects, projectName, index } = useWorkspace();
   const counts = useMemo(() => {
     const map = new Map<string | null, number>();
     for (const note of index) if (note.status !== "archived") map.set(note.project_key, (map.get(note.project_key) ?? 0) + 1);
     return map;
   }, [index]);
-  const ordered = [...projects.filter((p) => p.key !== SHARED_PROJECT_KEY), ...projects.filter((p) => p.key === SHARED_PROJECT_KEY)];
-  return { ordered, counts };
+  const byName = (a: { key: string }, b: { key: string }) => projectName(a.key).localeCompare(projectName(b.key));
+  const ordered = [...projects.filter((p) => p.key !== SHARED_PROJECT_KEY).sort(byName), ...projects.filter((p) => p.key === SHARED_PROJECT_KEY)];
+  return { ordered, counts, projectName };
 }
 
 /** Desk: a light title row (search, sync) over a floating sidebar card and the view's cards. */
 function DeskChrome({ route, waiting, onSearch }: { route: Route; waiting: number; onSearch: () => void }) {
   const mode = useSidebarMode();
-  const { ordered, counts } = useSidebarProjects();
+  const { ordered, counts, projectName } = useSidebarProjects();
   const [editing, setEditing] = useState<string | null>(null);
   const activeProject = route.view === "notes" ? route.project : undefined;
   const total = [...counts.values()].reduce((sum, n) => sum + n, 0);
@@ -164,7 +164,7 @@ function DeskChrome({ route, waiting, onSearch }: { route: Route; waiting: numbe
             </div>
           )}
           {ordered.map((project) => {
-            const name = project.title || projectLabel(project.key);
+            const name = projectName(project.key);
             return (
               <div key={project.key} className={`sidebar-project${activeProject === project.key ? " active" : ""}`}>
                 <a href={projectHref(project.key)} title={icons ? name : undefined}>
@@ -212,10 +212,10 @@ function Brand() {
 
 function ConsoleChrome({ route, waiting, onSearch }: { route: Route; waiting: number; onSearch: () => void }) {
   const mode = useSidebarMode();
-  const { ordered, counts } = useSidebarProjects();
+  const { ordered, counts, projectName } = useSidebarProjects();
   const [editing, setEditing] = useState<string | null>(null);
   const current = VIEWS.find((v) => v.view === route.view);
-  const crumb = route.view === "notes" && route.project ? projectLabel(route.project) : route.view === "review" ? "all" : null;
+  const crumb = route.view === "notes" && route.project ? projectName(route.project) : route.view === "review" ? "all" : null;
   const activeProject = route.view === "notes" ? route.project : undefined;
   const railItem = ({ view, label, icon }: (typeof VIEWS)[number], i: number) => {
     const active = route.view === view;
@@ -266,7 +266,7 @@ function ConsoleChrome({ route, waiting, onSearch }: { route: Route; waiting: nu
           {mode === "expanded" && ordered.length > 0 && <div className="rail-group">Projects</div>}
           {mode === "expanded" &&
             ordered.map((project) => {
-              const name = project.title || projectLabel(project.key);
+              const name = projectName(project.key);
               return (
                 <div key={project.key} className={`rail-project${activeProject === project.key ? " active" : ""}`}>
                   <a href={projectHref(project.key)}>

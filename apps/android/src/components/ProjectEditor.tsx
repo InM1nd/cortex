@@ -1,7 +1,7 @@
 import { Feather } from "@expo/vector-icons";
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import { projectLabel } from "../labels";
+import { projectDisplayName } from "@cortex/core";
 import type { ProjectRow } from "../lib/notes";
 import { errorMessage } from "../lib/outboxSync";
 import { autoHue, HUE_HEX, PROJECT_HUES, projectColor, setProjectStyle, useProjectStyles, type ProjectStyle } from "../lib/projectStyle";
@@ -40,7 +40,7 @@ export function ProjectEditor({ project, onClose }: { project: ProjectRow | null
     if (!project) return;
     const current = saved[project.key] ?? {};
     const currentKind = kindOf(current.icon);
-    setTitle(project.title || projectLabel(project.key));
+    setTitle(projectDisplayName(project.key, project.title));
     setKind(currentKind);
     setIcon(currentKind === "icon" && current.icon ? current.icon : "i:folder");
     setEmoji(currentKind === "emoji" && current.icon ? current.icon : PRESET_EMOJI[0]);
@@ -61,7 +61,8 @@ export function ProjectEditor({ project, onClose }: { project: ProjectRow | null
     setError(null);
     try {
       const clean = title.trim();
-      if (clean && clean !== project.title) await renameProject(project.key, clean);
+      // Compare with the shown name: saving only an icon must not rename "github.com/x/y" behind the user's back.
+      if (clean && clean !== projectDisplayName(project.key, project.title)) await renameProject(project.key, clean);
       await setProjectStyle(project.key, draft);
       onClose();
     } catch (e) {
@@ -78,7 +79,7 @@ export function ProjectEditor({ project, onClose }: { project: ProjectRow | null
           <ProjectTile projectKey={key} size={40} style={draft} color={tint} />
           <View style={{ flex: 1 }}>
             <Text style={styles.heading} numberOfLines={1}>
-              {title.trim() || projectLabel(key)}
+              {title.trim() || projectDisplayName(key)}
             </Text>
             <Text style={styles.key} numberOfLines={1}>
               {key}
@@ -86,7 +87,7 @@ export function ProjectEditor({ project, onClose }: { project: ProjectRow | null
           </View>
         </View>
 
-        <Field label="Name" value={title} onChangeText={setTitle} placeholder={projectLabel(key)} />
+        <Field label="Name" value={title} onChangeText={setTitle} placeholder={projectDisplayName(key)} />
 
         <Text style={styles.label}>Mark</Text>
         <Segmented

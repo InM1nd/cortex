@@ -1,3 +1,4 @@
+import { projectDisplayName } from "@cortex/core";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppState } from "react-native";
 import { cacheProjects, getCachedProjects } from "../lib/db";
@@ -20,6 +21,8 @@ interface WorkspaceValue {
   inboxError: string | null;
   reloadCaptures(): Promise<void>;
   projects: ProjectRow[];
+  /** Display name for a project key (title when it is a real name, else the repo name). */
+  projectName(key: string | null): string;
   addProject(key: string, title: string): Promise<ProjectRow>;
   renameProject(key: string, title: string): Promise<ProjectRow>;
   reloadProjects(): Promise<void>;
@@ -159,6 +162,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   );
 
   const proposedCount = useMemo(() => countProposed(captures), [captures]);
+  const projectName = useMemo(() => {
+    const titles = new Map(projects.map((p) => [p.key, p.title]));
+    return (key: string | null) => projectDisplayName(key, key === null ? null : titles.get(key));
+  }, [projects]);
   const value = useMemo<WorkspaceValue>(
     () => ({
       captures,
@@ -166,6 +173,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       inboxError,
       reloadCaptures,
       projects,
+      projectName,
       addProject,
       renameProject,
       reloadProjects,
@@ -173,7 +181,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       bumpNotesVersion,
       reloadAll,
     }),
-    [captures, proposedCount, inboxError, reloadCaptures, projects, addProject, renameProject, reloadProjects, notesVersion, bumpNotesVersion, reloadAll],
+    [captures, proposedCount, inboxError, reloadCaptures, projects, projectName, addProject, renameProject, reloadProjects, notesVersion, bumpNotesVersion, reloadAll],
   );
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
 }

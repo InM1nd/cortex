@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeRepoKey, resolveRepoIdentity, slugify } from "./repoKey.ts";
+import { normalizeRepoKey, projectDisplayName, resolveRepoIdentity, slugify } from "./repoKey.ts";
 
 describe("normalizeRepoKey", () => {
   it.each([
@@ -94,5 +94,26 @@ describe("slugify", () => {
     expect(slugify("")).toBe("untitled");
     expect(slugify("!!! ???")).toBe("untitled");
     expect(slugify("日本語")).toBe("untitled");
+  });
+});
+
+describe("projectDisplayName", () => {
+  it.each([
+    ["_shared", null, "Shared"],
+    ["_shared", "Library", "Shared"],
+    [null, null, "No project"],
+    [null, "Anything", "No project"],
+    ["github.com/inm1nd/jobber", "Jobber", "Jobber"],
+    ["github.com/inm1nd/jobber", "  Jobber  ", "Jobber"],
+    ["github.com/inm1nd/jobber", null, "jobber"],
+    ["github.com/inm1nd/jobber", "", "jobber"],
+    ["github.com/inm1nd/jobber", "   ", "jobber"],
+    ["github.com/inm1nd/jobber", "github.com/inm1nd/jobber", "jobber"],
+    ["github.com/inm1nd/jobber", "inm1nd/jobber", "jobber"],
+    ["github.com/inm1nd/jobber/", undefined, "jobber"],
+    ["notes", undefined, "notes"],
+    ["notes", "notes", "notes"],
+  ] as const)("%s + %s → %s", (key, title, expected) => {
+    expect(projectDisplayName(key, title)).toBe(expected);
   });
 });
