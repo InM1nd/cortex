@@ -1,42 +1,54 @@
-import * as QuickActions from "expo-quick-actions";
 import { Stack } from "expo-router";
-import { ShareIntentProvider } from "expo-share-intent";
 import { StatusBar } from "expo-status-bar";
 import { useEffect } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import { useChromeHeader } from "../src/components/chrome";
+import { WebPreviewFrame } from "../src/dev/WebPreviewFrame";
+import { installQuickActions, ShareIntentProvider } from "../src/lib/nativeShell";
 import { AppProvider } from "../src/state/app";
-import { colors } from "../src/theme";
+import { UiStyleProvider, useTheme } from "../src/state/uiStyle";
+import { WorkspaceProvider } from "../src/state/workspace";
 
 export default function RootLayout() {
   useEffect(() => {
-    // Launcher long-press shortcuts; icons are drawables written by plugins/withQuickSettingsTile.js.
-    void QuickActions.setItems([
-      { id: "voice", title: "Голосовая заметка", icon: "ic_cortex_mic", params: { href: "/capture?mode=voice" } },
-      { id: "text", title: "Быстрая заметка", icon: "ic_cortex_text", params: { href: "/capture?mode=text" } },
-    ]);
+    installQuickActions();
   }, []);
 
   return (
     <ShareIntentProvider>
       <AppProvider>
-        <SafeAreaProvider>
-          <StatusBar style="light" />
-          <Stack
-            screenOptions={{
-              headerStyle: { backgroundColor: colors.bg },
-              headerTintColor: colors.text,
-              headerShadowVisible: false,
-              contentStyle: { backgroundColor: colors.bg },
-              animation: "fade",
-            }}
-          >
-            <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-            <Stack.Screen name="login" options={{ headerShown: false }} />
-            <Stack.Screen name="capture" options={{ headerShown: false }} />
-            <Stack.Screen name="note/[id]" options={{ title: "Заметка" }} />
-          </Stack>
-        </SafeAreaProvider>
+        <UiStyleProvider>
+          <WorkspaceProvider>
+            <SafeAreaProvider>
+              <ThemedStack />
+            </SafeAreaProvider>
+          </WorkspaceProvider>
+        </UiStyleProvider>
       </AppProvider>
     </ShareIntentProvider>
+  );
+}
+
+function ThemedStack() {
+  const { colors, resolvedTheme } = useTheme();
+  const chromeHeader = useChromeHeader();
+  return (
+    <>
+      <StatusBar style={resolvedTheme === "dark" ? "light" : "dark"} />
+      <WebPreviewFrame>
+        <Stack
+          screenOptions={{
+            ...chromeHeader,
+            contentStyle: { backgroundColor: colors.bg },
+            animation: "none",
+          }}
+        >
+          <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+          <Stack.Screen name="login" options={{ headerShown: false }} />
+          <Stack.Screen name="capture" options={{ title: "Capture", headerBackVisible: false }} />
+          <Stack.Screen name="note/[id]" options={{ title: "Note" }} />
+        </Stack>
+      </WebPreviewFrame>
+    </>
   );
 }

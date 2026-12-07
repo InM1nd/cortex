@@ -1,13 +1,16 @@
 import { useState } from "react";
-import { Modal, ScrollView, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import { projectLabel } from "../labels";
-import { addProject, type ProjectRow } from "../lib/notes";
+import type { ProjectRow } from "../lib/notes";
 import { errorMessage } from "../lib/outboxSync";
-import { useClient } from "../state/app";
-import { colors, font, radius, space } from "../theme";
-import { Button, Chip, ErrorText, Field } from "./ui";
+import { useWorkspace } from "../state/workspace";
+import { useTheme } from "../state/uiStyle";
+import { space } from "../theme";
+import { ProjectGlyph } from "./ProjectGlyph";
+import { Button, Chip, ErrorText, Field, Sheet } from "./ui";
+import { HorizontalScroll } from "./HorizontalScroll";
 
-/** Modal to create a project; `key` is usually a repo key like `github.com/me/repo`. */
+/** Sheet to create a project; `key` is usually a repo key like `github.com/me/repo`. New projects appear app-wide. */
 export function AddProjectModal({
   visible,
   onClose,
@@ -15,9 +18,10 @@ export function AddProjectModal({
 }: {
   visible: boolean;
   onClose: () => void;
-  onCreated: (project: ProjectRow) => void;
+  onCreated?: (project: ProjectRow) => void;
 }) {
-  const client = useClient();
+  const { addProject } = useWorkspace();
+  const { font } = useTheme();
   const [key, setKey] = useState("");
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
@@ -27,10 +31,10 @@ export function AddProjectModal({
     setBusy(true);
     setError(null);
     try {
-      const project = await addProject(client, key, title);
+      const project = await addProject(key, title);
       setKey("");
       setTitle("");
-      onCreated(project);
+      onCreated?.(project);
       onClose();
     } catch (e) {
       setError(errorMessage(e));
@@ -40,78 +44,65 @@ export function AddProjectModal({
   };
 
   return (
-    <Modal visible={visible} transparent animationType="none" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
-        <View style={styles.sheet}>
-          <Text style={font.heading}>Новый проект</Text>
-          <Field
-            label="Ключ"
-            hint="github.com/owner/repo или короткое имя"
-            value={key}
-            onChangeText={setKey}
-            autoCapitalize="none"
-            autoCorrect={false}
-            autoFocus
-          />
-          <Field label="Название" value={title} onChangeText={setTitle} placeholder="Как показывать в ленте" />
-          {error ? <ErrorText>{error}</ErrorText> : null}
-          <View style={styles.row}>
-            <Button label="Отмена" variant="ghost" style={styles.flex} onPress={onClose} />
-            <Button label="Добавить" variant="primary" style={styles.flex} busy={busy} disabled={!key.trim()} onPress={() => void submit()} />
-          </View>
-        </View>
+    <Sheet visible={visible} onClose={onClose}>
+      <Text style={font.heading}>New project</Text>
+      <Field
+        label="Key"
+        hint="github.com/owner/repo"
+        value={key}
+        onChangeText={setKey}
+        autoCapitalize="none"
+        autoCorrect={false}
+        autoFocus
+        mono
+      />
+      <Field label="Title" value={title} onChangeText={setTitle} placeholder="How it shows in Notes" />
+      {error ? <ErrorText>{error}</ErrorText> : null}
+      <View style={styles.row}>
+        <Button label="Cancel" variant="ghost" style={styles.flex} onPress={onClose} />
+        <Button label="Add project" variant="primary" style={styles.flex} busy={busy} disabled={!key.trim()} onPress={() => void submit()} />
       </View>
-    </Modal>
+    </Sheet>
   );
 }
 
-/** Horizontal project chips with "no project" and an inline "+ Добавить проект". */
+/** Horizontal project chips with project glyphs, "No project" and an inline "+ Project". */
 export function ProjectPicker({
   projects,
   value,
   onChange,
-  onProjectAdded,
 }: {
   projects: readonly ProjectRow[];
   value: string | null;
   onChange: (key: string | null) => void;
-  onProjectAdded: (project: ProjectRow) => void;
 }) {
   const [adding, setAdding] = useState(false);
+  const { colors } = useTheme();
   return (
     <>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips} keyboardShouldPersistTaps="handled">
-        <Chip label="Без проекта" selected={value === null} onPress={() => onChange(null)} />
+      <HorizontalScroll contentContainerStyle={styles.chips}>
+        <Chip label="No project" leading={<ProjectGlyph projectKey={null} size={12} />} selected={value === null} onPress={() => onChange(null)} />
         {projects.map((project) => (
-          <Chip key={project.key} label={projectLabel(project.key)} selected={value === project.key} onPress={() => onChange(project.key)} />
+          <Chip
+            key={project.key}
+            label={projectLabel(project.key)}
+            leading={<ProjectGlyph projectKey={project.key} size={13} />}
+            selected={value === project.key}
+            onPress={() => onChange(project.key)}
+          />
         ))}
-        {value !== null && !projects.some((p) => p.key === value) ? <Chip label={`${projectLabel(value)} ?`} selected /> : null}
-        <Chip label="+ Добавить проект" color={colors.accent} onPress={() => setAdding(true)} />
-      </ScrollView>
-      <AddProjectModal
-        visible={adding}
-        onClose={() => setAdding(false)}
-        onCreated={(project) => {
-          onProjectAdded(project);
-          onChange(project.key);
-        }}
-      />
+        {value !== null && !projects.some((p) => p.key === value) ? (
+          <Chip label={`${projectLabel(value)} ?`} leading={<ProjectGlyph projectKey={value} size={13} />} selected />
+        ) : null}
+        <Chip label="Project" icon="plus" color={colors.textSoft} onPress={() => setAdding(true)} />
+      </HorizontalScroll>
+      <AddProjectModal visible={adding} onClose={() => setAdding(false)} onCreated={(project) => onChange(project.key)} />
     </>
   );
 }
 
 const styles = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.7)", justifyContent: "flex-end" },
-  sheet: {
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: radius.lg,
-    borderTopRightRadius: radius.lg,
-    padding: space.xl,
-    gap: space.md,
-    borderTopWidth: 1,
-    borderColor: colors.border,
-  },
   row: { flexDirection: "row", gap: space.sm },
   flex: { flex: 1 },
-  chips: { gap: space.sm, paddingVertical: 2 },
+  chips: { gap: 6, paddingVertical: 2 },
 });

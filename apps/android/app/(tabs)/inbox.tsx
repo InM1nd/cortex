@@ -1,17 +1,28 @@
-import {
-  MAX_NOTE_BYTES,
-  MAX_SUMMARY_CHARS,
-  NoteTypeSchema,
-  TriageResultSchema,
-  type CaptureStatus,
-  type Tables,
-} from "@cortex/core";
-import { useRouter } from "expo-router";
-import { useCallback, useEffect, useState } from "react";
-import { FlatList, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { MAX_NOTE_BYTES, MAX_SUMMARY_CHARS, NoteTypeSchema, TriageResultSchema, type CaptureSource } from "@cortex/core";
+import { useFocusEffect, useRouter } from "expo-router";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Pressable, RefreshControl, ScrollView, Text, View } from "react-native";
+import { CaptureFab, FAB_CLEARANCE } from "../../src/components/CaptureFab";
+import { Markdown } from "../../src/components/Markdown";
+import { OutboxBanner } from "../../src/components/OutboxBanner";
+import { ProjectGlyph } from "../../src/components/ProjectGlyph";
 import { ProjectPicker } from "../../src/components/ProjectPicker";
-import { Badge, Button, Card, Chip, Empty, ErrorText, Field, SectionTitle } from "../../src/components/ui";
-import { captureStatusLabel, noteTypeLabel } from "../../src/labels";
+import {
+  Badge,
+  Button,
+  Chip,
+  Dot,
+  Empty,
+  ErrorText,
+  Field,
+  Icon,
+  PropertyRow,
+  PropertyTable,
+  Segmented,
+  TagList,
+  type IconName,
+} from "../../src/components/ui";
+import { noteTypeLabel, plural, projectLabel, relativeTime, sourceLabel } from "../../src/labels";
 import {
   acceptProposal,
   draftCounters,
@@ -20,59 +31,66 @@ import {
   validateDraft,
   type ProposalDraft,
 } from "../../src/lib/accept";
-import { supabaseAcceptApi, type ProjectRow } from "../../src/lib/notes";
+import { supabaseAcceptApi, type CaptureRow, type ProjectRow } from "../../src/lib/notes";
 import { errorMessage } from "../../src/lib/outboxSync";
-import { useApp, useClient } from "../../src/state/app";
-import { useProjects } from "../../src/state/useProjects";
-import { colors, font, space } from "../../src/theme";
+import { pruneDrafts } from "../../src/lib/workspace";
+import { useClient } from "../../src/state/app";
+import { makeStyles, useTheme } from "../../src/state/uiStyle";
+import { useWorkspace } from "../../src/state/workspace";
+import { monoFamily, radius, space } from "../../src/theme";
+import { HorizontalScroll } from "../../src/components/HorizontalScroll";
 
-type CaptureRow = Pick<
-  Tables<"captures">,
-  "id" | "kind" | "source" | "raw_text" | "transcript" | "status" | "proposal" | "error" | "retry_count" | "created_at"
->;
+const PROCESSING = new Set(["queued", "transcribing", "triaging"]);
 
-const OPEN_STATUSES: CaptureStatus[] = ["queued", "transcribing", "triaging", "proposed", "failed"];
+const SOURCE_ICON: Record<CaptureSource, IconName> = {
+  android: "smartphone",
+  mac: "monitor",
+  mcp: "cpu",
+  share: "share-2",
+  tandem: "layers",
+};
+
+/** One-line name for a capture: its first proposed title, else the start of what was captured. */
+function captureTitle(capture: CaptureRow, drafts: ProposalDraft[] | null): string {
+  if (capture.status === "failed") return "Capture failed";
+  const first = drafts?.[0]?.title.trim();
+  if (first) return first;
+  const source = (capture.transcript ?? capture.raw_text ?? "").trim().split("\n")[0] ?? "";
+  return source || "Capture";
+}
 
 export default function InboxScreen() {
-  const client = useClient();
-  const { online } = useApp();
-  const { projects, add: addProject } = useProjects();
-  const [captures, setCaptures] = useState<CaptureRow[]>([]);
+  const { captures, projects, inboxError, reloadCaptures, bumpNotesVersion } = useWorkspace();
+  const { colors, reviewLayout, setUiStyle } = useTheme();
+  const styles = useStyles();
   const [drafts, setDrafts] = useState<Record<string, ProposalDraft[]>>({});
+  // Accepted/discarded locally; hidden until the reload confirms it left the open list.
+  const [handled, setHandled] = useState<ReadonlySet<string>>(new Set());
+  const [editing, setEditing] = useState<ReadonlySet<string>>(new Set());
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  /** List mode: the capture opened from the list. */
+  const [openId, setOpenId] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    const { data, error: loadError } = await client
-      .from("captures")
-      .select("id, kind, source, raw_text, transcript, status, proposal, error, retry_count, created_at")
-      .in("status", OPEN_STATUSES)
-      .order("created_at", { ascending: false })
-      .limit(50);
-    if (loadError) {
-      setError(online ? loadError.message : "Офлайн: Инбокс обновится, когда появится сеть");
-      return;
-    }
-    setError(null);
-    setCaptures(data);
-  }, [client, online]);
+  useFocusEffect(
+    useCallback(() => {
+      void reloadCaptures();
+    }, [reloadCaptures]),
+  );
 
+  // Background reloads keep edits for captures that are still proposed.
   useEffect(() => {
-    void load();
-    const channel = client
-      .channel("inbox-captures")
-      .on("postgres_changes", { event: "*", schema: "public", table: "captures" }, () => void load())
-      .subscribe();
-    return () => {
-      void client.removeChannel(channel);
-    };
-  }, [client, load]);
+    setDrafts((current) => pruneDrafts(current, captures));
+    setHandled((current) => {
+      const next = new Set([...current].filter((id) => captures.some((c) => c.id === id)));
+      return next.size === current.size ? current : next;
+    });
+  }, [captures]);
 
   const refresh = useCallback(async () => {
     setRefreshing(true);
-    await load();
+    await reloadCaptures();
     setRefreshing(false);
-  }, [load]);
+  }, [reloadCaptures]);
 
   const draftsFor = (capture: CaptureRow): ProposalDraft[] | null => {
     if (drafts[capture.id]) return drafts[capture.id] ?? null;
@@ -80,54 +98,208 @@ export default function InboxScreen() {
     return parsed.success ? parsed.data.items.map(draftFromProposal) : null;
   };
 
-  return (
-    <FlatList
-      style={{ backgroundColor: colors.bg }}
-      contentContainerStyle={styles.list}
-      data={captures}
-      keyExtractor={(item) => item.id}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} tintColor={colors.accent} />}
-      ListHeaderComponent={error ? <ErrorText>{error}</ErrorText> : undefined}
-      ListEmptyComponent={<Empty title="Инбокс пуст" hint="Новые захваты появятся здесь после обработки" />}
-      keyboardShouldPersistTaps="handled"
-      renderItem={({ item }) => (
-        <CaptureCard
-          capture={item}
-          drafts={draftsFor(item)}
-          projects={projects}
-          onProjectAdded={addProject}
-          onDraftsChange={(next) => setDrafts((current) => ({ ...current, [item.id]: next }))}
-          onDone={() => {
-            setCaptures((current) => current.filter((c) => c.id !== item.id));
-            void load();
-          }}
-        />
-      )}
+  const visible = captures.filter((c) => !handled.has(c.id));
+  const processing = visible.filter((c) => PROCESSING.has(c.status));
+  // Failed first (they need a decision), then ready-for-review, newest first within each.
+  const queue = [...visible.filter((c) => c.status === "failed"), ...visible.filter((c) => c.status === "proposed")];
+  const opened = reviewLayout === "list" && openId ? queue.find((c) => c.id === openId) : undefined;
+
+  const toggleEditing = (id: string) =>
+    setEditing((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  const card = (item: CaptureRow, defaultExpanded = false) => (
+    <CaptureCard
+      key={item.id}
+      defaultExpanded={defaultExpanded}
+      capture={item}
+      drafts={draftsFor(item)}
+      projects={projects}
+      editing={editing.has(item.id)}
+      onToggleEditing={() => toggleEditing(item.id)}
+      onDraftsChange={(next) => setDrafts((current) => ({ ...current, [item.id]: next }))}
+      onDone={(accepted) => {
+        setHandled((current) => new Set(current).add(item.id));
+        if (accepted) bumpNotesVersion();
+        // List mode: back to the queue once the opened capture is handled.
+        if (openId === item.id) setOpenId(null);
+        void reloadCaptures();
+      }}
     />
+  );
+
+  let body: ReactNode;
+  if (queue.length === 0) {
+    body = processing.length === 0 ? <Empty icon="inbox" title="Inbox zero" hint="New captures show up here once they're sorted" /> : null;
+  } else if (reviewLayout === "cards") {
+    // Every pending capture stays visible: scan the stream, expand one for details, act in one tap.
+    body = <View style={{ gap: 10 }}>{queue.map((item) => card(item))}</View>;
+  } else if (opened) {
+    const at = queue.indexOf(opened);
+    body = (
+      <View style={{ gap: space.md }}>
+        <Pressable accessibilityRole="button" onPress={() => setOpenId(null)} style={styles.backBar}>
+          <Icon name="arrow-left" size={15} color={colors.textSoft} />
+          <Text style={styles.backText}>All captures</Text>
+          <Text style={styles.counter}>
+            {at + 1} / {queue.length}
+          </Text>
+        </Pressable>
+        {card(opened, true)}
+      </View>
+    );
+  } else {
+    body = <ReviewList queue={queue} draftsFor={draftsFor} onOpen={setOpenId} />;
+  }
+
+  return (
+    <View style={styles.root}>
+      <View style={styles.bar}>
+        <Segmented
+          compact
+          options={[
+            { value: "cards", label: "Cards", icon: "layers" },
+            { value: "list", label: "List", icon: "list" },
+          ]}
+          value={reviewLayout}
+          onChange={(value) => setUiStyle({ reviewLayout: value })}
+        />
+        <Text style={styles.counter} accessibilityLabel="Review progress">
+          {queue.length === 0 ? "0" : plural(queue.length, "item")}
+        </Text>
+      </View>
+      <ScrollView
+        style={styles.root}
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} tintColor={colors.accent} />}
+      >
+        <OutboxBanner />
+        {inboxError ? <ErrorText>{inboxError}</ErrorText> : null}
+        {body}
+      </ScrollView>
+      {processing.length > 0 ? (
+        <View style={styles.processing} accessibilityLiveRegion="polite">
+          <Dot color={colors.warning} />
+          <Text style={styles.processingText}>Sorting {plural(processing.length, "capture")}…</Text>
+          <Text style={styles.processingMeta} numberOfLines={1}>
+            {processing.map((c) => c.status).join(" · ")}
+          </Text>
+        </View>
+      ) : null}
+      <CaptureFab bottom={processing.length > 0 ? 52 : 16} />
+    </View>
+  );
+}
+
+/** Compact queue: Attention (failed) first, then one group per project. */
+function ReviewList({
+  queue,
+  draftsFor,
+  onOpen,
+}: {
+  queue: readonly CaptureRow[];
+  draftsFor: (capture: CaptureRow) => ProposalDraft[] | null;
+  onOpen: (id: string) => void;
+}) {
+  const { colors } = useTheme();
+  const styles = useStyles();
+  const groups = new Map<string, { title: string; projectKey: string | null | undefined; items: CaptureRow[] }>();
+  for (const capture of queue) {
+    const drafts = draftsFor(capture);
+    const projectKey = capture.status === "failed" ? undefined : (drafts?.[0]?.project_key ?? null);
+    const key = projectKey === undefined ? "__attention__" : (projectKey ?? "__none__");
+    const group = groups.get(key) ?? { title: projectKey === undefined ? "Attention" : projectLabel(projectKey), projectKey, items: [] };
+    group.items.push(capture);
+    groups.set(key, group);
+  }
+  return (
+    <View style={{ gap: space.md }}>
+      {[...groups.entries()].map(([key, group]) => (
+        <View key={key} style={styles.group}>
+          <View style={styles.groupHeader}>
+            {group.projectKey === undefined ? (
+              <Icon name="alert-triangle" size={12} color={colors.danger} />
+            ) : (
+              <ProjectGlyph projectKey={group.projectKey} size={13} />
+            )}
+            <Text style={[styles.groupTitle, group.projectKey === undefined && { color: colors.danger }]}>{group.title.toUpperCase()}</Text>
+            <Text style={styles.groupCount}>{group.items.length}</Text>
+          </View>
+          <View style={styles.groupCard}>
+            {group.items.map((capture, n) => {
+              const drafts = draftsFor(capture);
+              const failed = capture.status === "failed";
+              const meta = failed
+                ? (capture.error ?? "Unknown error")
+                : [drafts?.[0] ? noteTypeLabel[drafts[0].type] : null, drafts && drafts.length > 1 ? plural(drafts.length, "item") : null, sourceLabel[capture.source]]
+                    .filter(Boolean)
+                    .join(" · ");
+              return (
+                <Pressable
+                  key={capture.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={captureTitle(capture, drafts)}
+                  onPress={() => onOpen(capture.id)}
+                  style={({ pressed }) => [styles.listRow, n > 0 && styles.listDivider, pressed && { backgroundColor: colors.rowHover }]}
+                >
+                  <Icon
+                    name={failed ? "alert-triangle" : capture.kind === "audio" ? "mic" : SOURCE_ICON[capture.source]}
+                    size={14}
+                    color={failed ? colors.danger : colors.textMuted}
+                  />
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text style={styles.listTitle} numberOfLines={1}>
+                      {captureTitle(capture, drafts)}
+                    </Text>
+                    <Text style={[styles.listMeta, failed && { color: colors.danger }]} numberOfLines={1}>
+                      {meta}
+                    </Text>
+                  </View>
+                  <Text style={styles.time}>{relativeTime(capture.created_at)}</Text>
+                  <Icon name="chevron-right" size={14} color={colors.textFaint} />
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      ))}
+    </View>
   );
 }
 
 function CaptureCard({
   capture,
+  defaultExpanded,
   drafts,
   projects,
-  onProjectAdded,
+  editing,
+  onToggleEditing,
   onDraftsChange,
   onDone,
 }: {
   capture: CaptureRow;
+  defaultExpanded: boolean;
   drafts: ProposalDraft[] | null;
   projects: readonly ProjectRow[];
-  onProjectAdded: (project: ProjectRow) => void;
+  editing: boolean;
+  onToggleEditing: () => void;
   onDraftsChange: (drafts: ProposalDraft[]) => void;
-  onDone: () => void;
+  onDone: (accepted: boolean) => void;
 }) {
   const client = useClient();
   const router = useRouter();
+  const { colors } = useTheme();
+  const styles = useStyles();
   const [busy, setBusy] = useState<"accept" | "promote" | "discard" | "retry" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const status = captureStatusLabel[capture.status];
-  const source = capture.transcript ?? capture.raw_text ?? (capture.kind === "audio" ? "🎙 Голосовая заметка" : "");
+  const [expanded, setExpanded] = useState(defaultExpanded);
+  const source = capture.transcript ?? capture.raw_text ?? "";
+  const origin = `${sourceLabel[capture.source]}${capture.kind === "audio" ? " · voice" : ""}`;
 
   const run = async (kind: NonNullable<typeof busy>, action: () => Promise<void>) => {
     setBusy(kind);
@@ -145,7 +317,7 @@ function CaptureCard({
     run(promote ? "promote" : "accept", async () => {
       if (!drafts) return;
       const result = await acceptProposal(supabaseAcceptApi(client), capture.id, drafts);
-      onDone();
+      onDone(true);
       const first = result.noteIds[0];
       if (promote && first) router.push({ pathname: "/note/[id]", params: { id: first, promote: "1" } });
     });
@@ -154,7 +326,7 @@ function CaptureCard({
     run("discard", async () => {
       const { error: updateError } = await client.from("captures").update({ status: "discarded" }).eq("id", capture.id);
       if (updateError) throw new Error(updateError.message);
-      onDone();
+      onDone(false);
     });
 
   const retry = () =>
@@ -172,80 +344,248 @@ function CaptureCard({
     onDraftsChange(drafts.map((draft, i) => (i === index ? { ...draft, ...patch } : draft)));
   };
 
-  return (
-    <Card>
-      <View style={styles.cardHeader}>
-        <Badge label={status.text} color={status.color} />
-        <Text style={font.small}>{new Date(capture.created_at).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" })}</Text>
+  if (capture.status === "failed") {
+    return (
+      <View style={styles.failed}>
+        <View style={styles.failedHeader}>
+          <Icon name="alert-triangle" size={15} color={colors.danger} />
+          <Text style={styles.failedTitle}>Capture failed</Text>
+          <Text style={styles.time}>
+            {origin} · {relativeTime(capture.created_at)}
+          </Text>
+        </View>
+        <Text style={styles.failedDetail}>{capture.error ?? "Unknown error"}</Text>
+        {source ? (
+          <Text style={styles.failedSource} numberOfLines={2}>
+            {source}
+          </Text>
+        ) : null}
+        {error ? <ErrorText>{error}</ErrorText> : null}
+        <View style={styles.row}>
+          <Button label="Dismiss" variant="danger" size="sm" busy={busy === "discard"} onPress={() => void discard()} />
+          <Button label="Retry" icon="refresh-cw" size="sm" busy={busy === "retry"} onPress={() => void retry()} />
+        </View>
       </View>
-      {source ? (
-        <Text style={[font.body, { color: colors.textMuted }]} numberOfLines={capture.status === "proposed" ? 3 : 6}>
-          {source}
-        </Text>
-      ) : null}
+    );
+  }
 
-      {capture.status === "failed" ? (
-        <>
-          <ErrorText>{capture.error ?? "Неизвестная ошибка"}</ErrorText>
-          <View style={styles.row}>
-            <Button label="Повторить" variant="primary" style={styles.flex} busy={busy === "retry"} onPress={() => void retry()} />
-            <Button label="Отклонить" variant="danger" style={styles.flex} busy={busy === "discard"} onPress={() => void discard()} />
+  const lead = drafts?.[0];
+  const multiple = drafts !== null && drafts.length > 1;
+  const summary = lead ? lead.summary.trim() : source.trim();
+  const tags = lead?.tags ?? [];
+  const open = expanded || editing;
+
+  return (
+    <View style={styles.card}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        accessibilityHint={open ? "Collapse details" : "Show details"}
+        onPress={() => setExpanded(!expanded)}
+        style={({ pressed }) => [styles.cardBody, pressed && { backgroundColor: colors.rowHover }]}
+      >
+        <View style={styles.meta}>
+          {lead ? (
+            <>
+              <ProjectGlyph projectKey={lead.project_key} size={13} />
+              <Text style={styles.metaProject} numberOfLines={1}>
+                {projectLabel(lead.project_key)}
+              </Text>
+              <Badge label={noteTypeLabel[lead.type]} />
+            </>
+          ) : (
+            <Text style={styles.metaProject}>Unsorted</Text>
+          )}
+          <View style={styles.flex} />
+          {multiple ? <Text style={styles.splitPill}>{plural(drafts.length, "note")}</Text> : null}
+          <Icon name={capture.kind === "audio" ? "mic" : SOURCE_ICON[capture.source]} size={12} color={colors.textFaint} />
+          <Text style={styles.time} accessibilityLabel={origin}>
+            {relativeTime(capture.created_at)}
+          </Text>
+        </View>
+        <View style={styles.headline}>
+          <View style={{ flex: 1, gap: 4 }}>
+            <Text style={styles.cardTitle} numberOfLines={2}>
+              {captureTitle(capture, drafts)}
+            </Text>
+            {summary ? (
+              <Text style={styles.cardSummary} numberOfLines={open ? undefined : 2}>
+                {summary}
+              </Text>
+            ) : null}
+            {tags.length > 0 ? (
+              <Text style={styles.cardTags} numberOfLines={1}>
+                {tags.map((tag) => `#${tag}`).join(" ")}
+              </Text>
+            ) : null}
           </View>
-        </>
+          <Icon name={open ? "chevron-up" : "chevron-down"} size={16} color={colors.textFaint} />
+        </View>
+      </Pressable>
+
+      {open ? (
+        <View style={styles.details}>
+          {source ? (
+            <View style={styles.quote}>
+              <Text style={styles.quoteText}>{source}</Text>
+            </View>
+          ) : null}
+          {drafts ? (
+            drafts.map((draft, index) => {
+              const content = editing ? (
+                <DraftEditor draft={draft} projects={projects} onChange={(patch) => updateDraft(index, patch)} />
+              ) : (
+                <ItemPreview draft={draft} heading={multiple} />
+              );
+              if (!multiple) return <View key={index}>{content}</View>;
+              return (
+                <View key={index} style={[styles.boxed, !draft.include && { opacity: 0.5 }]}>
+                  <Pressable
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: draft.include }}
+                    onPress={() => updateDraft(index, { include: !draft.include })}
+                    style={styles.boxedHeader}
+                  >
+                    <Text style={styles.boxedLabel}>
+                      NOTE {index + 1}/{drafts.length}
+                    </Text>
+                    <Icon name={draft.include ? "check-square" : "square"} size={14} color={draft.include ? colors.text : colors.textFaint} />
+                    <Text style={[styles.boxedLabel, draft.include && { color: colors.textSoft }]}>{draft.include ? "include" : "skip"}</Text>
+                  </Pressable>
+                  {content}
+                </View>
+              );
+            })
+          ) : (
+            <ErrorText>Could not read the LLM proposal</ErrorText>
+          )}
+          {editing ? <Button label="Done editing" variant="ghost" size="sm" icon="check" onPress={onToggleEditing} /> : null}
+        </View>
       ) : null}
 
-      {capture.status === "proposed" && drafts ? (
-        <>
-          {drafts.map((draft, index) => (
-            <DraftEditor
-              key={index}
-              draft={draft}
-              multiple={drafts.length > 1}
-              projects={projects}
-              onProjectAdded={onProjectAdded}
-              onChange={(patch) => updateDraft(index, patch)}
-            />
-          ))}
-          {error ? <ErrorText>{error}</ErrorText> : null}
-          <View style={styles.row}>
-            <Button label="Отклонить" variant="danger" style={styles.flex} busy={busy === "discard"} onPress={() => void discard()} />
-            <Button label="Принять" variant="primary" style={styles.flex} busy={busy === "accept"} onPress={() => void accept(false)} />
-          </View>
-          <Button label="Принять и на доску" busy={busy === "promote"} onPress={() => void accept(true)} />
-        </>
+      {error ? (
+        <View style={styles.cardError}>
+          <ErrorText>{error}</ErrorText>
+        </View>
       ) : null}
 
-      {capture.status === "proposed" && !drafts ? <ErrorText>Предложение LLM не распознано</ErrorText> : null}
-      {capture.status !== "proposed" && error ? <ErrorText>{error}</ErrorText> : null}
-    </Card>
+      <View style={styles.actions}>
+        <ActionIcon icon="x" label="Dismiss" tone="danger" busy={busy === "discard"} onPress={() => void discard()} />
+        <ActionIcon
+          icon={editing ? "check" : "edit-2"}
+          label={editing ? "Done editing" : "Edit"}
+          active={editing}
+          disabled={!drafts}
+          onPress={() => {
+            if (!editing) setExpanded(true);
+            onToggleEditing();
+          }}
+        />
+        <ActionIcon icon="columns" label="Keep and add to board" disabled={!drafts} busy={busy === "promote"} onPress={() => void accept(true)} />
+        <View style={styles.flex} />
+        <Button
+          label="Keep"
+          icon="check"
+          variant="primary"
+          size="sm"
+          style={styles.keep}
+          disabled={!drafts}
+          busy={busy === "accept"}
+          onPress={() => void accept(false)}
+        />
+      </View>
+    </View>
+  );
+}
+
+/** Compact icon action for the card bar; the label is for screen readers. */
+function ActionIcon({
+  icon,
+  label,
+  onPress,
+  tone,
+  active = false,
+  disabled = false,
+  busy = false,
+}: {
+  icon: IconName;
+  label: string;
+  onPress: () => void;
+  tone?: "danger";
+  active?: boolean;
+  disabled?: boolean;
+  busy?: boolean;
+}) {
+  const { colors } = useTheme();
+  const styles = useStyles();
+  const inactive = disabled || busy;
+  const color = tone === "danger" ? colors.danger : active ? colors.accent : colors.textSoft;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled: inactive, busy }}
+      disabled={inactive}
+      onPress={onPress}
+      hitSlop={4}
+      style={({ pressed }) => [styles.actionIcon, pressed && { backgroundColor: colors.overlay }, inactive && { opacity: 0.45 }]}
+    >
+      {busy ? <Text style={styles.time}>…</Text> : <Icon name={icon} size={15} color={color} />}
+    </Pressable>
+  );
+}
+
+/** Expanded details: properties and body; `heading` adds title/summary for split captures (one card, several notes). */
+function ItemPreview({ draft, heading }: { draft: ProposalDraft; heading: boolean }) {
+  const styles = useStyles();
+  const links = draft.links.filter((link) => link.enabled).length;
+  const problems = draft.include ? validateDraft(draft) : [];
+  return (
+    <View style={{ gap: 10 }}>
+      <PropertyTable>
+        <PropertyRow label="type">{noteTypeLabel[draft.type]}</PropertyRow>
+        <PropertyRow label="project">
+          <ProjectGlyph projectKey={draft.project_key} size={13} />
+          <Text style={styles.value}>{projectLabel(draft.project_key)}</Text>
+        </PropertyRow>
+        <PropertyRow label="tags">
+          <TagList tags={draft.tags} />
+        </PropertyRow>
+        <PropertyRow label="links">
+          <Text style={[styles.value, { fontFamily: monoFamily, fontSize: 12 }]}>{links > 0 ? plural(links, "link") : "—"}</Text>
+        </PropertyRow>
+      </PropertyTable>
+      {heading ? <Text style={styles.itemTitle}>{draft.title}</Text> : null}
+      {heading && draft.summary ? <Text style={styles.itemSummary}>{draft.summary}</Text> : null}
+      {draft.body_md.trim() ? (
+        <View style={styles.bodyPreview}>
+          <Markdown source={draft.body_md} />
+        </View>
+      ) : null}
+      {problems.length > 0 ? <ErrorText>{problems.join(" · ")}</ErrorText> : null}
+    </View>
   );
 }
 
 function DraftEditor({
   draft,
-  multiple,
   projects,
-  onProjectAdded,
   onChange,
 }: {
   draft: ProposalDraft;
-  multiple: boolean;
   projects: readonly ProjectRow[];
-  onProjectAdded: (project: ProjectRow) => void;
   onChange: (patch: Partial<ProposalDraft>) => void;
 }) {
+  const styles = useStyles();
   const [tagsText, setTagsText] = useState(draft.tags.join(", "));
   const counters = draftCounters(draft);
   const problems = validateDraft(draft);
 
   return (
-    <View style={[styles.draft, !draft.include && { opacity: 0.5 }]}>
-      {multiple ? (
-        <Chip label={draft.include ? "✓ Включено" : "Пропустить"} selected={draft.include} onPress={() => onChange({ include: !draft.include })} />
-      ) : null}
-      <Field label="Заголовок" value={draft.title} onChangeText={(title) => onChange({ title })} />
+    <View style={styles.draft}>
+      <Field label="Title" value={draft.title} onChangeText={(title) => onChange({ title })} />
       <Field
-        label="Саммари"
+        label="Summary"
         hint={`${counters.summaryChars}/${MAX_SUMMARY_CHARS}`}
         error={counters.summaryChars > MAX_SUMMARY_CHARS}
         value={draft.summary}
@@ -253,51 +593,48 @@ function DraftEditor({
         multiline
         style={{ minHeight: 64 }}
       />
-      <SectionTitle>Тип</SectionTitle>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
+      <Text style={styles.fieldLabel}>Type</Text>
+      <HorizontalScroll contentContainerStyle={styles.chips}>
         {NoteTypeSchema.options.map((type) => (
           <Chip key={type} label={noteTypeLabel[type]} selected={draft.type === type} onPress={() => onChange({ type })} />
         ))}
-      </ScrollView>
-      <SectionTitle>Проект</SectionTitle>
-      <ProjectPicker
-        projects={projects}
-        value={draft.project_key}
-        onChange={(project_key) => onChange({ project_key })}
-        onProjectAdded={onProjectAdded}
-      />
+      </HorizontalScroll>
+      <Text style={styles.fieldLabel}>Project</Text>
+      <ProjectPicker projects={projects} value={draft.project_key} onChange={(project_key) => onChange({ project_key })} />
       <Field
-        label="Теги"
+        label="Tags"
         value={tagsText}
         onChangeText={(value) => {
           setTagsText(value);
           onChange({ tags: parseTags(value) });
         }}
         autoCapitalize="none"
-        placeholder="через запятую"
+        placeholder="comma-separated"
       />
       <Field
-        label="Текст (Markdown)"
+        label="Body"
         hint={`${counters.bodyBytes}/${MAX_NOTE_BYTES} B`}
         error={counters.bodyBytes > MAX_NOTE_BYTES}
         value={draft.body_md}
         onChangeText={(body_md) => onChange({ body_md })}
         multiline
-        style={{ minHeight: 140, fontFamily: "monospace", fontSize: 14 }}
+        mono
+        style={{ minHeight: 140 }}
       />
       {draft.links.length > 0 ? (
         <>
-          <SectionTitle>Связи</SectionTitle>
-          {draft.links.map((link, index) => (
-            <Chip
-              key={`${link.note_id}-${link.kind}`}
-              label={`${link.enabled ? "✓" : "○"} ${link.kind}: ${link.reason || link.note_id.slice(0, 8)}`}
-              selected={link.enabled}
-              onPress={() =>
-                onChange({ links: draft.links.map((l, i) => (i === index ? { ...l, enabled: !l.enabled } : l)) })
-              }
-            />
-          ))}
+          <Text style={styles.fieldLabel}>Links</Text>
+          <View style={styles.wrap}>
+            {draft.links.map((link, index) => (
+              <Chip
+                key={`${link.note_id}-${link.kind}`}
+                icon={link.enabled ? "check" : "link-2"}
+                label={`${link.kind}: ${link.reason || link.note_id.slice(0, 8)}`}
+                selected={link.enabled}
+                onPress={() => onChange({ links: draft.links.map((l, i) => (i === index ? { ...l, enabled: !l.enabled } : l)) })}
+              />
+            ))}
+          </View>
         </>
       ) : null}
       {draft.include && problems.length > 0 ? <ErrorText>{problems.join(" · ")}</ErrorText> : null}
@@ -305,11 +642,120 @@ function DraftEditor({
   );
 }
 
-const styles = StyleSheet.create({
-  list: { padding: space.lg, gap: space.md },
-  cardHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  row: { flexDirection: "row", gap: space.sm },
+const useStyles = makeStyles((colors, font) => ({
+  root: { flex: 1, backgroundColor: colors.bg },
+  content: { padding: space.lg, gap: space.md, paddingBottom: FAB_CLEARANCE },
+  bar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.md,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.sm,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+    backgroundColor: colors.bg,
+  },
+  counter: { ...font.mono, color: colors.textMuted },
+  backBar: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 36 },
+  backText: { flex: 1, fontSize: 13.5, fontWeight: "500", color: colors.textSoft },
+  group: { gap: 6 },
+  groupHeader: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 2 },
+  groupTitle: { fontFamily: monoFamily, fontSize: 10.5, letterSpacing: 1, color: colors.textMuted },
+  groupCount: { ...font.monoSm },
+  groupCard: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, overflow: "hidden" },
+  listRow: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 54, paddingHorizontal: space.md, paddingVertical: 8 },
+  listDivider: { borderTopWidth: 1, borderTopColor: colors.border },
+  listTitle: { fontSize: 14, fontWeight: "500", color: colors.text },
+  listMeta: { fontFamily: monoFamily, fontSize: 11, color: colors.textFaint },
+  processing: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    height: 36,
+    paddingHorizontal: space.lg,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    backgroundColor: colors.warningSurface,
+  },
+  processingText: { fontFamily: monoFamily, fontSize: 12, color: colors.warning },
+  processingMeta: { flex: 1, textAlign: "right", ...font.monoSm },
+  card: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    overflow: "hidden",
+  },
+  cardBody: { paddingHorizontal: 14, paddingTop: 12, paddingBottom: 10, gap: 8 },
+  meta: { flexDirection: "row", alignItems: "center", gap: 7, minHeight: 20 },
+  metaProject: { flexShrink: 1, fontFamily: monoFamily, fontSize: 11.5, color: colors.textMuted },
+  splitPill: {
+    fontFamily: monoFamily,
+    fontSize: 10.5,
+    color: colors.textSoft,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: colors.border,
+    overflow: "hidden",
+  },
+  headline: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
+  cardTitle: { fontSize: 15.5, fontWeight: "600", lineHeight: 21, color: colors.text, letterSpacing: -0.1 },
+  cardSummary: { fontSize: 13.5, lineHeight: 19, color: colors.textSoft },
+  cardTags: { fontFamily: monoFamily, fontSize: 11.5, color: colors.warning },
+  details: { paddingHorizontal: 14, paddingBottom: 12, gap: space.md },
+  cardError: { paddingHorizontal: 14, paddingBottom: 10 },
+  actionIcon: { width: 36, height: 34, borderRadius: radius.sm, alignItems: "center", justifyContent: "center" },
+  keep: { minWidth: 92 },
+  time: { ...font.monoSm },
+  quote: {
+    backgroundColor: colors.quoteBg,
+    borderLeftWidth: 2,
+    borderLeftColor: colors.input,
+    borderRadius: 4,
+    paddingVertical: space.sm,
+    paddingHorizontal: space.md,
+  },
+  quoteText: { fontSize: 13.5, lineHeight: 19, color: colors.textMuted },
+  value: { fontSize: 13, lineHeight: 19, color: colors.textSoft },
+  itemTitle: { fontSize: 18, fontWeight: "600", lineHeight: 23, color: colors.text, letterSpacing: -0.2 },
+  itemSummary: { ...font.bodySoft },
+  bodyPreview: { maxHeight: 132, overflow: "hidden" },
+  boxed: {
+    backgroundColor: colors.boxedBg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.sm,
+    padding: space.md,
+    gap: 10,
+  },
+  boxedHeader: { flexDirection: "row", alignItems: "center", gap: 7, minHeight: 24 },
+  boxedLabel: { ...font.monoSm, letterSpacing: 0.6 },
+  actions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+  },
+  row: { flexDirection: "row", gap: space.sm, justifyContent: "flex-end" },
   flex: { flex: 1 },
-  chips: { gap: space.sm, paddingVertical: 2 },
-  draft: { gap: space.sm, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: space.md },
-});
+  chips: { gap: 6, paddingVertical: 2 },
+  wrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  draft: { gap: 10 },
+  fieldLabel: { fontSize: 12.5, fontWeight: "500", color: colors.textSoft },
+  failed: {
+    backgroundColor: colors.dangerSurface,
+    borderRadius: radius.md,
+    padding: 14,
+    gap: space.sm,
+  },
+  failedHeader: { flexDirection: "row", alignItems: "center", gap: 8 },
+  failedTitle: { flex: 1, fontSize: 14, fontWeight: "700", color: colors.danger },
+  failedDetail: { fontSize: 13, lineHeight: 18, color: colors.textSoft },
+  failedSource: { fontSize: 12.5, lineHeight: 17, color: colors.textMuted },
+}));

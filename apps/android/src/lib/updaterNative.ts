@@ -22,9 +22,9 @@ function toHex(buffer: ArrayBuffer): string {
 export const nativeUpdaterDeps: UpdaterDeps = {
   async fetchJson(url) {
     const response = await fetch(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-    if (!response.ok) throw new Error(`GitHub ответил ${response.status}`);
+    if (!response.ok) throw new Error(`GitHub responded with ${response.status}`);
     const text = await response.text();
-    if (text.length > MAX_MANIFEST_BYTES) throw new Error("android-latest.json слишком большой");
+    if (text.length > MAX_MANIFEST_BYTES) throw new Error("android-latest.json is too large");
     return JSON.parse(text) as unknown;
   },
   async download(url, filename) {

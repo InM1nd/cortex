@@ -1,7 +1,7 @@
 # @cortex/android
 
 Expo SDK 58 / React Native 0.88 app: capture (voice, text, files), Inbox triage, Feed, note detail with
-"На доску" promotion to Tandem, settings. Offline-first: captures queue in SQLite (`outbox_captures`)
+"Add to board" promotion to Tandem, settings. Offline-first: captures queue in SQLite (`outbox_captures`)
 and sync with idempotent `client_id` upserts; recent notes and projects are cached for offline reading.
 
 ## Entry points
@@ -9,8 +9,8 @@ and sync with idempotent `client_id` upserts; recent notes and projects are cach
 | Entry | Opens |
 | --- | --- |
 | Home-screen widget "Cortex" (4x1) | `cortex://capture?mode=voice` / `cortex://capture?mode=text` |
-| Quick Settings tile "Cortex: голос" | `cortex://capture?mode=voice` (`plugins/withQuickSettingsTile.js`) |
-| Launcher long-press shortcuts | "Голосовая заметка", "Быстрая заметка" (`expo-quick-actions`) |
+| Quick Settings tile "Cortex: Voice" | `cortex://capture?mode=voice` (`plugins/withQuickSettingsTile.js`) |
+| Launcher long-press shortcuts | "Voice note", "Quick note" (`expo-quick-actions`) |
 | Share sheet | text, URLs, images, PDFs and other files (`expo-share-intent`) |
 | Deep links | `cortex://inbox`, `cortex://note/<uuid>` |
 
@@ -21,6 +21,22 @@ cp .env.example .env          # set EXPO_PUBLIC_SUPABASE_ANON_KEY (URL/key are a
 pnpm typecheck && pnpm test   # Vitest runs the pure logic in Node
 pnpm prebuild --clean         # generates ./android (gitignored, never commit it)
 ```
+
+## Browser preview
+
+The real screens run in a browser through `react-native-web`, inside a 390×844 phone frame
+with a dev bar (network scenarios, Login / 4×1 widget views, reset). Native-only modules have
+`.web.ts(x)` shims (`src/lib/*.web.ts`); the demo backend lives in `src/dev/` and is never
+bundled into Android builds.
+
+```sh
+pnpm web                      # Metro dev server, opens http://localhost:8081
+pnpm build:web                # static export to ./dist (gitignored)
+pnpm serve:web                # serve ./dist on 0.0.0.0:8081 (SPA fallback, any route reloads)
+```
+
+Demo data is in memory by default; add `?live=1` to sign in to a real Supabase server instead.
+The export inlines `EXPO_PUBLIC_*` values from `.env`, so do not publish `dist/` built with private values.
 
 ## Build an installable APK (local)
 

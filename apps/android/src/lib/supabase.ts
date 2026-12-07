@@ -1,15 +1,17 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import * as SecureStore from "expo-secure-store";
+import { secureStore } from "./secureStore";
 import type { Database } from "@cortex/core";
 import type { ConnectionConfig } from "./config";
 import { createChunkedStorage } from "./secureStorage";
+import { demo } from "../dev/demo";
 
 export type CortexClient = SupabaseClient<Database>;
 
-const storage = createChunkedStorage(SecureStore);
+const storage = createChunkedStorage(secureStore);
 
 /** Session key derives from the URL, so switching servers never mixes sessions. */
 export function createCortexClient(config: ConnectionConfig): CortexClient {
+  if (demo) return demo.createClient();
   return createClient<Database>(config.url, config.anonKey, {
     auth: { storage, persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
   });

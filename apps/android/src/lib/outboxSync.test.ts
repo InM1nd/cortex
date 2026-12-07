@@ -183,7 +183,7 @@ describe("OutboxSyncEngine", () => {
         { uri: "file:///outbox/2.pdf", name: "doc.pdf", mime: "application/pdf", bytes: 8 },
       ],
     });
-    expect(item.raw_text).toBe("Вложения: Фото 1.JPG, doc.pdf");
+    expect(item.raw_text).toBe("Attachments: Фото 1.JPG, doc.pdf");
     const [first, second] = item.attachments;
 
     // Fail the second upload only.
@@ -244,7 +244,7 @@ describe("OutboxSyncEngine", () => {
         raw_text: "big",
         attachments: [{ uri: "file:///x", name: "x.mp4", mime: "video/mp4", bytes: MAX_ATTACHMENT_BYTES + 1 }],
       }),
-    ).rejects.toThrow(/25 МБ/);
+    ).rejects.toThrow(/25 MB/);
     expect(t.store.rows.size).toBe(0);
   });
 

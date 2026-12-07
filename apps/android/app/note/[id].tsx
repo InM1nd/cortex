@@ -1,11 +1,20 @@
 import { MAX_NOTE_BYTES, MAX_SUMMARY_CHARS, utf8ByteLength } from "@cortex/core";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useState } from "react";
-import { Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Linking, Pressable, RefreshControl, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Markdown } from "../../src/components/Markdown";
-import { Badge, Button, Card, Empty, ErrorText, Field, SectionTitle } from "../../src/components/ui";
-import { formatBytes, noteTypeLabel, projectLabel, promotionLabel } from "../../src/labels";
+import { ProjectGlyph } from "../../src/components/ProjectGlyph";
+import { Button, Empty, ErrorText, Field, Icon, PropertyRow, PropertyTable, Sheet, TagList } from "../../src/components/ui";
+import {
+  attachmentStatusLabel,
+  formatBytes,
+  linkGroupLabel,
+  noteTypeLabel,
+  projectLabel,
+  promotionLabel,
+  relativeTime,
+} from "../../src/labels";
 import { parseTags } from "../../src/lib/accept";
 import { cacheNoteDetail, getCachedNote } from "../../src/lib/db";
 import { downloadAndOpen } from "../../src/lib/files";
@@ -21,19 +30,26 @@ import {
 import { errorMessage } from "../../src/lib/outboxSync";
 import type { PromotionTargets } from "../../src/lib/promotion";
 import { useApp, useClient } from "../../src/state/app";
-import { colors, font, radius, space } from "../../src/theme";
+import { useWorkspace } from "../../src/state/workspace";
+import { makeStyles, useTheme } from "../../src/state/uiStyle";
+import { toneColor, monoFamily, radius, space, touchLarge } from "../../src/theme";
 
 export default function NoteScreen() {
-  const { id, promote } = useLocalSearchParams<{ id: string; promote?: string }>();
+  const { colors } = useTheme();
+  const styles = useStyles();
+  const { id, promote, edit } = useLocalSearchParams<{ id: string; promote?: string; edit?: string }>();
   const client = useClient();
   const { online } = useApp();
+  const { notesVersion, bumpNotesVersion } = useWorkspace();
   const router = useRouter();
   const [detail, setDetail] = useState<NoteDetail | null>(null);
   const [cached, setCached] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [editing, setEditing] = useState(false);
+  // `?edit=1` (New note) opens straight into the editor.
+  const [editing, setEditing] = useState(edit === "1");
   const [promoting, setPromoting] = useState(promote === "1");
   const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const insets = useSafeAreaInsets();
 
   const load = useCallback(async () => {
@@ -50,13 +66,25 @@ export default function NoteScreen() {
         setDetail(local);
         setCached(true);
       } else {
-        setError(online ? errorMessage(e) : "Офлайн, и заметки нет в кэше");
+        setError(online ? errorMessage(e) : "Offline, and this note is not cached");
       }
     }
   }, [client, id, online]);
 
+  // Reload on realtime/local changes (`notesVersion`) and when `online` flips (via `load`), never over an open edit.
+  // The first load always runs, even when the screen opens in edit mode (`?edit=1`).
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  const loadedRef = useRef(false);
+  loadedRef.current = detail !== null;
   useEffect(() => {
-    void load();
+    if (!editingRef.current || !loadedRef.current) void load();
+  }, [load, notesVersion]);
+
+  const refresh = useCallback(async () => {
+    setRefreshing(true);
+    await load();
+    setRefreshing(false);
   }, [load]);
 
   const save = async (patch: Partial<Pick<NoteRow, "title" | "summary" | "body_md" | "tags" | "status">>) => {
@@ -66,7 +94,7 @@ export default function NoteScreen() {
     try {
       const updated = await updateNote(client, detail.note.id, detail.note.version, patch);
       if (!updated) {
-        setError("Заметку изменили на другом устройстве. Загружена свежая версия — повторите правку.");
+        setError("This note was changed on another device. The latest version is loaded; please redo your edit.");
         await load();
         return;
       }
@@ -74,6 +102,7 @@ export default function NoteScreen() {
       setDetail(next);
       void cacheNoteDetail(next);
       setEditing(false);
+      bumpNotesVersion();
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -82,132 +111,195 @@ export default function NoteScreen() {
   };
 
   if (!detail) {
-    return <View style={styles.root}>{error ? <Empty title="Не удалось открыть" hint={error} /> : null}</View>;
+    return <View style={styles.root}>{error ? <Empty icon="alert-triangle" title="Could not open" hint={error} /> : null}</View>;
   }
   const { note } = detail;
   const archived = note.status === "archived";
+  const latestPromotion = detail.promotions[0];
+  const source = [note.source.repo_key, note.source.path, note.source.symbol, note.source.commit?.slice(0, 10)].filter(Boolean);
 
   return (
     <View style={styles.root}>
-      <Stack.Screen options={{ title: projectLabel(note.project_key) }} />
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        {cached ? <Text style={font.small}>Офлайн: показана сохранённая копия</Text> : null}
+      <Stack.Screen
+        options={{
+          headerTitle: () => (
+            <View style={styles.headerTitle}>
+              <ProjectGlyph projectKey={note.project_key} size={14} />
+              <Text style={styles.headerText} numberOfLines={1}>
+                {projectLabel(note.project_key)}
+              </Text>
+            </View>
+          ),
+        }}
+      />
+      <ScrollView
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+        refreshControl={
+          <RefreshControl refreshing={refreshing} enabled={!editing} onRefresh={() => void refresh()} tintColor={colors.accent} />
+        }
+      >
+        {cached ? (
+          <View style={styles.cached}>
+            <Icon name="cloud-off" size={12} color={colors.warning} />
+            <Text style={styles.cachedText}>offline · saved copy, editing disabled</Text>
+          </View>
+        ) : null}
         {error ? <ErrorText>{error}</ErrorText> : null}
 
         {editing ? (
           <EditForm note={note} busy={busy} onCancel={() => setEditing(false)} onSave={(patch) => void save(patch)} />
         ) : (
           <>
-            <Text style={font.title} selectable>
-              {note.stale ? "⚠ " : ""}
-              {note.title}
-            </Text>
-            <View style={styles.badges}>
-              <Badge label={noteTypeLabel[note.type]} color={colors.accent} />
-              <Badge label={projectLabel(note.project_key)} />
-              {archived ? <Badge label="Архив" color={colors.textFaint} /> : null}
-              <Text style={font.small}>~{note.token_estimate} tok · v{note.version}</Text>
+            <View style={{ gap: 6 }}>
+              <Text style={styles.title} selectable>
+                {note.title}
+              </Text>
+              {note.summary ? <Text style={styles.summary}>{note.summary}</Text> : null}
             </View>
-            {note.summary ? <Text style={[font.body, { color: colors.textMuted }]}>{note.summary}</Text> : null}
-            {note.tags.length > 0 ? <Text style={[font.small, { color: colors.accent }]}>{note.tags.map((t) => `#${t}`).join("  ")}</Text> : null}
-            <Card>
-              <Markdown source={note.body_md || "_Пусто_"} />
-            </Card>
+            <PropertyTable>
+              <PropertyRow label="type">{noteTypeLabel[note.type]}</PropertyRow>
+              <PropertyRow label="project">
+                <ProjectGlyph projectKey={note.project_key} size={13} />
+                <Text style={styles.value}>{projectLabel(note.project_key)}</Text>
+              </PropertyRow>
+              <PropertyRow label="tags">
+                <TagList tags={note.tags} />
+              </PropertyRow>
+              <PropertyRow label="meta">
+                <Text style={styles.mono}>
+                  ~{note.token_estimate} tok · v{note.version} · {relativeTime(note.updated_at)}
+                </Text>
+              </PropertyRow>
+              {archived || note.stale ? (
+                <PropertyRow label="status">
+                  {note.stale ? <Icon name="alert-triangle" size={12} color={colors.warning} /> : null}
+                  <Text style={[styles.mono, { color: note.stale ? colors.warning : colors.textMuted }]}>
+                    {[archived ? "archived" : null, note.stale ? "stale" : null].filter(Boolean).join(" · ")}
+                  </Text>
+                </PropertyRow>
+              ) : null}
+              {latestPromotion ? (
+                <PropertyRow label="board">
+                  <Text style={[styles.mono, { color: toneColor(colors, promotionLabel[latestPromotion.status].tone) }]}>
+                    {promotionLabel[latestPromotion.status].text}
+                    {latestPromotion.card_status ? ` · ${latestPromotion.card_status}` : ""}
+                  </Text>
+                </PropertyRow>
+              ) : null}
+              {source.length > 0 ? (
+                <PropertyRow label="source">
+                  <Text style={styles.mono} selectable>
+                    {source.join("\n")}
+                  </Text>
+                </PropertyRow>
+              ) : null}
+            </PropertyTable>
+            <View style={styles.body}>
+              <Markdown source={note.body_md || "_Empty_"} />
+            </View>
           </>
         )}
 
-        {note.source.repo_key || note.source.path ? (
-          <>
-            <SectionTitle>Источник</SectionTitle>
-            <Text style={font.mono} selectable>
-              {[note.source.repo_key, note.source.path, note.source.symbol, note.source.commit?.slice(0, 10)]
-                .filter(Boolean)
-                .join("\n")}
-            </Text>
-          </>
-        ) : null}
-
         {detail.attachments.length > 0 ? (
-          <>
-            <SectionTitle>Вложения</SectionTitle>
-            {detail.attachments.map((attachment) => (
-              <Pressable
-                key={attachment.id}
-                accessibilityRole="button"
-                style={({ pressed }) => [styles.row, pressed && { opacity: 0.7 }]}
-                onPress={() => {
-                  void (async () => {
-                    try {
-                      const url = await openAttachmentUrl(client, attachment.storage_path);
-                      await downloadAndOpen(url, attachment.filename).catch(() => Linking.openURL(url));
-                    } catch (e) {
-                      setError(errorMessage(e));
-                    }
-                  })();
-                }}
-              >
-                <Text style={font.heading}>📎 {attachment.filename}</Text>
-                <Text style={font.small}>
-                  {formatBytes(attachment.bytes)} · {attachment.status === "ready" ? "готово" : attachment.status}
-                </Text>
-                {attachment.summary ? <Text style={[font.small, { fontSize: 14 }]}>{attachment.summary}</Text> : null}
-                {attachment.error ? <ErrorText>{attachment.error}</ErrorText> : null}
-              </Pressable>
-            ))}
-          </>
+          <Section title="Attachments" count={detail.attachments.length}>
+            {detail.attachments.map((attachment) => {
+              const status = attachmentStatusLabel[attachment.status];
+              return (
+                <Pressable
+                  key={attachment.id}
+                  accessibilityRole="button"
+                  style={({ pressed }) => [styles.item, pressed && { backgroundColor: colors.rowHover }]}
+                  onPress={() => {
+                    void (async () => {
+                      try {
+                        const url = await openAttachmentUrl(client, attachment.storage_path);
+                        await downloadAndOpen(url, attachment.filename).catch(() => Linking.openURL(url));
+                      } catch (e) {
+                        setError(errorMessage(e));
+                      }
+                    })();
+                  }}
+                >
+                  <View style={styles.itemHead}>
+                    <Icon name="paperclip" size={13} color={colors.textMuted} />
+                    <Text style={styles.itemTitle} numberOfLines={1}>
+                      {attachment.filename}
+                    </Text>
+                    <Text style={styles.itemMeta}>{formatBytes(attachment.bytes)}</Text>
+                    <Text style={[styles.itemMeta, { color: toneColor(colors, status.tone) }]}>{status.text}</Text>
+                  </View>
+                  {attachment.summary ? <Text style={styles.itemDetail}>{attachment.summary}</Text> : null}
+                  {attachment.error ? <ErrorText>{attachment.error}</ErrorText> : null}
+                </Pressable>
+              );
+            })}
+          </Section>
         ) : null}
 
         {detail.links.length > 0 ? (
-          <>
-            <SectionTitle>Связи</SectionTitle>
+          <Section title="Connections" count={detail.links.length}>
             {detail.links.map((link) => (
               <Pressable
                 key={`${link.id}-${link.kind}-${link.direction}`}
                 accessibilityRole="link"
-                style={({ pressed }) => [styles.row, pressed && { opacity: 0.7 }]}
+                style={({ pressed }) => [styles.item, pressed && { backgroundColor: colors.rowHover }]}
                 onPress={() => router.push({ pathname: "/note/[id]", params: { id: link.id } })}
               >
-                <Text style={font.body}>
-                  {link.direction === "out" ? "→" : "←"} {link.title}
-                </Text>
-                <Text style={font.small}>{link.kind}</Text>
+                <View style={styles.itemHead}>
+                  <Text style={styles.arrow}>{link.direction === "out" ? "→" : "←"}</Text>
+                  <Text style={styles.itemTitle} numberOfLines={1}>
+                    {link.title}
+                  </Text>
+                  <Text style={styles.itemMeta}>{linkGroupLabel(link.kind, link.direction)}</Text>
+                </View>
               </Pressable>
             ))}
-          </>
+          </Section>
         ) : null}
 
         {detail.promotions.length > 0 ? (
-          <>
-            <SectionTitle>На доске Tandem</SectionTitle>
+          <Section title="Tandem board" count={detail.promotions.length}>
             {detail.promotions.map((promotion) => {
               const label = promotionLabel[promotion.status];
+              const labelColor = toneColor(colors, label.tone);
               return (
-                <View key={promotion.id} style={styles.badges}>
-                  <Badge label={label.text} color={label.color} />
-                  <Text style={font.small}>
-                    {promotion.environment_key}
-                    {promotion.card_status ? ` · ${promotion.card_status}` : ""}
-                  </Text>
+                <View key={promotion.id} style={styles.item}>
+                  <View style={styles.itemHead}>
+                    <Icon name="layers" size={13} color={labelColor} />
+                    <Text style={[styles.itemTitle, { color: labelColor }]}>{label.text}</Text>
+                    <Text style={styles.itemMeta}>
+                      {promotion.environment_key}
+                      {promotion.card_status ? ` · ${promotion.card_status}` : ""}
+                    </Text>
+                  </View>
                   {promotion.error ? <ErrorText>{promotion.error}</ErrorText> : null}
                 </View>
               );
             })}
-          </>
+          </Section>
         ) : null}
       </ScrollView>
 
       {!editing ? (
-        <View style={[styles.dock, { paddingBottom: space.lg + insets.bottom }]}>
-          <Button label="Изменить" style={styles.flex} disabled={cached} onPress={() => setEditing(true)} />
+        <View style={[styles.dock, { paddingBottom: space.md + insets.bottom }]}>
+          <Button label="Edit" icon="edit-2" disabled={cached} onPress={() => setEditing(true)} />
           <Button
-            label={archived ? "Вернуть" : "В архив"}
-            style={styles.flex}
+            label={archived ? "Restore" : "Archive"}
+            icon={archived ? "rotate-ccw" : "archive"}
             disabled={cached}
             busy={busy}
-            accessibilityLabel={archived ? "Вернуть из архива" : "Архивировать"}
+            accessibilityLabel={archived ? "Restore from archive" : "Archive note"}
             onPress={() => void save({ status: archived ? "active" : "archived" })}
           />
-          <Button label="На доску" variant="primary" style={styles.flex} disabled={cached} onPress={() => setPromoting(true)} />
+          <Button
+            label="To board"
+            variant="primary"
+            icon="arrow-up-right"
+            style={[styles.flex, { minHeight: touchLarge }]}
+            disabled={cached}
+            onPress={() => setPromoting(true)}
+          />
         </View>
       ) : null}
 
@@ -218,8 +310,22 @@ export default function NoteScreen() {
         onCreated={() => {
           setPromoting(false);
           void load();
+          bumpNotesVersion();
         }}
       />
+    </View>
+  );
+}
+
+function Section({ title, count, children }: { title: string; count: number; children: ReactNode }) {
+  const styles = useStyles();
+  return (
+    <View style={styles.section}>
+      <View style={styles.sectionHead}>
+        <Text style={styles.sectionTitle}>{title.toUpperCase()}</Text>
+        <Text style={styles.itemMeta}>{count}</Text>
+      </View>
+      {children}
     </View>
   );
 }
@@ -235,6 +341,7 @@ function EditForm({
   onCancel: () => void;
   onSave: (patch: Pick<NoteRow, "title" | "summary" | "body_md" | "tags">) => void;
 }) {
+  const styles = useStyles();
   const [title, setTitle] = useState(note.title);
   const [summary, setSummary] = useState(note.summary);
   const [body, setBody] = useState(note.body_md);
@@ -245,9 +352,9 @@ function EditForm({
 
   return (
     <View style={{ gap: space.md }}>
-      <Field label="Заголовок" value={title} onChangeText={setTitle} />
+      <Field label="Title" value={title} onChangeText={setTitle} />
       <Field
-        label="Саммари"
+        label="Summary"
         hint={`${summaryChars}/${MAX_SUMMARY_CHARS}`}
         error={summaryChars > MAX_SUMMARY_CHARS}
         value={summary}
@@ -255,20 +362,21 @@ function EditForm({
         multiline
         style={{ minHeight: 64 }}
       />
-      <Field label="Теги" value={tags} onChangeText={setTags} autoCapitalize="none" />
+      <Field label="Tags" value={tags} onChangeText={setTags} autoCapitalize="none" placeholder="comma-separated" />
       <Field
-        label="Текст (Markdown)"
+        label="Body"
         hint={`${bodyBytes}/${MAX_NOTE_BYTES} B`}
         error={bodyBytes > MAX_NOTE_BYTES}
         value={body}
         onChangeText={setBody}
         multiline
-        style={{ minHeight: 240, fontFamily: "monospace", fontSize: 14 }}
+        mono
+        style={{ minHeight: 240 }}
       />
       <View style={styles.inlineRow}>
-        <Button label="Отмена" variant="ghost" style={styles.flex} onPress={onCancel} />
+        <Button label="Cancel" variant="ghost" style={styles.flex} onPress={onCancel} />
         <Button
-          label="Сохранить"
+          label="Save"
           variant="primary"
           style={styles.flex}
           busy={busy}
@@ -291,6 +399,8 @@ function PromoteModal({
   onClose: () => void;
   onCreated: () => void;
 }) {
+  const { colors, font } = useTheme();
+  const styles = useStyles();
   const client = useClient();
   const [targets, setTargets] = useState<PromotionTargets | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -316,70 +426,87 @@ function PromoteModal({
   };
 
   return (
-    <Modal visible={visible} transparent animationType="none" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
-        <View style={styles.sheet}>
-          <Text style={font.heading}>На доску Tandem</Text>
-          <Text style={font.small}>Проект: {projectLabel(note.project_key)}</Text>
-          {targets === null && !error ? <Text style={font.small}>Загрузка…</Text> : null}
-          {targets?.kind === "no-project" ? (
-            <Text style={font.body}>
-              У заметки нет проекта с репозиторием. Назначьте проект (не «Общее»), чтобы отправить карточку на доску.
-            </Text>
-          ) : null}
-          {targets?.kind === "not-synced" ? (
-            <Text style={font.body}>
-              Ни один Tandem-коннектор ещё не сообщил, что держит этот репозиторий. Откройте проект в Tandem на нужной машине —
-              окружение появится здесь после синхронизации.
-            </Text>
-          ) : null}
-          {targets?.kind === "ok"
-            ? targets.environments.map((env) => (
-                <Button
-                  key={env.environment_key}
-                  label={`${env.label ?? env.environment_key}${env.last_seen ? ` · ${new Date(env.last_seen).toLocaleDateString("ru-RU")}` : ""}`}
-                  busy={busy === env.environment_key}
-                  onPress={() => void send(env.environment_key)}
-                />
-              ))
-            : null}
-          {error ? <ErrorText>{error}</ErrorText> : null}
-          <Button label="Закрыть" variant="ghost" onPress={onClose} />
-        </View>
+    <Sheet visible={visible} onClose={onClose}>
+      <Text style={font.heading}>Send to Tandem board</Text>
+      <View style={styles.headerTitle}>
+        <ProjectGlyph projectKey={note.project_key} size={13} />
+        <Text style={styles.mono}>{note.project_key ?? "no project"}</Text>
       </View>
-    </Modal>
+      {targets === null && !error ? <Text style={styles.mono}>Loading environments…</Text> : null}
+      {targets?.kind === "no-project" ? (
+        <Text style={font.bodySoft}>
+          This note has no project with a repository. Assign a project (not "Shared") to send a card to the board.
+        </Text>
+      ) : null}
+      {targets?.kind === "not-synced" ? (
+        <Text style={font.bodySoft}>
+          No Tandem connector has reported this repository yet. Open the project in Tandem on the right machine; the environment
+          will appear here after it syncs.
+        </Text>
+      ) : null}
+      {targets?.kind === "ok" ? (
+        <View style={styles.targets}>
+          {targets.environments.map((env, index) => (
+            <Pressable
+              key={env.environment_key}
+              accessibilityRole="button"
+              disabled={busy !== null}
+              onPress={() => void send(env.environment_key)}
+              style={({ pressed }) => [styles.target, index > 0 && styles.targetDivider, pressed && { backgroundColor: colors.rowActive }]}
+            >
+              <Icon name="monitor" size={14} color={colors.textMuted} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.itemTitle}>{env.label ?? env.environment_key}</Text>
+                <Text style={styles.itemMeta}>
+                  {env.environment_key}
+                  {env.last_seen ? ` · seen ${relativeTime(env.last_seen)}` : ""}
+                </Text>
+              </View>
+              <Text style={[styles.itemMeta, { color: colors.text }]}>{busy === env.environment_key ? "…" : "send"}</Text>
+              <Icon name="arrow-up-right" size={14} color={colors.text} />
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+      {error ? <ErrorText>{error}</ErrorText> : null}
+      <Button label="Close" variant="ghost" onPress={onClose} />
+    </Sheet>
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors, font) => ({
   root: { flex: 1, backgroundColor: colors.bg },
-  content: { padding: space.lg, gap: space.md, paddingBottom: space.xxl },
-  badges: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm },
-  row: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: space.md,
-    gap: 2,
-  },
+  content: { padding: space.lg, gap: space.lg, paddingBottom: space.xxl },
+  headerTitle: { flexDirection: "row", alignItems: "center", gap: 8 },
+  headerText: { fontSize: 15, fontWeight: "600", color: colors.chromeText },
+  cached: { flexDirection: "row", alignItems: "center", gap: 6 },
+  cachedText: { fontFamily: monoFamily, fontSize: 11, color: colors.warning },
+  title: { fontSize: 22, fontWeight: "700", lineHeight: 28, letterSpacing: -0.3, color: colors.text },
+  summary: { fontSize: 14.5, lineHeight: 21, color: colors.textMuted },
+  value: { fontSize: 13, lineHeight: 19, color: colors.textSoft },
+  mono: { fontFamily: monoFamily, fontSize: 12, lineHeight: 19, color: colors.textMuted, fontVariant: ["tabular-nums"] },
+  body: { paddingTop: 2 },
+  section: { borderTopWidth: 1, borderTopColor: colors.border, paddingTop: space.md, gap: 2 },
+  sectionHead: { flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 4 },
+  sectionTitle: { fontFamily: monoFamily, fontSize: 10.5, letterSpacing: 1, color: colors.textMuted },
+  item: { paddingVertical: 9, paddingHorizontal: 2, borderBottomWidth: 1, borderBottomColor: colors.hairline, gap: 3 },
+  itemHead: { flexDirection: "row", alignItems: "center", gap: 8 },
+  itemTitle: { flex: 1, fontSize: 14, fontWeight: "500", color: colors.text },
+  itemMeta: { fontFamily: monoFamily, fontSize: 11, color: colors.textFaint },
+  itemDetail: { fontSize: 12.5, lineHeight: 17, color: colors.textMuted, paddingLeft: 21 },
+  arrow: { fontFamily: monoFamily, fontSize: 13, color: colors.textMuted, width: 13 },
   dock: {
     flexDirection: "row",
     gap: space.sm,
-    padding: space.lg,
+    paddingHorizontal: space.lg,
+    paddingTop: space.md,
     borderTopWidth: 1,
     borderTopColor: colors.border,
+    backgroundColor: colors.chrome,
   },
   inlineRow: { flexDirection: "row", gap: space.sm },
   flex: { flex: 1 },
-  backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.7)", justifyContent: "flex-end" },
-  sheet: {
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: radius.lg,
-    borderTopRightRadius: radius.lg,
-    padding: space.xl,
-    gap: space.md,
-    borderTopWidth: 1,
-    borderColor: colors.border,
-  },
-});
+  targets: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface, overflow: "hidden" },
+  target: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: space.md, minHeight: 52 },
+  targetDivider: { borderTopWidth: 1, borderTopColor: colors.border },
+}));

@@ -1,5 +1,5 @@
 import { validateServerUrl } from "@cortex/core";
-import * as SecureStore from "expo-secure-store";
+import { secureStore } from "./secureStore";
 
 export interface ConnectionConfig {
   url: string;
@@ -16,17 +16,17 @@ export function envConnection(): ConnectionConfig {
   };
 }
 
-/** Returns a cleaned config or a Russian error message. */
+/** Returns a cleaned config or an English error message. */
 export function normalizeConnection(input: ConnectionConfig): ConnectionConfig | string {
   const checked = validateServerUrl(input.url);
   if (!checked.ok) return checked.error;
   const anonKey = input.anonKey.trim();
-  if (anonKey.length < 20) return "Укажите anon key";
+  if (anonKey.length < 20) return "Enter the anon key";
   return { url: checked.url, anonKey };
 }
 
 export async function loadConnection(): Promise<ConnectionConfig | null> {
-  const raw = await SecureStore.getItemAsync(KEY);
+  const raw = await secureStore.getItemAsync(KEY);
   if (raw) {
     try {
       const parsed = JSON.parse(raw) as Partial<ConnectionConfig>;
@@ -43,5 +43,5 @@ export async function loadConnection(): Promise<ConnectionConfig | null> {
 }
 
 export async function saveConnection(config: ConnectionConfig): Promise<void> {
-  await SecureStore.setItemAsync(KEY, JSON.stringify(config));
+  await secureStore.setItemAsync(KEY, JSON.stringify(config));
 }

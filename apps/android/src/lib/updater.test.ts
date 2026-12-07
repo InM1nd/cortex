@@ -14,7 +14,7 @@ const SHA = "a".repeat(64);
 const APK = "https://github.com/InM1nd/cortex/releases/download/v0.2.0/cortex-v0.2.0.apk";
 
 function manifest(overrides: Record<string, unknown> = {}) {
-  return { version: "0.2.0", versionCode: 2, apkUrl: APK, sha256: SHA.toUpperCase(), releaseNotes: "Новое", ...overrides };
+  return { version: "0.2.0", versionCode: 2, apkUrl: APK, sha256: SHA.toUpperCase(), releaseNotes: "New", ...overrides };
 }
 
 function deps(overrides: Partial<UpdaterDeps> = {}) {
@@ -105,7 +105,7 @@ describe("downloadAndInstall", () => {
 
   it("refuses to install and deletes the file when SHA-256 mismatches", async () => {
     const d = deps({ sha256File: async () => "b".repeat(64) });
-    await expect(downloadAndInstall(release(), d)).rejects.toThrow(/Контрольная сумма/);
+    await expect(downloadAndInstall(release(), d)).rejects.toThrow(/checksum mismatch/);
     expect(d.install).not.toHaveBeenCalled();
     expect(d.calls).toContain("delete:file:///cache/updates/cortex-2.apk");
   });

@@ -1,5 +1,6 @@
-import { Linking, StyleSheet, Text, View } from "react-native";
-import { colors, font, radius, space } from "../theme";
+import { Linking, Text, View } from "react-native";
+import { makeStyles, useTheme } from "../state/uiStyle";
+import { monoFamily, radius, space } from "../theme";
 
 type Block =
   | { kind: "heading"; level: number; text: string }
@@ -54,6 +55,7 @@ export function parseMarkdown(source: string): Block[] {
 const INLINE = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)\s]+\))/g;
 
 function Inline({ text }: { text: string }) {
+  const styles = useStyles();
   return (
     <>
       {text.split(INLINE).map((part, index) => {
@@ -77,41 +79,57 @@ function Inline({ text }: { text: string }) {
   );
 }
 
+const HEADING_SIZE = [18, 16, 14.5] as const;
+
 export function Markdown({ source }: { source: string }) {
+  const { font } = useTheme();
+  const styles = useStyles();
   return (
-    <View style={{ gap: space.sm }}>
+    <View style={{ gap: 10 }}>
       {parseMarkdown(source).map((block, index) => {
         switch (block.kind) {
           case "heading":
             return (
-              <Text key={index} style={[font.heading, block.level === 1 && { fontSize: 20 }]} accessibilityRole="header">
+              <Text
+                key={index}
+                style={[styles.heading, { fontSize: HEADING_SIZE[Math.min(block.level, 3) - 1] }, index > 0 && { marginTop: 6 }]}
+                accessibilityRole="header"
+              >
                 <Inline text={block.text} />
               </Text>
             );
           case "code":
             return (
               <View key={index} style={styles.codeBlock}>
-                <Text style={font.mono} selectable>{block.text}</Text>
+                <Text style={styles.code} selectable>
+                  {block.text}
+                </Text>
               </View>
             );
           case "list":
             return (
-              <View key={index} style={{ gap: 2 }}>
+              <View key={index} style={{ gap: 3 }}>
                 {block.items.map((item, n) => (
                   <View key={n} style={{ flexDirection: "row", gap: space.sm }}>
-                    <Text style={[font.body, { color: colors.textMuted }]}>{block.ordered ? `${n + 1}.` : "•"}</Text>
-                    <Text style={[font.body, { flex: 1 }]} selectable><Inline text={item} /></Text>
+                    <Text style={[font.body, styles.bullet]}>{block.ordered ? `${n + 1}.` : "•"}</Text>
+                    <Text style={[font.body, { flex: 1 }]} selectable>
+                      <Inline text={item} />
+                    </Text>
                   </View>
                 ))}
               </View>
             );
           case "quote":
             return (
-              <Text key={index} style={[font.body, styles.quote]} selectable><Inline text={block.text} /></Text>
+              <Text key={index} style={[font.body, styles.quote]} selectable>
+                <Inline text={block.text} />
+              </Text>
             );
           case "paragraph":
             return (
-              <Text key={index} style={font.body} selectable><Inline text={block.text} /></Text>
+              <Text key={index} style={font.body} selectable>
+                <Inline text={block.text} />
+              </Text>
             );
         }
       })}
@@ -119,9 +137,19 @@ export function Markdown({ source }: { source: string }) {
   );
 }
 
-const styles = StyleSheet.create({
-  inlineCode: { fontFamily: "monospace", backgroundColor: colors.surfaceRaised, color: colors.accent },
+const useStyles = makeStyles((colors) => ({
+  heading: { fontWeight: "600", color: colors.text, lineHeight: 23, letterSpacing: -0.2 },
+  inlineCode: { fontFamily: monoFamily, fontSize: 13, backgroundColor: colors.surfaceRaised, color: colors.textSoft, borderRadius: 4 },
   link: { color: colors.accent, textDecorationLine: "underline" },
-  codeBlock: { backgroundColor: colors.surfaceRaised, borderRadius: radius.sm, padding: space.md },
-  quote: { borderLeftWidth: 3, borderLeftColor: colors.border, paddingLeft: space.md, color: colors.textMuted },
-});
+  codeBlock: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.sm,
+    paddingVertical: 10,
+    paddingHorizontal: space.md,
+  },
+  code: { fontFamily: monoFamily, fontSize: 12.5, lineHeight: 18, color: colors.textSoft },
+  bullet: { color: colors.textFaint, minWidth: 12 },
+  quote: { borderLeftWidth: 2, borderLeftColor: colors.input, paddingLeft: space.md, color: colors.textMuted },
+}));

@@ -161,7 +161,7 @@ export class OutboxSyncEngine {
   async enqueue(input: NewCapture): Promise<LocalCapture> {
     const attachments = (input.attachments ?? []).map((file): PendingAttachment => {
       if (file.bytes > MAX_ATTACHMENT_BYTES) {
-        throw new SyncError(`${file.name}: больше 25 МБ`, false);
+        throw new SyncError(`${file.name}: larger than 25 MB`, false);
       }
       return { ...file, id: this.deps.uuid(), uploaded: false };
     });
@@ -259,7 +259,7 @@ export class OutboxSyncEngine {
       await this.save(current);
 
       if (current.kind === "audio" && current.audio_path === null) {
-        if (!current.local_audio_uri) throw new SyncError("нет аудиофайла", false);
+        if (!current.local_audio_uri) throw new SyncError("audio file is missing", false);
         const path = audioStoragePath(userId, current.client_id);
         const bytes = await this.deps.files.read(current.local_audio_uri);
         await this.deps.remote.upload("audio", path, bytes, AUDIO_CONTENT_TYPE);
@@ -273,7 +273,7 @@ export class OutboxSyncEngine {
         if (attachment.uploaded) continue;
         const bytes = await this.deps.files.read(attachment.uri);
         if (bytes.byteLength === 0 || bytes.byteLength > MAX_ATTACHMENT_BYTES) {
-          throw new SyncError(`${attachment.name}: размер ${bytes.byteLength} Б вне лимита 25 МБ`, false);
+          throw new SyncError(`${attachment.name}: size ${bytes.byteLength} B is outside the 25 MB limit`, false);
         }
         const sha256 = await this.deps.files.sha256(bytes);
         const path = attachmentStoragePath(userId, attachment.id, attachment.name);
@@ -333,7 +333,7 @@ export class OutboxSyncEngine {
 export function captureText(rawText: string, attachments: readonly { name: string }[]): string {
   const text = rawText.trim();
   if (text.length > 0 || attachments.length === 0) return text;
-  return `Вложения: ${attachments.map((a) => a.name).join(", ")}`;
+  return `Attachments: ${attachments.map((a) => a.name).join(", ")}`;
 }
 
 /** SQLite row shape of `outbox_captures`. */

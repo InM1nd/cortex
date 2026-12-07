@@ -1,15 +1,18 @@
 import NetInfo from "@react-native-community/netinfo";
 import type { Session } from "@supabase/supabase-js";
 import * as Crypto from "expo-crypto";
-import * as SecureStore from "expo-secure-store";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppState } from "react-native";
 import { loadConnection, saveConnection, type ConnectionConfig } from "../lib/config";
 import { captureAccess, lastSignedInUserId, onSignedIn, signOutAndWipe, type CaptureAccess } from "../lib/account";
+import { demo, type NetworkState } from "../dev/demo";
 import { accountCache, sqliteOutboxStore } from "../lib/db";
 import { localFiles } from "../lib/files";
 import { OutboxSyncEngine, type FlushResult, type LocalCapture } from "../lib/outboxSync";
 import { createSupabaseRemote } from "../lib/remote";
+import { resetProjectStyles } from "../lib/projectStyle";
+import { secureStore } from "../lib/secureStore";
+import { isSyncing } from "../lib/workspace";
 import { createCortexClient, type CortexClient } from "../lib/supabase";
 
 interface AppContextValue {
@@ -21,6 +24,10 @@ interface AppContextValue {
   access: CaptureAccess;
   online: boolean;
   outbox: LocalCapture[];
+  /** True while the outbox is uploading a capture ("Syncing…"). */
+  syncing: boolean;
+  /** Bumps whenever a flush uploads at least one capture, so the Inbox can refresh right away. */
+  syncedVersion: number;
   engine: OutboxSyncEngine;
   setConnection(config: ConnectionConfig): Promise<void>;
   syncNow(): Promise<FlushResult>;
@@ -41,6 +48,7 @@ const engine = new OutboxSyncEngine({
   uuid: () => Crypto.randomUUID(),
   random: Math.random,
 });
+demo?.attachEngine(engine);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [configLoaded, setConfigLoaded] = useState(false);
@@ -51,10 +59,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [lastUserId, setLastUserId] = useState<string | null>(null);
   const [online, setOnline] = useState(true);
   const [allOutbox, setOutbox] = useState<LocalCapture[]>([]);
+  const [syncedVersion, setSyncedVersion] = useState(0);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const refreshOutbox = useCallback(async () => {
     setOutbox(await sqliteOutboxStore.list());
+  }, []);
+
+  const noteSynced = useCallback((result: FlushResult) => {
+    if (result.synced > 0) setSyncedVersion((v) => v + 1);
+    return result;
   }, []);
 
   const scheduleRetry = useCallback(async () => {
@@ -65,19 +79,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
       .sort((a, b) => a - b)[0];
     if (next === undefined) return;
     retryTimer.current = setTimeout(() => {
-      void engine.flush().then(scheduleRetry);
+      void engine.flush().then(noteSynced).then(scheduleRetry);
     }, Math.max(1_000, next - Date.now()));
-  }, []);
+  }, [noteSynced]);
 
   const syncNow = useCallback(async () => {
-    const result = await engine.flush({ force: true });
+    const result = noteSynced(await engine.flush({ force: true }));
     await scheduleRetry();
     return result;
-  }, [scheduleRetry]);
+  }, [noteSynced, scheduleRetry]);
 
   const autoSync = useCallback(() => {
-    void engine.flush().then(scheduleRetry);
-  }, [scheduleRetry]);
+    void engine.flush().then(noteSynced).then(scheduleRetry);
+  }, [noteSynced, scheduleRetry]);
 
   const applyConfig = useCallback((next: ConnectionConfig | null) => {
     const nextClient = next ? createCortexClient(next) : null;
@@ -91,13 +105,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const unsubscribe = engine.subscribe(() => void refreshOutbox());
     void (async () => {
-      const remembered = await lastSignedInUserId(SecureStore);
+      const remembered = await lastSignedInUserId(secureStore);
       accountCache.setUser(remembered);
       ownerRef.current = remembered;
       setLastUserId(remembered);
       await engine.recover();
       await refreshOutbox();
-      applyConfig(await loadConnection());
+      applyConfig(demo ? demo.connection : await loadConnection());
       setConfigLoaded(true);
     })();
     return unsubscribe;
@@ -108,7 +122,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     let active = true;
     const adopt = async (next: Session | null) => {
       if (next) {
-        await onSignedIn(SecureStore, accountCache, next.user.id);
+        await onSignedIn(secureStore, accountCache, next.user.id);
         ownerRef.current = next.user.id;
         setLastUserId(next.user.id);
       }
@@ -130,12 +144,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let wasOnline = true;
-    return NetInfo.addEventListener((state) => {
+    const handle = (state: NetworkState) => {
       const isOnline = state.isConnected === true && state.isInternetReachable !== false;
       setOnline(isOnline);
       if (isOnline && !wasOnline) autoSync();
       wasOnline = isOnline;
-    });
+    };
+    return demo ? demo.addNetworkListener(handle) : NetInfo.addEventListener(handle);
   }, [autoSync]);
 
   useEffect(() => {
@@ -161,7 +176,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     ownerRef.current = null;
     setLastUserId(null);
-    await signOutAndWipe(SecureStore, accountCache, async () => client?.auth.signOut());
+    await signOutAndWipe(secureStore, accountCache, async () => client?.auth.signOut());
+    await resetProjectStyles();
     setSession(null);
   }, [client]);
 
@@ -173,10 +189,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [allOutbox, access.ownerId],
   );
 
+  const syncing = useMemo(() => isSyncing(outbox), [outbox]);
+
   const ready = configLoaded && authReady;
   const value = useMemo<AppContextValue>(
-    () => ({ ready, config, client, session, access, online, outbox, engine, setConnection, syncNow, signOut }),
-    [ready, config, client, session, access, online, outbox, setConnection, syncNow, signOut],
+    () => ({ ready, config, client, session, access, online, outbox, syncing, syncedVersion, engine, setConnection, syncNow, signOut }),
+    [ready, config, client, session, access, online, outbox, syncing, syncedVersion, setConnection, syncNow, signOut],
   );
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }

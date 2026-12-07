@@ -10,7 +10,14 @@ describe("deep links", () => {
     expect(parseCortexLink("cortex://capture?mode=text")).toEqual({ screen: "capture", mode: "text" });
     expect(parseCortexLink("cortex:///capture?mode=voice")).toEqual({ screen: "capture", mode: "voice" });
     expect(parseCortexLink("/capture?mode=bogus")).toEqual({ screen: "capture", mode: null });
-    expect(parseCortexLink("cortex://")).toEqual({ screen: "capture", mode: null });
+    expect(parseCortexLink("cortex://capture")).toEqual({ screen: "capture", mode: null });
+    expect(parseCortexLink("cortex://?mode=voice")).toEqual({ screen: "capture", mode: "voice" });
+    expect(parseCortexLink("cortex://capture?share=1")).toEqual({ screen: "share" });
+  });
+
+  it("opens a bare scheme on Inbox", () => {
+    expect(parseCortexLink("cortex://")).toEqual({ screen: "inbox" });
+    expect(redirectSystemPathFor("cortex://")).toBe("/inbox");
   });
 
   it("parses inbox and note links, rejecting malformed ids and foreign schemes", () => {
@@ -21,13 +28,18 @@ describe("deep links", () => {
     expect(parseCortexLink("cortex://nowhere")).toBeNull();
   });
 
-  it("maps links to expo-router hrefs, sending share intents and unknowns to Capture", () => {
+  it("maps links to expo-router hrefs: capture and share to /capture, unknowns to /", () => {
     expect(redirectSystemPathFor("cortex://capture?mode=voice")).toBe("/capture?mode=voice");
     expect(redirectSystemPathFor("cortex://dataUrl=cortexShareKey#text")).toBe("/capture?share=1");
     expect(redirectSystemPathFor(`cortex://note/${NOTE}`)).toBe(`/note/${NOTE}`);
     expect(redirectSystemPathFor("cortex://nowhere")).toBe("/");
     expect(linkToHref({ screen: "inbox" })).toBe("/inbox");
-    expect(linkToHref({ screen: "capture", mode: null })).toBe("/");
+    expect(redirectSystemPathFor("cortex://capture?mode=text")).toBe("/capture?mode=text");
+    expect(redirectSystemPathFor("cortex://capture?share=1")).toBe("/capture?share=1");
+    expect(redirectSystemPathFor("cortex://feed")).toBe("/feed");
+    expect(parseCortexLink("cortex://projects")).toEqual({ screen: "projects" });
+    expect(redirectSystemPathFor("cortex://projects")).toBe("/projects");
+    expect(linkToHref({ screen: "capture", mode: null })).toBe("/capture");
   });
 });
 
@@ -53,6 +65,6 @@ describe("share intent payloads", () => {
       { uri: "file:///cache/report.pdf", name: "report.pdf", mime: "application/pdf", bytes: 0 },
       { uri: "file:///cache/blob", name: "blob", mime: "application/octet-stream", bytes: MAX_ATTACHMENT_BYTES },
     ]);
-    expect(draft.rejected).toEqual([{ name: "movie.mp4", reason: "больше 25 МБ" }]);
+    expect(draft.rejected).toEqual([{ name: "movie.mp4", reason: "larger than 25 MB" }]);
   });
 });

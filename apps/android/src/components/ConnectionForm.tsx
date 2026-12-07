@@ -36,19 +36,20 @@ export function ConnectionForm({
   return (
     <View style={{ gap: space.md }}>
       <Field
-        label="Адрес Supabase"
+        label="Supabase URL"
         value={url}
         onChangeText={setUrl}
         placeholder="https://cortex.example.ts.net:8443"
         autoCapitalize="none"
         autoCorrect={false}
         keyboardType="url"
+        mono
       />
-      <Field label="Anon key" value={anonKey} onChangeText={setAnonKey} autoCapitalize="none" autoCorrect={false} secureTextEntry />
+      <Field label="Anon key" value={anonKey} onChangeText={setAnonKey} autoCapitalize="none" autoCorrect={false} secureTextEntry mono />
       {error ? <ErrorText>{error}</ErrorText> : null}
       <View style={{ flexDirection: "row", gap: space.sm }}>
-        {onCancel ? <Button label="Отмена" variant="ghost" style={{ flex: 1 }} onPress={onCancel} /> : null}
-        <Button label="Сохранить сервер" variant="primary" style={{ flex: 1 }} busy={busy} onPress={() => void submit()} />
+        {onCancel ? <Button label="Cancel" variant="ghost" style={{ flex: 1 }} onPress={onCancel} /> : null}
+        <Button label="Save server" variant="primary" style={{ flex: 1 }} busy={busy} onPress={() => void submit()} />
       </View>
     </View>
   );

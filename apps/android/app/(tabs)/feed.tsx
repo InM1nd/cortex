@@ -1,30 +1,72 @@
 import { NoteTypeSchema, SHARED_PROJECT_KEY, type NoteType } from "@cortex/core";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Pressable, RefreshControl, ScrollView, SectionList, Text, TextInput, View } from "react-native";
+import { CaptureFab, FAB_CLEARANCE } from "../../src/components/CaptureFab";
+import { OutboxBanner } from "../../src/components/OutboxBanner";
+import { ProjectEditor } from "../../src/components/ProjectEditor";
+import { ProjectGlyph } from "../../src/components/ProjectGlyph";
 import { AddProjectModal } from "../../src/components/ProjectPicker";
-import { Badge, Chip, Empty } from "../../src/components/ui";
-import { noteTypeLabel, projectLabel, promotionLabel } from "../../src/labels";
+import { Chip, Empty, ErrorText, Icon, IconButton, OptionRow, Sheet, type IconName } from "../../src/components/ui";
+import { groupNotes, noteTypeLabel, plural, projectLabel, promotionLabel, relativeTime, type NoteGroup } from "../../src/labels";
 import { cacheFeedNotes, searchCachedNotes } from "../../src/lib/db";
-import { fetchFeed, type FeedFilter, type FeedNote } from "../../src/lib/notes";
+import { createNote, fetchFeed, isOnBoard, NO_PROJECT_FILTER, type FeedFilter, type FeedNote, type ProjectRow } from "../../src/lib/notes";
+import { errorMessage } from "../../src/lib/outboxSync";
 import { useApp, useClient } from "../../src/state/app";
-import { useProjects } from "../../src/state/useProjects";
-import { colors, font, radius, space, touch } from "../../src/theme";
+import { makeStyles, useTheme } from "../../src/state/uiStyle";
+import { useWorkspace } from "../../src/state/workspace";
+import { monoFamily, radius, space, toneColor, type NotesDensity, type NotesGrouping } from "../../src/theme";
+import { HorizontalScroll } from "../../src/components/HorizontalScroll";
+
+type Sort = "edited" | "title";
+
+const SORTS: readonly { value: Sort; label: string; icon: IconName }[] = [
+  { value: "edited", label: "Last edited", icon: "clock" },
+  { value: "title", label: "Title A–Z", icon: "type" },
+];
+const GROUPINGS: readonly { value: NotesGrouping; label: string; icon: IconName }[] = [
+  { value: "date", label: "Date", icon: "calendar" },
+  { value: "project", label: "Project", icon: "folder" },
+  { value: "type", label: "Type", icon: "tag" },
+  { value: "none", label: "None", icon: "minus" },
+];
+const DENSITIES: readonly { value: NotesDensity; label: string; icon: IconName }[] = [
+  { value: "detailed", label: "Detailed", icon: "align-left" },
+  { value: "compact", label: "Compact", icon: "list" },
+];
 
 export default function FeedScreen() {
   const client = useClient();
   const { online } = useApp();
   const router = useRouter();
-  const { projects, add: addProject } = useProjects();
+  const params = useLocalSearchParams<{ project?: string }>();
+  const { colors, notesDensity: density, notesGrouping: grouping, setUiStyle } = useTheme();
+  const styles = useStyles();
+  const { projects, notesVersion, bumpNotesVersion } = useWorkspace();
   const [query, setQuery] = useState("");
   const [project, setProject] = useState<string | null>(null);
   const [type, setType] = useState<NoteType | null>(null);
   const [includeArchived, setIncludeArchived] = useState(false);
+  const [onBoard, setOnBoard] = useState(false);
+  const [sort, setSort] = useState<Sort>("edited");
+  const [menu, setMenu] = useState(false);
   const [notes, setNotes] = useState<FeedNote[]>([]);
   const [offline, setOffline] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [editingProject, setEditingProject] = useState<ProjectRow | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const requestId = useRef(0);
+  // "No project" asks the server for everything and narrows below.
+  const serverProject = project === NO_PROJECT_FILTER ? null : project;
+
+  // A project tapped on the Projects tab arrives as `?project=`; consume it so picking "All" later sticks.
+  useEffect(() => {
+    if (!params.project) return;
+    setProject(params.project);
+    router.setParams({ project: undefined });
+  }, [params.project, router]);
 
   const load = useCallback(
     async (filter: FeedFilter) => {
@@ -46,121 +88,328 @@ export default function FeedScreen() {
     [client, online],
   );
 
-  // Debounced so typing does not fire a request per keystroke.
+  // Debounced so typing does not fire a request per keystroke. Also re-runs when `online` flips (via `load`)
+  // and on realtime/local note changes (`notesVersion`); old rows stay visible until new ones arrive.
   useEffect(() => {
-    const timer = setTimeout(() => void load({ query, project, type, includeArchived }), query ? 300 : 0);
+    const timer = setTimeout(() => void load({ query, project: serverProject, type, includeArchived }), query ? 300 : 0);
     return () => clearTimeout(timer);
-  }, [load, query, project, type, includeArchived]);
+  }, [load, notesVersion, query, serverProject, type, includeArchived]);
+
+  const filterRef = useRef<FeedFilter>({ query, project: serverProject, type, includeArchived });
+  filterRef.current = { query, project: serverProject, type, includeArchived };
+  useFocusEffect(
+    useCallback(() => {
+      void load(filterRef.current);
+    }, [load]),
+  );
 
   const refresh = useCallback(async () => {
     setRefreshing(true);
-    await load({ query, project, type, includeArchived });
+    await load({ query, project: serverProject, type, includeArchived });
     setRefreshing(false);
-  }, [load, query, project, type, includeArchived]);
+  }, [load, query, serverProject, type, includeArchived]);
+
+  const newNote = async () => {
+    setCreating(true);
+    setError(null);
+    try {
+      const created = await createNote(client, serverProject);
+      bumpNotesVersion();
+      router.push({ pathname: "/note/[id]", params: { id: created.id, edit: "1" } });
+    } catch (e) {
+      setError(online ? errorMessage(e) : "Offline: new notes need a connection");
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  // Search results keep their relevance order; browsing sorts and groups like the Mac Notes view.
+  const searching = query.trim().length > 0;
+  const visible = notes.filter(
+    (note) => (project !== NO_PROJECT_FILTER || note.project_key === null) && (!onBoard || isOnBoard(note)),
+  );
+  const sorted = sort === "title" ? [...visible].sort((a, b) => a.title.localeCompare(b.title)) : visible;
+  const sections: (NoteGroup<FeedNote> & { data: FeedNote[] })[] = (
+    searching ? [{ key: "results", title: "Results", notes: visible }] : groupNotes(sorted, grouping)
+  ).map((group) => ({ ...group, data: group.notes }));
+  const selectedProject = projects.find((p) => p.key === project && p.key !== SHARED_PROJECT_KEY) ?? null;
+  const sortLabel = SORTS.find((s) => s.value === sort)?.label ?? "";
+  const viewLabel = `${sortLabel} · ${grouping === "none" ? "no groups" : `by ${grouping}`}`;
 
   const header = (
     <View style={styles.header}>
-      <TextInput
-        value={query}
-        onChangeText={setQuery}
-        placeholder="Поиск по заметкам"
-        placeholderTextColor={colors.textFaint}
-        selectionColor={colors.accent}
-        style={styles.search}
-        returnKeyType="search"
-        accessibilityLabel="Поиск"
-      />
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips} keyboardShouldPersistTaps="handled">
-        <Chip label="Все" selected={project === null} onPress={() => setProject(null)} />
-        <Chip label="Общее" selected={project === SHARED_PROJECT_KEY} onPress={() => setProject(SHARED_PROJECT_KEY)} />
+      <OutboxBanner />
+      <View style={styles.searchRow}>
+        <View style={styles.search}>
+          <Icon name="search" size={15} color={colors.textFaint} />
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Search notes"
+            placeholderTextColor={colors.textFaint}
+            selectionColor={colors.accent}
+            style={styles.searchInput}
+            returnKeyType="search"
+            accessibilityLabel="Search"
+          />
+          {query ? <IconButton icon="x" size={28} accessibilityLabel="Clear search" onPress={() => setQuery("")} /> : null}
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="New note"
+          disabled={creating}
+          onPress={() => void newNote()}
+          style={({ pressed }) => [styles.newButton, pressed && { backgroundColor: colors.overlay }, creating && { opacity: 0.5 }]}
+        >
+          {/* Neutral: the accent `+` (CaptureFab) is the one primary action on this screen. */}
+          <Icon name="file-plus" size={17} color={colors.textSoft} />
+        </Pressable>
+      </View>
+      {error ? <ErrorText>{error}</ErrorText> : null}
+      <HorizontalScroll contentContainerStyle={styles.chips}>
+        <Chip label="All" selected={project === null} onPress={() => setProject(null)} />
+        <Chip
+          label="Shared"
+          leading={<ProjectGlyph projectKey={SHARED_PROJECT_KEY} size={13} />}
+          selected={project === SHARED_PROJECT_KEY}
+          onPress={() => setProject(SHARED_PROJECT_KEY)}
+        />
         {projects
           .filter((p) => p.key !== SHARED_PROJECT_KEY)
           .map((p) => (
-            <Chip key={p.key} label={projectLabel(p.key)} selected={project === p.key} onPress={() => setProject(p.key)} />
+            <Chip
+              key={p.key}
+              label={p.title || projectLabel(p.key)}
+              leading={<ProjectGlyph projectKey={p.key} size={13} />}
+              selected={project === p.key}
+              onPress={() => setProject(p.key)}
+              onLongPress={() => setEditingProject(p)}
+            />
           ))}
-        <Chip label="+ Проект" color={colors.accent} onPress={() => setAdding(true)} />
-      </ScrollView>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips} keyboardShouldPersistTaps="handled">
-        <Chip label={includeArchived ? "✓ Архив" : "Архив"} selected={includeArchived} onPress={() => setIncludeArchived((v) => !v)} />
-        <Chip label="Любой тип" selected={type === null} onPress={() => setType(null)} />
+        {project === NO_PROJECT_FILTER ? (
+          <Chip label="No project" leading={<ProjectGlyph projectKey={null} size={13} />} selected onPress={() => setProject(null)} />
+        ) : null}
+        {selectedProject ? (
+          <Chip label="Edit" icon="edit-2" color={colors.textSoft} onPress={() => setEditingProject(selectedProject)} />
+        ) : null}
+        <Chip label="Project" icon="plus" color={colors.textSoft} onPress={() => setAdding(true)} />
+      </HorizontalScroll>
+      <HorizontalScroll contentContainerStyle={styles.chips}>
+        <Chip label="Archive" icon="archive" selected={includeArchived} onPress={() => setIncludeArchived((v) => !v)} />
+        <Chip label="On board" icon="layers" selected={onBoard} onPress={() => setOnBoard((v) => !v)} />
+        <Chip label="Any type" selected={type === null} onPress={() => setType(null)} />
         {NoteTypeSchema.options.map((t) => (
           <Chip key={t} label={noteTypeLabel[t]} selected={type === t} onPress={() => setType(type === t ? null : t)} />
         ))}
-      </ScrollView>
-      {offline ? <Text style={font.small}>Офлайн: показан локальный кэш</Text> : null}
+      </HorizontalScroll>
+      {offline ? (
+        <View style={styles.offline}>
+          <Icon name="cloud-off" size={12} color={colors.warning} />
+          <Text style={styles.offlineText}>offline · showing local cache</Text>
+        </View>
+      ) : null}
+      <View style={styles.viewBar}>
+        <Text style={styles.count}>{plural(visible.length, "note")}</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`View options: ${viewLabel}`}
+          onPress={() => setMenu(true)}
+          style={({ pressed }) => [styles.viewPill, pressed && { backgroundColor: colors.rowHover }]}
+        >
+          <Icon name="sliders" size={12} color={colors.textMuted} />
+          <Text style={styles.viewPillText} numberOfLines={1}>
+            {viewLabel}
+          </Text>
+          <Icon name="chevron-down" size={13} color={colors.textMuted} />
+        </Pressable>
+      </View>
     </View>
   );
 
   return (
     <>
-      <FlatList
+      <SectionList
         style={{ backgroundColor: colors.bg }}
-        contentContainerStyle={styles.list}
-        data={notes}
+        contentContainerStyle={{ paddingBottom: FAB_CLEARANCE }}
+        sections={sections}
         keyExtractor={(item) => item.id}
         ListHeaderComponent={header}
-        ListEmptyComponent={<Empty title="Ничего не найдено" hint={query ? "Измените запрос или фильтры" : "Принятые заметки появятся здесь"} />}
+        stickySectionHeadersEnabled
+        renderSectionHeader={({ section }) =>
+          !searching && grouping === "none" ? null : (
+            <View style={styles.groupHeader}>
+              {section.projectKey !== undefined ? <ProjectGlyph projectKey={section.projectKey} size={12} /> : null}
+              <Text style={styles.groupTitle}>{section.title.toUpperCase()}</Text>
+              <Text style={styles.groupCount}>{section.data.length}</Text>
+            </View>
+          )
+        }
+        ListEmptyComponent={
+          <Empty icon="file-text" title="Nothing found" hint={query || onBoard ? "Try a different search or filters" : "Kept notes show up here"} />
+        }
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} tintColor={colors.accent} />}
         keyboardShouldPersistTaps="handled"
-        renderItem={({ item }) => <NoteCard note={item} onPress={() => router.push({ pathname: "/note/[id]", params: { id: item.id } })} />}
+        renderItem={({ item }) => (
+          <NoteRow note={item} density={density} onPress={() => router.push({ pathname: "/note/[id]", params: { id: item.id } })} />
+        )}
       />
-      <AddProjectModal visible={adding} onClose={() => setAdding(false)} onCreated={addProject} />
+      <CaptureFab />
+      <AddProjectModal visible={adding} onClose={() => setAdding(false)} />
+      <ProjectEditor project={editingProject} onClose={() => setEditingProject(null)} />
+      <Sheet visible={menu} onClose={() => setMenu(false)}>
+        <ScrollView style={{ maxHeight: 600 }} contentContainerStyle={{ gap: 2 }}>
+          <Text style={styles.menuTitle}>SORT BY</Text>
+          {SORTS.map((option) => (
+            <OptionRow key={option.value} label={option.label} icon={option.icon} selected={sort === option.value} onPress={() => setSort(option.value)} />
+          ))}
+          <Text style={styles.menuTitle}>GROUP BY</Text>
+          {GROUPINGS.map((option) => (
+            <OptionRow
+              key={option.value}
+              label={option.label}
+              icon={option.icon}
+              selected={grouping === option.value}
+              onPress={() => setUiStyle({ notesGrouping: option.value })}
+            />
+          ))}
+          <Text style={styles.menuTitle}>DENSITY</Text>
+          {DENSITIES.map((option) => (
+            <OptionRow
+              key={option.value}
+              label={option.label}
+              icon={option.icon}
+              selected={density === option.value}
+              onPress={() => setUiStyle({ notesDensity: option.value })}
+            />
+          ))}
+        </ScrollView>
+      </Sheet>
     </>
   );
 }
 
-function NoteCard({ note, onPress }: { note: FeedNote; onPress: () => void }) {
+function NoteRow({ note, density, onPress }: { note: FeedNote; density: NotesDensity; onPress: () => void }) {
+  const { colors } = useTheme();
+  const styles = useStyles();
   const promotion = note.promotion ? promotionLabel[note.promotion.status] : null;
+  const promotionColor = promotion ? toneColor(colors, promotion.tone) : colors.textFaint;
+  const archived = note.status === "archived";
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={note.title}
       onPress={onPress}
-      style={({ pressed }) => [styles.card, pressed && { opacity: 0.75 }, note.status === "archived" && { opacity: 0.6 }]}
+      style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.rowHover }, archived && { opacity: 0.55 }]}
     >
-      <Text style={font.heading} numberOfLines={2}>
-        {note.stale ? "⚠ " : ""}
-        {note.title}
-      </Text>
-      {note.summary ? <Text style={[font.small, { fontSize: 14 }]} numberOfLines={2}>{note.summary}</Text> : null}
-      <View style={styles.badges}>
-        <Badge label={noteTypeLabel[note.type]} color={colors.accent} />
-        <Badge label={projectLabel(note.project_key)} />
-        {note.status === "archived" ? <Badge label="Архив" color={colors.textFaint} /> : null}
-        {promotion ? (
-          <Badge
-            label={note.promotion?.card_status ? `${promotion.text} · ${note.promotion.card_status}` : promotion.text}
-            color={promotion.color}
-          />
-        ) : null}
-        <Text style={styles.meta}>~{note.token_estimate} tok</Text>
-        {note.attachment_count > 0 ? <Text style={styles.meta}>📎 {note.attachment_count}</Text> : null}
+      <View style={styles.rowHead}>
+        <ProjectGlyph projectKey={note.project_key} size={12} />
+        {note.stale ? <Icon name="alert-triangle" size={12} color={colors.warning} /> : null}
+        <Text style={styles.title} numberOfLines={1}>
+          {note.title}
+        </Text>
+        {density === "compact" ? <Text style={styles.metaInline}>{note.type}</Text> : null}
+        <Text style={styles.time}>{relativeTime(note.updated_at)}</Text>
       </View>
+      {density === "detailed" ? (
+        <View style={styles.indent}>
+          {note.summary ? (
+            <Text style={styles.summary} numberOfLines={2}>
+              {note.summary}
+            </Text>
+          ) : null}
+          <View style={styles.metaRow}>
+            <Text style={styles.meta}>
+              {note.type} · {projectLabel(note.project_key)} · ~{note.token_estimate} tok
+            </Text>
+            {note.attachment_count > 0 ? (
+              <View style={styles.metaItem}>
+                <Icon name="paperclip" size={10} color={colors.textFaint} />
+                <Text style={styles.meta}>{note.attachment_count}</Text>
+              </View>
+            ) : null}
+            {promotion ? (
+              <View style={styles.metaItem}>
+                <Icon name="layers" size={10} color={promotionColor} />
+                <Text style={[styles.meta, { color: promotionColor }]}>{note.promotion?.card_status ?? promotion.text}</Text>
+              </View>
+            ) : null}
+            {archived ? <Text style={styles.meta}>archived</Text> : null}
+          </View>
+        </View>
+      ) : null}
     </Pressable>
   );
 }
 
-const styles = StyleSheet.create({
-  list: { padding: space.lg, gap: space.md },
-  header: { gap: space.sm, marginBottom: space.xs },
+const useStyles = makeStyles((colors, font) => ({
+  newButton: {
+    width: 40,
+    height: 40,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.input,
+    backgroundColor: colors.surfaceRaised,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  viewBar: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.sm, marginTop: 2 },
+  count: { ...font.mono, color: colors.textMuted },
+  viewPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    height: 30,
+    paddingHorizontal: 11,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    maxWidth: "70%",
+  },
+  viewPillText: { fontSize: 12.5, fontWeight: "500", color: colors.textSoft },
+  menuTitle: { fontFamily: monoFamily, fontSize: 10.5, letterSpacing: 1, color: colors.textFaint, marginTop: space.md, marginBottom: 2 },
+  header: { gap: 10, padding: space.lg, paddingBottom: space.sm },
+  searchRow: { flexDirection: "row", alignItems: "center", gap: 6 },
   search: {
-    minHeight: touch,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
-    color: colors.text,
-    fontSize: 16,
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    height: 40,
+    paddingLeft: space.md,
+    paddingRight: 6,
+    borderRadius: radius.sm,
+    backgroundColor: colors.input,
+  },
+  searchInput: { flex: 1, height: 40, color: colors.text, fontSize: 14.5, paddingVertical: 0 },
+  chips: { gap: 6, paddingVertical: 1 },
+  offline: { flexDirection: "row", alignItems: "center", gap: 6 },
+  offlineText: { fontFamily: monoFamily, fontSize: 11, color: colors.warning },
+  groupHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
     paddingHorizontal: space.lg,
+    paddingTop: space.md,
+    paddingBottom: 6,
+    backgroundColor: colors.bg,
   },
-  chips: { gap: space.sm, paddingVertical: 2 },
-  card: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: space.lg,
-    gap: space.sm,
+  groupTitle: { fontFamily: monoFamily, fontSize: 10.5, letterSpacing: 1, color: colors.textMuted },
+  groupCount: { ...font.monoSm },
+  row: {
+    paddingVertical: 11,
+    paddingHorizontal: space.lg,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.hairline,
+    gap: 4,
   },
-  badges: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm },
-  meta: { ...font.small, fontVariant: ["tabular-nums"] },
-});
+  rowHead: { flexDirection: "row", alignItems: "center", gap: 8 },
+  title: { flex: 1, fontSize: 14, fontWeight: "500", color: colors.text },
+  time: { ...font.monoSm },
+  metaInline: { ...font.monoSm, color: colors.textMuted },
+  indent: { paddingLeft: 20, gap: 4 },
+  summary: { fontSize: 13, lineHeight: 18, color: colors.textMuted },
+  metaRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 10 },
+  metaItem: { flexDirection: "row", alignItems: "center", gap: 3 },
+  meta: { fontFamily: monoFamily, fontSize: 11, color: colors.textFaint, fontVariant: ["tabular-nums"] },
+}));

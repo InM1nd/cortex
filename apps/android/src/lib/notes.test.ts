@@ -1,0 +1,34 @@
+import { describe, expect, it } from "vitest";
+import { aggregateProjectStats, isOnBoard, type FeedNote } from "./notes";
+
+const note = (
+  project_key: string | null,
+  status: NonNullable<FeedNote["promotion"]>["status"] | null = null,
+  stale = false,
+): Pick<FeedNote, "project_key" | "stale" | "promotion"> => ({
+  project_key,
+  stale,
+  promotion: status ? { status, card_status: null } : null,
+});
+
+describe("project stats", () => {
+  it("counts notes, board cards and stale notes per project, with null for no project", () => {
+    const stats = aggregateProjectStats([
+      note("a", "created"),
+      note("a", "pending", true),
+      note("a", "failed"),
+      note("a"),
+      note("b", "claimed"),
+      note(null),
+    ]);
+    expect(stats.get("a")).toEqual({ noteCount: 4, boardCount: 2, staleCount: 1 });
+    expect(stats.get("b")).toEqual({ noteCount: 1, boardCount: 1, staleCount: 0 });
+    expect(stats.get(null)).toEqual({ noteCount: 1, boardCount: 0, staleCount: 0 });
+    expect(stats.has("c")).toBe(false);
+  });
+
+  it("treats only live promotions as on board (the Notes filter rule)", () => {
+    const notes = [note("a", "created"), note("a", "failed"), note("a"), note("b", "pending")];
+    expect(notes.filter(isOnBoard).map((n) => n.promotion?.status)).toEqual(["created", "pending"]);
+  });
+});

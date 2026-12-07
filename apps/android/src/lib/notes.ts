@@ -11,6 +11,10 @@ import {
 import type { CortexClient } from "./supabase";
 import type { AcceptApi } from "./accept";
 import { promotionTargets, type PromotionTargets } from "./promotion";
+import { OPEN_CAPTURE_STATUSES } from "./workspace";
+
+/** Notes-screen project filter for unassigned notes; applied client-side (server filter is "all"). */
+export const NO_PROJECT_FILTER = "_none";
 
 export interface FeedFilter {
   query: string;
@@ -61,6 +65,11 @@ export interface NoteDetail {
 
 export type ProjectRow = Pick<Tables<"projects">, "key" | "title" | "aliases">;
 
+export type CaptureRow = Pick<
+  Tables<"captures">,
+  "id" | "kind" | "source" | "raw_text" | "transcript" | "status" | "proposal" | "error" | "retry_count" | "created_at"
+>;
+
 const NOTE_COLUMNS =
   "id, owner_id, project_key, slug, type, title, summary, body_md, tags, status, origin, capture_id, source, stale, dedupe_key, content_hash, token_estimate, version, created_at, updated_at";
 const FEED_COLUMNS =
@@ -70,7 +79,7 @@ const ACTIVE_STATUSES: NoteStatus[] = ["inbox", "proposed", "draft", "active"];
 
 function check<T>(result: { data: T | null; error: { message: string } | null }): T {
   if (result.error) throw new Error(result.error.message);
-  if (result.data === null) throw new Error("пустой ответ сервера");
+  if (result.data === null) throw new Error("Empty server response");
   return result.data;
 }
 
@@ -90,8 +99,12 @@ interface FeedRowRaw {
   promotions: { status: PromotionStatus; card_status: string | null; created_at: string }[];
 }
 
+function latestPromotion<T extends { created_at: string }>(promotions: readonly T[]): T | undefined {
+  return [...promotions].sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+}
+
 function toFeedNote(row: FeedRowRaw): FeedNote {
-  const latest = [...row.promotions].sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+  const latest = latestPromotion(row.promotions);
   const { attachments, promotions: _promotions, ...rest } = row;
   return {
     ...rest,
@@ -131,6 +144,48 @@ export async function fetchFeed(client: CortexClient, filter: FeedFilter): Promi
   if (filter.type !== null) request = request.eq("type", filter.type);
   const rows = check(await request.order("updated_at", { ascending: false }).limit(100));
   return rows.map(toFeedNote);
+}
+
+/** Board statuses: a failed promotion never reached the Tandem board. */
+const ON_BOARD: readonly PromotionStatus[] = ["pending", "claimed", "created"];
+
+/** The Notes `On board` filter and the Projects `on board` count share this rule. */
+export function isOnBoard(note: Pick<FeedNote, "promotion">): boolean {
+  return note.promotion !== null && ON_BOARD.includes(note.promotion.status);
+}
+
+export interface ProjectStats {
+  noteCount: number;
+  boardCount: number;
+  staleCount: number;
+}
+
+/** Per-project counts keyed by `project_key` (`null` = no project). Pass active notes only. */
+export function aggregateProjectStats(
+  notes: readonly Pick<FeedNote, "project_key" | "stale" | "promotion">[],
+): Map<string | null, ProjectStats> {
+  const stats = new Map<string | null, ProjectStats>();
+  for (const note of notes) {
+    const entry = stats.get(note.project_key) ?? { noteCount: 0, boardCount: 0, staleCount: 0 };
+    entry.noteCount += 1;
+    if (isOnBoard(note)) entry.boardCount += 1;
+    if (note.stale) entry.staleCount += 1;
+    stats.set(note.project_key, entry);
+  }
+  return stats;
+}
+
+/** Active-note counts for the Projects tab; one light query, no bodies. */
+export async function fetchProjectStats(client: CortexClient): Promise<Map<string | null, ProjectStats>> {
+  const rows = check(
+    await client.from("notes").select("id, project_key, stale, promotions(status, created_at)").in("status", ACTIVE_STATUSES),
+  );
+  return aggregateProjectStats(
+    rows.map((row) => {
+      const latest = latestPromotion(row.promotions);
+      return { project_key: row.project_key, stale: row.stale, promotion: latest ? { status: latest.status, card_status: null } : null };
+    }),
+  );
 }
 
 export async function fetchNoteDetail(client: CortexClient, id: string): Promise<NoteDetail> {
@@ -187,18 +242,55 @@ export async function updateNote(
   return data;
 }
 
+/** Newest open captures for the Inbox (pipeline, ready for review, failed). */
+export async function fetchOpenCaptures(client: CortexClient): Promise<CaptureRow[]> {
+  return check(
+    await client
+      .from("captures")
+      .select("id, kind, source, raw_text, transcript, status, proposal, error, retry_count, created_at")
+      .in("status", OPEN_CAPTURE_STATUSES)
+      .order("created_at", { ascending: false })
+      .limit(50),
+  );
+}
+
 export async function listProjects(client: CortexClient): Promise<ProjectRow[]> {
   return check(await client.from("projects").select("key, title, aliases").order("key"));
 }
 
 export async function addProject(client: CortexClient, key: string, title: string): Promise<ProjectRow> {
   const cleanKey = key.trim();
-  if (!cleanKey) throw new Error("Укажите ключ проекта");
+  if (!cleanKey) throw new Error("Enter a project key");
   return check(
     await client
       .from("projects")
       .insert({ key: cleanKey, title: title.trim() || cleanKey })
       .select("key, title, aliases")
+      .single(),
+  );
+}
+
+/** Renames a project (`projects.title`); the key never changes. */
+export async function renameProject(client: CortexClient, key: string, title: string): Promise<ProjectRow> {
+  const clean = title.trim();
+  if (!clean) throw new Error("Enter a project name");
+  return check(await client.from("projects").update({ title: clean }).eq("key", key).select("key, title, aliases").single());
+}
+
+/** Blank active note for "New note"; the slug stays unique per project via a time-based suffix. */
+export async function createNote(client: CortexClient, projectKey: string | null, now = Date.now()): Promise<NoteRow> {
+  return check(
+    await client
+      .from("notes")
+      .insert({
+        project_key: projectKey,
+        slug: `untitled-${now.toString(36)}`,
+        type: "note",
+        title: "Untitled",
+        status: "active",
+        origin: "manual",
+      })
+      .select(NOTE_COLUMNS)
       .single(),
   );
 }

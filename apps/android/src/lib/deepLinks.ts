@@ -10,6 +10,7 @@ export type CortexLink =
   | { screen: "share" }
   | { screen: "inbox" }
   | { screen: "feed" }
+  | { screen: "projects" }
   | { screen: "settings" }
   | { screen: "note"; id: string };
 
@@ -37,12 +38,16 @@ export function parseCortexLink(input: string): CortexLink | null {
     case "capture": {
       const mode = params.get("mode");
       if (params.get("share") === "1") return { screen: "share" };
+      // A bare `cortex://` opens the app on Inbox, like the launcher icon.
+      if (first === "" && !mode) return { screen: "inbox" };
       return { screen: "capture", mode: mode === "voice" || mode === "text" ? mode : null };
     }
     case "inbox":
       return { screen: "inbox" };
     case "feed":
       return { screen: "feed" };
+    case "projects":
+      return { screen: "projects" };
     case "settings":
       return { screen: "settings" };
     case "note":
@@ -55,7 +60,7 @@ export function parseCortexLink(input: string): CortexLink | null {
 export function linkToHref(link: CortexLink): string {
   switch (link.screen) {
     case "capture":
-      return link.mode ? `/capture?mode=${link.mode}` : "/";
+      return link.mode ? `/capture?mode=${link.mode}` : "/capture";
     case "share":
       return "/capture?share=1";
     case "note":
@@ -65,7 +70,7 @@ export function linkToHref(link: CortexLink): string {
   }
 }
 
-/** For `app/+native-intent.tsx`: unknown links land on Capture instead of a 404. */
+/** For `app/+native-intent.tsx`: unknown links land on `/` (Inbox) instead of a 404. */
 export function redirectSystemPathFor(path: string): string {
   const link = parseCortexLink(path);
   return link ? linkToHref(link) : "/";
@@ -106,7 +111,7 @@ export function shareToDraft(payload: SharedPayload): ShareDraft {
   for (const file of payload.files ?? []) {
     const name = file.fileName?.trim() || file.path.split("/").pop() || "file";
     if (file.size !== null && file.size > MAX_ATTACHMENT_BYTES) {
-      rejected.push({ name, reason: "больше 25 МБ" });
+      rejected.push({ name, reason: "larger than 25 MB" });
       continue;
     }
     files.push({
