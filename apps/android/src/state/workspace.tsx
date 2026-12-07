@@ -1,7 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppState } from "react-native";
 import { cacheProjects, getCachedProjects } from "../lib/db";
-import { addProject as insertProject, fetchOpenCaptures, listProjects, type CaptureRow, type ProjectRow } from "../lib/notes";
+import {
+  addProject as insertProject,
+  fetchOpenCaptures,
+  listProjects,
+  renameProject as updateProjectTitle,
+  type CaptureRow,
+  type ProjectRow,
+} from "../lib/notes";
 import { errorMessage } from "../lib/outboxSync";
 import { countProposed, createDebouncer, REALTIME_DEBOUNCE_MS, upsertProject } from "../lib/workspace";
 import { useApp } from "./app";
@@ -14,6 +21,7 @@ interface WorkspaceValue {
   reloadCaptures(): Promise<void>;
   projects: ProjectRow[];
   addProject(key: string, title: string): Promise<ProjectRow>;
+  renameProject(key: string, title: string): Promise<ProjectRow>;
   reloadProjects(): Promise<void>;
   /** Bumps on realtime changes to notes/attachments/promotions and after local note mutations; views reload what they show. */
   notesVersion: number;
@@ -140,6 +148,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [client],
   );
 
+  const renameProject = useCallback(
+    async (key: string, title: string) => {
+      if (!client) throw new Error("Not connected to a server");
+      const renamed = await updateProjectTitle(client, key, title);
+      setProjects((list) => upsertProject(list, renamed));
+      return renamed;
+    },
+    [client],
+  );
+
   const proposedCount = useMemo(() => countProposed(captures), [captures]);
   const value = useMemo<WorkspaceValue>(
     () => ({
@@ -149,12 +167,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       reloadCaptures,
       projects,
       addProject,
+      renameProject,
       reloadProjects,
       notesVersion,
       bumpNotesVersion,
       reloadAll,
     }),
-    [captures, proposedCount, inboxError, reloadCaptures, projects, addProject, reloadProjects, notesVersion, bumpNotesVersion, reloadAll],
+    [captures, proposedCount, inboxError, reloadCaptures, projects, addProject, renameProject, reloadProjects, notesVersion, bumpNotesVersion, reloadAll],
   );
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
 }

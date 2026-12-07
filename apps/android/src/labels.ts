@@ -1,15 +1,36 @@
-import type { AttachmentStatus, CaptureSource, CaptureStatus, LinkKind, NoteType, PromotionStatus } from "@cortex/core";
-import { colors } from "./theme";
+import type {
+  AttachmentStatus,
+  CaptureSource,
+  CaptureStatus,
+  LinkKind,
+  NoteStatus,
+  NoteType,
+  PromotionStatus,
+  TriageProvider,
+} from "@cortex/core";
+import type { NotesGrouping, Tone } from "./theme";
 
-export const captureStatusLabel: Record<CaptureStatus, { text: string; color: string }> = {
-  queued: { text: "Queued", color: colors.textMuted },
-  transcribing: { text: "Transcribing", color: colors.warning },
-  triaging: { text: "Triaging", color: colors.warning },
-  proposed: { text: "Ready for review", color: colors.success },
-  accepted: { text: "Accepted", color: colors.success },
-  discarded: { text: "Discarded", color: colors.textFaint },
-  failed: { text: "Failed", color: colors.danger },
+export type { Tone } from "./theme";
+
+export const captureStatusLabel: Record<CaptureStatus, { text: string; tone: Tone }> = {
+  queued: { text: "Queued", tone: "muted" },
+  transcribing: { text: "Transcribing", tone: "warning" },
+  triaging: { text: "Triaging", tone: "warning" },
+  proposed: { text: "Ready for review", tone: "success" },
+  accepted: { text: "Accepted", tone: "success" },
+  discarded: { text: "Discarded", tone: "faint" },
+  failed: { text: "Failed", tone: "danger" },
 };
+
+export const noteStatusLabel: Record<NoteStatus, string> = {
+  inbox: "Inbox",
+  proposed: "Proposed",
+  draft: "Draft",
+  active: "Active",
+  archived: "Archived",
+};
+
+export const providerLabel: Record<TriageProvider, string> = { anthropic: "Anthropic", gemini: "Gemini", openai: "OpenAI" };
 
 export const noteTypeLabel: Record<NoteType, string> = {
   idea: "Idea",
@@ -26,11 +47,11 @@ export const noteTypeLabel: Record<NoteType, string> = {
   project: "Project",
 };
 
-export const promotionLabel: Record<PromotionStatus, { text: string; color: string }> = {
-  pending: { text: "Board: pending", color: colors.warning },
-  claimed: { text: "Board: claimed", color: colors.textSoft },
-  created: { text: "On board", color: colors.success },
-  failed: { text: "Board: failed", color: colors.danger },
+export const promotionLabel: Record<PromotionStatus, { text: string; tone: Tone }> = {
+  pending: { text: "Board: pending", tone: "warning" },
+  claimed: { text: "Board: claimed", tone: "soft" },
+  created: { text: "On board", tone: "success" },
+  failed: { text: "Board: failed", tone: "danger" },
 };
 
 export function projectLabel(key: string | null): string {
@@ -71,17 +92,6 @@ export function formatDuration(ms: number): string {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
-/** Stable muted project hues (same order and hash as the Mac app). */
-export const PROJECT_COLORS = ["#73B0EE", "#66C093", "#C6A853", "#B59BE6", "#3EBFC6", "#94B96D", "#D98FC1", "#DE9A60"] as const;
-
-export function projectColor(key: string | null): string {
-  if (key === null) return "#717171";
-  if (key === "_shared") return "#BEBEBE";
-  let hash = 0;
-  for (const ch of key) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
-  return PROJECT_COLORS[hash % PROJECT_COLORS.length] ?? PROJECT_COLORS[0];
-}
-
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
@@ -96,6 +106,18 @@ export function relativeTime(iso: string, now = Date.now()): string {
   const date = new Date(then);
   if (diff < 7 * DAY) return date.toLocaleDateString("en-GB", { weekday: "short" });
   return date.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+}
+
+/** Long age for detail views: "just now", "18 min ago", "3 h ago", "yesterday", "4 days ago", then the date. */
+export function timeAgo(iso: string, now = Date.now()): string {
+  const diff = Math.max(0, now - Date.parse(iso));
+  if (diff < MINUTE) return "just now";
+  if (diff < HOUR) return `${Math.floor(diff / MINUTE)} min ago`;
+  if (diff < DAY) return `${Math.floor(diff / HOUR)} h ago`;
+  const days = Math.floor(diff / DAY);
+  if (days === 1) return "yesterday";
+  if (days < 7) return `${days} days ago`;
+  return new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 }
 
 export const DAY_GROUPS = ["Today", "Yesterday", "This week", "Earlier"] as const;
@@ -127,45 +149,75 @@ export function groupNotesByDay<T extends { updated_at: string }>(
   });
 }
 
+export interface NoteGroup<T> {
+  key: string;
+  title: string;
+  /** Set when grouped by project (header shows the project glyph). */
+  projectKey?: string | null;
+  notes: T[];
+}
+
+/**
+ * Groups (already sorted) notes for the Notes list. Date: Today, Yesterday, This week, Earlier.
+ * Project: projects by label, then Shared, then No project. Type: note-type order. None: one group.
+ */
+export function groupNotes<T extends { updated_at: string; project_key: string | null; type: NoteType }>(
+  notes: readonly T[],
+  by: NotesGrouping,
+  now = new Date(),
+): NoteGroup<T>[] {
+  if (by === "none") return notes.length > 0 ? [{ key: "all", title: "All notes", notes: [...notes] }] : [];
+  if (by === "date") return groupNotesByDay(notes, now).map((g) => ({ key: g.group, title: g.group, notes: g.notes }));
+  if (by === "type") {
+    const order = Object.keys(noteTypeLabel) as NoteType[];
+    return order.flatMap((type) => {
+      const list = notes.filter((note) => note.type === type);
+      return list.length > 0 ? [{ key: type, title: noteTypeLabel[type], notes: list }] : [];
+    });
+  }
+  const buckets = new Map<string | null, T[]>();
+  for (const note of notes) buckets.set(note.project_key, [...(buckets.get(note.project_key) ?? []), note]);
+  const rank = (key: string | null) => (key === null ? 2 : key === "_shared" ? 1 : 0);
+  return [...buckets.entries()]
+    .sort(([a], [b]) => rank(a) - rank(b) || projectLabel(a).localeCompare(projectLabel(b)))
+    .map(([key, list]) => ({ key: key ?? "__none__", title: projectLabel(key), projectKey: key, notes: list }));
+}
+
 export const sourceLabel: Record<CaptureSource, string> = {
   android: "Android",
   mac: "Mac",
-  mcp: "Agent",
-  share: "Share",
+  mcp: "MCP",
+  share: "Share sheet",
   tandem: "Tandem",
 };
 
 export const linkKindLabel: Record<LinkKind, string> = {
-  relates: "relates to",
-  derived_from: "derived from",
-  duplicates: "duplicates",
-  implements: "implements",
-  supersedes: "supersedes",
+  relates: "Related",
+  derived_from: "Derived from",
+  duplicates: "Duplicates",
+  implements: "Implements",
+  supersedes: "Replaces",
+};
+
+const linkInLabel: Record<LinkKind, string> = {
+  relates: "Related",
+  derived_from: "Source for",
+  duplicates: "Duplicated by",
+  implements: "Implemented by",
+  supersedes: "Replaced by",
 };
 
 /** Section label for a link as seen from this note ("out": this note -> other). */
 export function linkGroupLabel(kind: string, direction: "out" | "in"): string {
-  const label = linkKindLabel[kind as LinkKind] ?? kind;
-  if (direction === "out") return label;
-  switch (kind) {
-    case "derived_from":
-      return "source of";
-    case "duplicates":
-      return "duplicated by";
-    case "implements":
-      return "implemented by";
-    case "supersedes":
-      return "superseded by";
-    default:
-      return label;
-  }
+  const labels = direction === "out" ? linkKindLabel : linkInLabel;
+  return labels[kind as LinkKind] ?? kind;
 }
 
-export const attachmentStatusLabel: Record<AttachmentStatus, { text: string; color: string }> = {
-  queued: { text: "queued", color: colors.textMuted },
-  processing: { text: "processing", color: colors.warning },
-  ready: { text: "ready", color: colors.success },
-  failed: { text: "failed", color: colors.danger },
+export const attachmentStatusLabel: Record<AttachmentStatus, { text: string; tone: Tone }> = {
+  queued: { text: "queued", tone: "muted" },
+  processing: { text: "processing", tone: "warning" },
+  ready: { text: "ready", tone: "success" },
+  failed: { text: "failed", tone: "danger" },
 };
 
 /** `plural(2, "capture")` -> "2 captures". */

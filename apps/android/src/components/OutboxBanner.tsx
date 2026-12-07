@@ -1,14 +1,17 @@
 import { useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import { plural } from "../labels";
 import { useApp } from "../state/app";
-import { colors, monoFamily, radius, space } from "../theme";
+import { makeStyles, useTheme } from "../state/uiStyle";
+import { monoFamily, radius, space } from "../theme";
 import { Button, Dot, Icon } from "./ui";
 
 /** Compact Console strip, shown only when offline or something is queued; hidden otherwise. */
 export function OutboxBanner() {
   const { outbox, online, syncing, engine, syncNow } = useApp();
   const [busy, setBusy] = useState(false);
+  const { colors } = useTheme();
+  const styles = useStyles();
   const failed = outbox.filter((item) => item.state === "failed").length;
   const queued = outbox.length - failed;
   if (online && outbox.length === 0) return null;
@@ -67,7 +70,7 @@ export function OutboxBanner() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   banner: {
     flexDirection: "row",
     alignItems: "center",
@@ -80,4 +83,4 @@ const styles = StyleSheet.create({
   },
   title: { fontSize: 13, fontWeight: "600", fontFamily: monoFamily },
   detail: { color: colors.textMuted, fontSize: 12, marginTop: 1 },
-});
+}));

@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
-import { projectColor, projectLabel } from "../labels";
+import { projectLabel } from "../labels";
 import type { ProjectRow } from "../lib/notes";
 import { errorMessage } from "../lib/outboxSync";
 import { useWorkspace } from "../state/workspace";
-import { colors, font, space } from "../theme";
+import { useTheme } from "../state/uiStyle";
+import { space } from "../theme";
+import { ProjectGlyph } from "./ProjectGlyph";
 import { Button, Chip, ErrorText, Field, Sheet } from "./ui";
 
 /** Sheet to create a project; `key` is usually a repo key like `github.com/me/repo`. New projects appear app-wide. */
@@ -18,6 +20,7 @@ export function AddProjectModal({
   onCreated?: (project: ProjectRow) => void;
 }) {
   const { addProject } = useWorkspace();
+  const { font } = useTheme();
   const [key, setKey] = useState("");
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
@@ -62,7 +65,7 @@ export function AddProjectModal({
   );
 }
 
-/** Horizontal project chips with hue dots, "No project" and an inline "+ Project". */
+/** Horizontal project chips with project glyphs, "No project" and an inline "+ Project". */
 export function ProjectPicker({
   projects,
   value,
@@ -73,21 +76,22 @@ export function ProjectPicker({
   onChange: (key: string | null) => void;
 }) {
   const [adding, setAdding] = useState(false);
+  const { colors } = useTheme();
   return (
     <>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips} keyboardShouldPersistTaps="handled">
-        <Chip label="No project" dotColor={projectColor(null)} selected={value === null} onPress={() => onChange(null)} />
+        <Chip label="No project" leading={<ProjectGlyph projectKey={null} size={12} />} selected={value === null} onPress={() => onChange(null)} />
         {projects.map((project) => (
           <Chip
             key={project.key}
             label={projectLabel(project.key)}
-            dotColor={projectColor(project.key)}
+            leading={<ProjectGlyph projectKey={project.key} size={13} />}
             selected={value === project.key}
             onPress={() => onChange(project.key)}
           />
         ))}
         {value !== null && !projects.some((p) => p.key === value) ? (
-          <Chip label={`${projectLabel(value)} ?`} dotColor={projectColor(value)} selected />
+          <Chip label={`${projectLabel(value)} ?`} leading={<ProjectGlyph projectKey={value} size={13} />} selected />
         ) : null}
         <Chip label="Project" icon="plus" color={colors.textSoft} onPress={() => setAdding(true)} />
       </ScrollView>

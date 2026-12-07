@@ -1,8 +1,9 @@
 import { useRouter } from "expo-router";
 import { useEffect, useRef, useState, useSyncExternalStore, type ComponentRef, type ReactNode } from "react";
-import { Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { Pressable, Text, useWindowDimensions, View } from "react-native";
 import { useApp } from "../state/app";
-import { colors, monoFamily, radius } from "../theme";
+import { makeStyles, useTheme } from "../state/uiStyle";
+import { monoFamily, radius, type Palette } from "../theme";
 import { WIDGET } from "../widget/widgetTheme";
 import { demo, type DemoNetwork } from "./demo";
 import { setFrameRect } from "./frameRect";
@@ -10,10 +11,10 @@ import { setFrameRect } from "./frameRect";
 type View_ = "app" | "login" | "widget";
 
 const PHONE = { width: 390, height: 844 };
-const NETWORKS: { value: DemoNetwork; label: string; dot: string }[] = [
-  { value: "online", label: "Online", dot: colors.success },
-  { value: "syncing", label: "Syncing (1)", dot: colors.warning },
-  { value: "offline-failed", label: "Offline + Failed", dot: colors.danger },
+const NETWORKS: { value: DemoNetwork; label: string; dot: keyof Palette }[] = [
+  { value: "online", label: "Online", dot: "success" },
+  { value: "syncing", label: "Syncing (1)", dot: "warning" },
+  { value: "offline-failed", label: "Offline + Failed", dot: "danger" },
 ];
 const VIEWS: { value: View_; label: string }[] = [
   { value: "app", label: "App" },
@@ -31,6 +32,7 @@ export function WebPreviewFrame({ children }: { children: ReactNode }) {
   const { width, height } = useWindowDimensions();
   const framed = width > 520;
   const phoneRef = useRef<ComponentRef<typeof View>>(null);
+  const styles = useStyles();
   const phoneHeight = Math.min(PHONE.height, Math.max(560, height - 48));
 
   useEffect(() => {
@@ -77,6 +79,8 @@ function useView(): View_ {
 
 function DevBar() {
   const { session, signOut } = useApp();
+  const { colors, resolvedTheme, setUiStyle } = useTheme();
+  const styles = useStyles();
   const view = useView();
   const network = useSyncExternalStore(demo?.subscribe ?? noop, () => demo?.network() ?? "online");
   const [busy, setBusy] = useState(false);
@@ -102,7 +106,7 @@ function DevBar() {
               <Row
                 key={option.value}
                 label={option.label}
-                dot={option.dot}
+                dot={colors[option.dot]}
                 active={network === option.value}
                 first={index === 0}
                 disabled={busy}
@@ -117,6 +121,21 @@ function DevBar() {
       ) : (
         <Text style={styles.hint}>Live mode: signed in against the server you enter on the login screen.</Text>
       )}
+
+      <Text style={styles.barLabel}>THEME</Text>
+      <View style={styles.pills}>
+        {(["dark", "light"] as const).map((value) => (
+          <Pressable
+            key={value}
+            accessibilityRole="button"
+            accessibilityState={{ selected: resolvedTheme === value }}
+            onPress={() => setUiStyle({ theme: value })}
+            style={[styles.pill, resolvedTheme === value && { backgroundColor: colors.text, borderColor: colors.text }]}
+          >
+            <Text style={[styles.pillText, resolvedTheme === value && { color: colors.bg }]}>{value === "dark" ? "Dark" : "Light"}</Text>
+          </Pressable>
+        ))}
+      </View>
 
       <Text style={styles.barLabel}>VIEW</Text>
       <View style={styles.group}>
@@ -155,6 +174,8 @@ function Row({
   disabled?: boolean;
   onPress: () => void;
 }) {
+  const { colors } = useTheme();
+  const styles = useStyles();
   return (
     <Pressable
       accessibilityRole="button"
@@ -173,6 +194,7 @@ function Row({
 function WidgetOverlay() {
   const view = useView();
   const router = useRouter();
+  const styles = useStyles();
   if (view !== "widget") return null;
 
   const open = (mode: "voice" | "text") => {
@@ -199,8 +221,10 @@ function WidgetOverlay() {
   );
 }
 
-const styles = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: "#050505", alignItems: "center", justifyContent: "center", padding: 24 },
+const useStyles = makeStyles((colors) => {
+  const dark = colors.bg === "#0A0A0A";
+  return {
+  backdrop: { flex: 1, backgroundColor: dark ? "#050505" : "#E7E7EA", alignItems: "center", justifyContent: "center", padding: 24 },
   stage: { flexDirection: "row", alignItems: "center", gap: 32 },
   phone: {
     width: PHONE.width,
@@ -211,7 +235,7 @@ const styles = StyleSheet.create({
     // Black bottom bezel so the tab labels clear the rounded corners.
     paddingBottom: 14,
     backgroundColor: colors.chrome,
-    boxShadow: "0 30px 80px rgba(0,0,0,0.6), 0 0 0 6px #0B0B0B",
+    boxShadow: dark ? "0 30px 80px rgba(0,0,0,0.6), 0 0 0 6px #0B0B0B" : "0 30px 80px rgba(24,24,27,0.18), 0 0 0 6px #D4D4D8",
   },
   bar: { width: 232, gap: 10 },
   barHeader: { marginBottom: 6 },
@@ -235,8 +259,20 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   resetText: { fontSize: 13, fontWeight: "500", color: colors.text },
+  pills: { flexDirection: "row", gap: 6 },
+  pill: {
+    flex: 1,
+    height: 32,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  pillText: { fontSize: 13, fontWeight: "500", color: colors.textMuted },
   hint: { fontSize: 11.5, lineHeight: 16, color: colors.textFaint },
-  home: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "#050505", alignItems: "center", paddingTop: 120, paddingHorizontal: 16 },
+  home: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: dark ? "#050505" : "#E7E7EA", alignItems: "center", paddingTop: 120, paddingHorizontal: 16 },
   clock: { fontFamily: monoFamily, fontSize: 64, fontWeight: "200", color: colors.text, fontVariant: ["tabular-nums"] },
   date: { fontSize: 14, color: colors.textMuted, marginBottom: 48 },
   widget: {
@@ -252,4 +288,5 @@ const styles = StyleSheet.create({
   widgetButton: { flex: 1, marginHorizontal: 3, borderRadius: 10, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 },
   widgetLabel: { fontSize: 15, fontWeight: "600" },
   widgetCaption: { fontFamily: monoFamily, fontSize: 11, color: colors.textFaint, marginTop: 12 },
+};
 });

@@ -2,17 +2,19 @@ import { Feather } from "@expo/vector-icons";
 import { Redirect, Tabs, useRouter } from "expo-router";
 import { useEffect, type ComponentProps } from "react";
 import { View, type ColorValue } from "react-native";
-import { chromeHeader } from "../../src/components/chrome";
+import { BrandMark } from "../../src/components/BrandMark";
+import { useChromeHeader } from "../../src/components/chrome";
 import { SyncStatus } from "../../src/components/SyncStatus";
 import { useQuickActionRouting, useShareIntentContext } from "../../src/lib/nativeShell";
 import { useApp } from "../../src/state/app";
 import { useWorkspace } from "../../src/state/workspace";
-import { colors, monoFamily } from "../../src/theme";
+import { useTheme } from "../../src/state/uiStyle";
+import { monoFamily, type Palette } from "../../src/theme";
 
 type IconName = ComponentProps<typeof Feather>["name"];
 
-/** Feather glyph with a 2px vermilion indicator above the active tab. */
-function icon(name: IconName) {
+/** Feather glyph with a 2px accent indicator above the active tab. */
+function icon(name: IconName, colors: Palette) {
   return function TabIcon({ color, focused }: { color: ColorValue; focused: boolean }) {
     return (
       <View style={{ alignItems: "center" }}>
@@ -23,7 +25,7 @@ function icon(name: IconName) {
   };
 }
 
-const badgeStyle = {
+const badgeStyle = (colors: Palette) => ({
   backgroundColor: colors.accent,
   color: colors.accentText,
   fontSize: 10,
@@ -32,13 +34,15 @@ const badgeStyle = {
   minWidth: 17,
   height: 17,
   lineHeight: 17,
-};
+});
 
 export default function TabsLayout() {
   const { ready, access, outbox } = useApp();
   const { proposedCount } = useWorkspace();
   const { hasShareIntent } = useShareIntentContext();
   const router = useRouter();
+  const { colors } = useTheme();
+  const chromeHeader = useChromeHeader();
   useQuickActionRouting();
 
   useEffect(() => {
@@ -54,12 +58,13 @@ export default function TabsLayout() {
       screenOptions={{
         ...chromeHeader,
         headerTitleAlign: "left",
+        headerTitle: ({ children }) => <BrandMark section={children} />,
         headerRight: () => <SyncStatus />,
-        tabBarStyle: { backgroundColor: colors.chrome, borderTopColor: colors.surfaceRaised, borderTopWidth: 1, elevation: 0 },
+        tabBarStyle: { backgroundColor: colors.chrome, borderTopColor: colors.border, borderTopWidth: 1, elevation: 0 },
         tabBarActiveTintColor: colors.chromeText,
-        tabBarInactiveTintColor: "#6B6B6B",
+        tabBarInactiveTintColor: colors.textMuted,
         tabBarLabelStyle: { fontSize: 11, fontWeight: "500" },
-        tabBarBadgeStyle: badgeStyle,
+        tabBarBadgeStyle: badgeStyle(colors),
         sceneStyle: { backgroundColor: colors.bg },
         animation: "none",
       }}
@@ -68,7 +73,7 @@ export default function TabsLayout() {
         name="index"
         options={{
           title: "Capture",
-          tabBarIcon: icon("mic"),
+          tabBarIcon: icon("mic", colors),
           ...(outbox.length > 0 ? { tabBarBadge: outbox.length } : {}),
         }}
       />
@@ -76,12 +81,12 @@ export default function TabsLayout() {
         name="inbox"
         options={{
           title: "Inbox",
-          tabBarIcon: icon("inbox"),
+          tabBarIcon: icon("inbox", colors),
           ...(proposedCount > 0 ? { tabBarBadge: proposedCount } : {}),
         }}
       />
-      <Tabs.Screen name="feed" options={{ title: "Notes", tabBarIcon: icon("file-text") }} />
-      <Tabs.Screen name="settings" options={{ title: "Settings", tabBarIcon: icon("settings") }} />
+      <Tabs.Screen name="feed" options={{ title: "Notes", tabBarIcon: icon("file-text", colors) }} />
+      <Tabs.Screen name="settings" options={{ title: "Settings", tabBarIcon: icon("settings", colors) }} />
     </Tabs>
   );
 }

@@ -1,5 +1,6 @@
-import { Linking, StyleSheet, Text, View } from "react-native";
-import { colors, font, monoFamily, radius, space } from "../theme";
+import { Linking, Text, View } from "react-native";
+import { makeStyles, useTheme } from "../state/uiStyle";
+import { monoFamily, radius, space } from "../theme";
 
 type Block =
   | { kind: "heading"; level: number; text: string }
@@ -54,6 +55,7 @@ export function parseMarkdown(source: string): Block[] {
 const INLINE = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)\s]+\))/g;
 
 function Inline({ text }: { text: string }) {
+  const styles = useStyles();
   return (
     <>
       {text.split(INLINE).map((part, index) => {
@@ -80,6 +82,8 @@ function Inline({ text }: { text: string }) {
 const HEADING_SIZE = [18, 16, 14.5] as const;
 
 export function Markdown({ source }: { source: string }) {
+  const { font } = useTheme();
+  const styles = useStyles();
   return (
     <View style={{ gap: 10 }}>
       {parseMarkdown(source).map((block, index) => {
@@ -133,7 +137,7 @@ export function Markdown({ source }: { source: string }) {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   heading: { fontWeight: "600", color: colors.text, lineHeight: 23, letterSpacing: -0.2 },
   inlineCode: { fontFamily: monoFamily, fontSize: 13, backgroundColor: colors.surfaceRaised, color: colors.textSoft, borderRadius: 4 },
   link: { color: colors.accent, textDecorationLine: "underline" },
@@ -148,4 +152,4 @@ const styles = StyleSheet.create({
   code: { fontFamily: monoFamily, fontSize: 12.5, lineHeight: 18, color: colors.textSoft },
   bullet: { color: colors.textFaint, minWidth: 12 },
   quote: { borderLeftWidth: 2, borderLeftColor: colors.input, paddingLeft: space.md, color: colors.textMuted },
-});
+}));

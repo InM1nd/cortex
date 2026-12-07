@@ -1,23 +1,30 @@
 import { TriageEffortSchema, TriageProviderSchema, type Tables, type TablesUpdate } from "@cortex/core";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ScrollView, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, Text, View } from "react-native";
 import { useRouter } from "expo-router";
 import { ConnectionForm } from "../../src/components/ConnectionForm";
+import { ProjectEditor, Swatch } from "../../src/components/ProjectEditor";
+import { ProjectTile } from "../../src/components/ProjectGlyph";
+import { AddProjectModal } from "../../src/components/ProjectPicker";
 import { Button, Chip, Dot, ErrorText, Field, Icon, Segmented, SettingsGroup, SettingsRow, Sheet } from "../../src/components/ui";
-import { effortLabel, RETENTION } from "../../src/labels";
+import { effortLabel, projectLabel, providerLabel, RETENTION } from "../../src/labels";
+import type { ProjectRow } from "../../src/lib/notes";
 import { errorMessage } from "../../src/lib/outboxSync";
 import { checkForUpdate, downloadAndInstall, type UpdateCheck } from "../../src/lib/updater";
 import { nativeUpdaterDeps } from "../../src/lib/updaterNative";
 import { ensureUserDefaults } from "../../src/lib/supabase";
 import { useApp, useClient } from "../../src/state/app";
-import { colors, font, monoFamily, space } from "../../src/theme";
+import { useWorkspace } from "../../src/state/workspace";
+import { makeStyles, useTheme } from "../../src/state/uiStyle";
+import { ACCENT_NAMES, ACCENTS, monoFamily, radius, space, THEME_PREFS, type Accent } from "../../src/theme";
 
 type SettingsRow = Tables<"settings">;
 
 const MODEL_PRESETS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gemini-2.5-flash", "gpt-5-mini"] as const;
-const PROVIDER_LABEL = { anthropic: "Anthropic", gemini: "Gemini", openai: "OpenAI" } as const;
 
 export default function SettingsScreen() {
+  const { colors, font } = useTheme();
+  const styles = useStyles();
   const client = useClient();
   const router = useRouter();
   const { config, session, online, outbox, syncing, engine, syncNow, setConnection, signOut } = useApp();
@@ -94,6 +101,9 @@ export default function SettingsScreen() {
     <ScrollView style={styles.root} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       {error ? <ErrorText>{error}</ErrorText> : null}
 
+      <AppearanceSection />
+      <ProjectsSection />
+
       <SettingsGroup title="AI sorting" aside={saving ? <Text style={font.monoSm}>saving…</Text> : null}>
         {settings ? (
           <>
@@ -102,7 +112,7 @@ export default function SettingsScreen() {
                 {TriageProviderSchema.options.map((provider) => (
                   <Chip
                     key={provider}
-                    label={PROVIDER_LABEL[provider]}
+                    label={providerLabel[provider]}
                     selected={settings.triage_provider === provider}
                     onPress={() => void update({ triage_provider: provider })}
                   />
@@ -249,7 +259,26 @@ export default function SettingsScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors, font) => ({
+  control: { marginTop: space.sm },
+  swatches: { flexDirection: "row", flexWrap: "wrap", gap: 2, marginTop: space.sm, alignItems: "center" },
+  previewStrip: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, paddingVertical: 10 },
+  previewDot: { width: 8, height: 8, borderRadius: 4 },
+  previewText: { flex: 1, fontSize: 12.5 },
+  projectRow: { flexDirection: "row", alignItems: "center", gap: space.md, paddingHorizontal: 14, minHeight: 56, paddingVertical: 10 },
+  divider: { borderTopWidth: 1, borderTopColor: colors.border },
+  projectTitle: { fontSize: 14, fontWeight: "500", color: colors.text },
+  projectKey: { fontFamily: monoFamily, fontSize: 11, color: colors.textMuted, marginTop: 2 },
+  addTile: {
+    width: 32,
+    height: 32,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderStyle: "dashed",
+    borderColor: colors.border,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   root: { flex: 1, backgroundColor: colors.bg },
   content: { padding: space.lg, gap: space.xl, paddingBottom: space.xxl },
   chips: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: space.sm },
@@ -260,9 +289,10 @@ const styles = StyleSheet.create({
   errorLine: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 6 },
   errorText: { flex: 1, fontSize: 12.5, lineHeight: 17, color: colors.textMuted },
   note: { fontSize: 12, lineHeight: 17, color: colors.textFaint, marginTop: space.sm },
-});
+}));
 
 function UpdatesSection() {
+  const styles = useStyles();
   const [check, setCheck] = useState<UpdateCheck | null>(null);
   const [busy, setBusy] = useState<"check" | "install" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -321,6 +351,112 @@ function UpdatesSection() {
         </View>
         <Text style={styles.note}>The APK is downloaded only from GitHub releases and installed after a SHA-256 check.</Text>
       </SettingsRow>
+    </SettingsGroup>
+  );
+}
+
+function AppearanceSection() {
+  const { theme, accent, reviewLayout, notesDensity, resolvedTheme, colors, setUiStyle } = useTheme();
+  const styles = useStyles();
+  const accents: { value: Accent; label: string; color: string }[] = [
+    { value: "skin", label: "Default (Vermilion)", color: ACCENTS.vermilion[resolvedTheme] },
+    ...ACCENT_NAMES.map((name) => ({ value: name as Accent, label: ACCENTS[name].label, color: ACCENTS[name][resolvedTheme] })),
+  ];
+  return (
+    <SettingsGroup title="Appearance">
+      <SettingsRow first stacked label="Theme">
+        <View style={styles.control}>
+          <Segmented options={THEME_PREFS} value={theme} onChange={(value) => setUiStyle({ theme: value })} />
+        </View>
+      </SettingsRow>
+      <SettingsRow stacked label="Accent" hint={accents.find((a) => a.value === accent)?.label ?? "Default"}>
+        <View style={styles.swatches}>
+          {accents.map((option) => (
+            <Swatch
+              key={option.value}
+              color={option.color}
+              {...(option.value === "skin" ? { label: "A" } : {})}
+              selected={accent === option.value}
+              accessibilityLabel={`Accent ${option.label}`}
+              onPress={() => setUiStyle({ accent: option.value })}
+            />
+          ))}
+        </View>
+      </SettingsRow>
+      <SettingsRow stacked label="Review layout">
+        <View style={styles.control}>
+          <Segmented
+            options={[
+              { value: "cards", label: "Cards", icon: "layers" },
+              { value: "list", label: "List", icon: "list" },
+            ]}
+            value={reviewLayout}
+            onChange={(value) => setUiStyle({ reviewLayout: value })}
+          />
+        </View>
+      </SettingsRow>
+      <SettingsRow stacked label="Notes density">
+        <View style={styles.control}>
+          <Segmented
+            options={[
+              { value: "detailed", label: "Detailed" },
+              { value: "compact", label: "Compact" },
+            ]}
+            value={notesDensity}
+            onChange={(value) => setUiStyle({ notesDensity: value })}
+          />
+        </View>
+      </SettingsRow>
+      <View style={[styles.previewStrip, { backgroundColor: colors.accentSurface }]}>
+        <View style={[styles.previewDot, { backgroundColor: colors.accent }]} />
+        <Text style={[styles.previewText, { color: colors.text }]}>Accent marks the primary action and unread counts.</Text>
+      </View>
+    </SettingsGroup>
+  );
+}
+
+function ProjectsSection() {
+  const { projects } = useWorkspace();
+  const { colors } = useTheme();
+  const styles = useStyles();
+  const [editing, setEditing] = useState<ProjectRow | null>(null);
+  const [adding, setAdding] = useState(false);
+  // Shared last: it is the cross-project bucket, not a repository.
+  const ordered = [...projects.filter((p) => p.key !== "_shared"), ...projects.filter((p) => p.key === "_shared")];
+  return (
+    <SettingsGroup title="Projects" aside={<Text style={styles.stat}>{projects.length}</Text>}>
+      {ordered.map((project, index) => (
+        <Pressable
+          key={project.key}
+          accessibilityRole="button"
+          accessibilityLabel={`Edit ${project.title || projectLabel(project.key)}`}
+          onPress={() => setEditing(project)}
+          style={({ pressed }) => [styles.projectRow, index > 0 && styles.divider, pressed && { backgroundColor: colors.rowHover }]}
+        >
+          <ProjectTile projectKey={project.key} size={32} />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.projectTitle} numberOfLines={1}>
+              {project.title || projectLabel(project.key)}
+            </Text>
+            <Text style={styles.projectKey} numberOfLines={1}>
+              {project.key}
+            </Text>
+          </View>
+          <Icon name="chevron-right" size={15} color={colors.textFaint} />
+        </Pressable>
+      ))}
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => setAdding(true)}
+        style={({ pressed }) => [styles.projectRow, ordered.length > 0 && styles.divider, pressed && { backgroundColor: colors.rowHover }]}
+      >
+        <View style={styles.addTile}>
+          <Icon name="plus" size={15} color={colors.textSoft} />
+        </View>
+        <Text style={[styles.projectTitle, { color: colors.textSoft, flex: 1 }]}>Add project</Text>
+      </Pressable>
+      <ProjectEditor project={editing} onClose={() => setEditing(null)} />
+      <AddProjectModal visible={adding} onClose={() => setAdding(false)} />
     </SettingsGroup>
   );
 }

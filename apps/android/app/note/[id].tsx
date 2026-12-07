@@ -1,16 +1,16 @@
 import { MAX_NOTE_BYTES, MAX_SUMMARY_CHARS, utf8ByteLength } from "@cortex/core";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Linking, Pressable, RefreshControl, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Markdown } from "../../src/components/Markdown";
-import { Button, Dot, Empty, ErrorText, Field, Icon, PropertyRow, PropertyTable, Sheet, TagList } from "../../src/components/ui";
+import { ProjectGlyph } from "../../src/components/ProjectGlyph";
+import { Button, Empty, ErrorText, Field, Icon, PropertyRow, PropertyTable, Sheet, TagList } from "../../src/components/ui";
 import {
   attachmentStatusLabel,
   formatBytes,
   linkGroupLabel,
   noteTypeLabel,
-  projectColor,
   projectLabel,
   promotionLabel,
   relativeTime,
@@ -31,10 +31,13 @@ import { errorMessage } from "../../src/lib/outboxSync";
 import type { PromotionTargets } from "../../src/lib/promotion";
 import { useApp, useClient } from "../../src/state/app";
 import { useWorkspace } from "../../src/state/workspace";
-import { colors, font, monoFamily, radius, space, touchLarge } from "../../src/theme";
+import { makeStyles, useTheme } from "../../src/state/uiStyle";
+import { toneColor, monoFamily, radius, space, touchLarge } from "../../src/theme";
 
 export default function NoteScreen() {
-  const { id, promote } = useLocalSearchParams<{ id: string; promote?: string }>();
+  const { colors } = useTheme();
+  const styles = useStyles();
+  const { id, promote, edit } = useLocalSearchParams<{ id: string; promote?: string; edit?: string }>();
   const client = useClient();
   const { online } = useApp();
   const { notesVersion, bumpNotesVersion } = useWorkspace();
@@ -42,7 +45,8 @@ export default function NoteScreen() {
   const [detail, setDetail] = useState<NoteDetail | null>(null);
   const [cached, setCached] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [editing, setEditing] = useState(false);
+  // `?edit=1` (New note) opens straight into the editor.
+  const [editing, setEditing] = useState(edit === "1");
   const [promoting, setPromoting] = useState(promote === "1");
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -68,10 +72,13 @@ export default function NoteScreen() {
   }, [client, id, online]);
 
   // Reload on realtime/local changes (`notesVersion`) and when `online` flips (via `load`), never over an open edit.
+  // The first load always runs, even when the screen opens in edit mode (`?edit=1`).
   const editingRef = useRef(editing);
   editingRef.current = editing;
+  const loadedRef = useRef(false);
+  loadedRef.current = detail !== null;
   useEffect(() => {
-    if (!editingRef.current) void load();
+    if (!editingRef.current || !loadedRef.current) void load();
   }, [load, notesVersion]);
 
   const refresh = useCallback(async () => {
@@ -117,7 +124,7 @@ export default function NoteScreen() {
         options={{
           headerTitle: () => (
             <View style={styles.headerTitle}>
-              <Dot color={projectColor(note.project_key)} />
+              <ProjectGlyph projectKey={note.project_key} size={14} />
               <Text style={styles.headerText} numberOfLines={1}>
                 {projectLabel(note.project_key)}
               </Text>
@@ -153,7 +160,7 @@ export default function NoteScreen() {
             <PropertyTable>
               <PropertyRow label="type">{noteTypeLabel[note.type]}</PropertyRow>
               <PropertyRow label="project">
-                <Dot color={projectColor(note.project_key)} />
+                <ProjectGlyph projectKey={note.project_key} size={13} />
                 <Text style={styles.value}>{projectLabel(note.project_key)}</Text>
               </PropertyRow>
               <PropertyRow label="tags">
@@ -174,7 +181,7 @@ export default function NoteScreen() {
               ) : null}
               {latestPromotion ? (
                 <PropertyRow label="board">
-                  <Text style={[styles.mono, { color: promotionLabel[latestPromotion.status].color }]}>
+                  <Text style={[styles.mono, { color: toneColor(colors, promotionLabel[latestPromotion.status].tone) }]}>
                     {promotionLabel[latestPromotion.status].text}
                     {latestPromotion.card_status ? ` · ${latestPromotion.card_status}` : ""}
                   </Text>
@@ -220,7 +227,7 @@ export default function NoteScreen() {
                       {attachment.filename}
                     </Text>
                     <Text style={styles.itemMeta}>{formatBytes(attachment.bytes)}</Text>
-                    <Text style={[styles.itemMeta, { color: status.color }]}>{status.text}</Text>
+                    <Text style={[styles.itemMeta, { color: toneColor(colors, status.tone) }]}>{status.text}</Text>
                   </View>
                   {attachment.summary ? <Text style={styles.itemDetail}>{attachment.summary}</Text> : null}
                   {attachment.error ? <ErrorText>{attachment.error}</ErrorText> : null}
@@ -255,11 +262,12 @@ export default function NoteScreen() {
           <Section title="Tandem board" count={detail.promotions.length}>
             {detail.promotions.map((promotion) => {
               const label = promotionLabel[promotion.status];
+              const labelColor = toneColor(colors, label.tone);
               return (
                 <View key={promotion.id} style={styles.item}>
                   <View style={styles.itemHead}>
-                    <Icon name="layers" size={13} color={label.color} />
-                    <Text style={[styles.itemTitle, { color: label.color }]}>{label.text}</Text>
+                    <Icon name="layers" size={13} color={labelColor} />
+                    <Text style={[styles.itemTitle, { color: labelColor }]}>{label.text}</Text>
                     <Text style={styles.itemMeta}>
                       {promotion.environment_key}
                       {promotion.card_status ? ` · ${promotion.card_status}` : ""}
@@ -310,6 +318,7 @@ export default function NoteScreen() {
 }
 
 function Section({ title, count, children }: { title: string; count: number; children: ReactNode }) {
+  const styles = useStyles();
   return (
     <View style={styles.section}>
       <View style={styles.sectionHead}>
@@ -332,6 +341,7 @@ function EditForm({
   onCancel: () => void;
   onSave: (patch: Pick<NoteRow, "title" | "summary" | "body_md" | "tags">) => void;
 }) {
+  const styles = useStyles();
   const [title, setTitle] = useState(note.title);
   const [summary, setSummary] = useState(note.summary);
   const [body, setBody] = useState(note.body_md);
@@ -389,6 +399,8 @@ function PromoteModal({
   onClose: () => void;
   onCreated: () => void;
 }) {
+  const { colors, font } = useTheme();
+  const styles = useStyles();
   const client = useClient();
   const [targets, setTargets] = useState<PromotionTargets | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -417,7 +429,7 @@ function PromoteModal({
     <Sheet visible={visible} onClose={onClose}>
       <Text style={font.heading}>Send to Tandem board</Text>
       <View style={styles.headerTitle}>
-        <Dot color={projectColor(note.project_key)} />
+        <ProjectGlyph projectKey={note.project_key} size={13} />
         <Text style={styles.mono}>{note.project_key ?? "no project"}</Text>
       </View>
       {targets === null && !error ? <Text style={styles.mono}>Loading environments…</Text> : null}
@@ -462,7 +474,7 @@ function PromoteModal({
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors, font) => ({
   root: { flex: 1, backgroundColor: colors.bg },
   content: { padding: space.lg, gap: space.lg, paddingBottom: space.xxl },
   headerTitle: { flexDirection: "row", alignItems: "center", gap: 8 },
@@ -489,7 +501,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.lg,
     paddingTop: space.md,
     borderTopWidth: 1,
-    borderTopColor: colors.surfaceRaised,
+    borderTopColor: colors.border,
     backgroundColor: colors.chrome,
   },
   inlineRow: { flexDirection: "row", gap: space.sm },
@@ -497,4 +509,4 @@ const styles = StyleSheet.create({
   targets: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface, overflow: "hidden" },
   target: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: space.md, minHeight: 52 },
   targetDivider: { borderTopWidth: 1, borderTopColor: colors.border },
-});
+}));

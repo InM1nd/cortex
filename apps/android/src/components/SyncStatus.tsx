@@ -1,7 +1,8 @@
 import { useRouter } from "expo-router";
-import { Pressable, StyleSheet, Text } from "react-native";
+import { Pressable, Text } from "react-native";
 import { useApp } from "../state/app";
-import { colors, monoFamily, radius } from "../theme";
+import { makeStyles, useTheme } from "../state/uiStyle";
+import { monoFamily, radius } from "../theme";
 import { Dot } from "./ui";
 
 type Status = { label: string; color: string; retry: boolean };
@@ -10,6 +11,8 @@ type Status = { label: string; color: string; retry: boolean };
 export function SyncStatus() {
   const { outbox, online, syncing, engine, syncNow } = useApp();
   const router = useRouter();
+  const { colors } = useTheme();
+  const styles = useStyles();
   const failed = outbox.filter((item) => item.state === "failed").length;
   const queued = outbox.length - failed;
 
@@ -41,7 +44,7 @@ export function SyncStatus() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors) => ({
   pill: {
     flexDirection: "row",
     alignItems: "center",
@@ -51,7 +54,7 @@ const styles = StyleSheet.create({
     marginRight: 12,
     borderRadius: radius.pill,
     borderWidth: 1,
-    borderColor: colors.surfaceRaised,
+    borderColor: colors.border,
   },
   label: { fontFamily: monoFamily, fontSize: 11, color: colors.chromeMuted },
-});
+}));

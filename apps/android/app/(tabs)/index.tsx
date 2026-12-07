@@ -3,7 +3,7 @@ import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
-import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { KeyboardAvoidingView, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { OutboxBanner } from "../../src/components/OutboxBanner";
 import { Button, Dot, Icon } from "../../src/components/ui";
 import { formatBytes, plural } from "../../src/labels";
@@ -13,7 +13,8 @@ import { fileSize, persistToOutbox } from "../../src/lib/files";
 import { useShareIntentContext } from "../../src/lib/nativeShell";
 import { errorMessage, type NewAttachment } from "../../src/lib/outboxSync";
 import { useApp } from "../../src/state/app";
-import { colors, font, monoFamily, radius, space, touchLarge } from "../../src/theme";
+import { makeStyles, useTheme } from "../../src/state/uiStyle";
+import { monoFamily, radius, space, touchLarge } from "../../src/theme";
 
 async function persistFiles(files: readonly NewAttachment[]): Promise<NewAttachment[]> {
   const stored: NewAttachment[] = [];
@@ -35,6 +36,8 @@ function timer(ms: number): string {
 type Notice = { text: string; tone: "success" | "muted" | "warning" };
 
 export default function CaptureScreen() {
+  const { colors } = useTheme();
+  const styles = useStyles();
   const params = useLocalSearchParams<{ mode?: string; share?: string }>();
   const router = useRouter();
   const { engine, syncNow, online } = useApp();
@@ -286,7 +289,7 @@ export default function CaptureScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors, font) => ({
   root: { flex: 1, backgroundColor: colors.bg },
   content: { flexGrow: 1, padding: space.lg, gap: space.md },
   panel: {
@@ -349,7 +352,7 @@ const styles = StyleSheet.create({
     paddingBottom: space.md,
     gap: 10,
     borderTopWidth: 1,
-    borderTopColor: colors.surfaceRaised,
+    borderTopColor: colors.border,
     backgroundColor: colors.chrome,
   },
   row: { flexDirection: "row", gap: space.sm },
@@ -391,4 +394,4 @@ const styles = StyleSheet.create({
   hudLabel: { fontFamily: monoFamily, fontSize: 11, fontWeight: "700", color: colors.record, letterSpacing: 1.5 },
   timer: { flex: 1, fontFamily: monoFamily, fontSize: 30, fontWeight: "600", color: colors.text, fontVariant: ["tabular-nums"], textAlign: "center" },
   hudFormat: { ...font.monoSm },
-});
+}));

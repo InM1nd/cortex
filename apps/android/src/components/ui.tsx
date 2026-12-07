@@ -13,22 +13,30 @@ import {
   type ViewStyle,
 } from "react-native";
 import { frameRectStyle } from "../dev/frameRect";
-import { colors, font, monoFamily, radius, space, touch } from "../theme";
+import { makeStyles, useTheme } from "../state/uiStyle";
+import { monoFamily, radius, space, touch, type Palette } from "../theme";
 
 export type IconName = ComponentProps<typeof Feather>["name"];
 
-export function Icon({ name, size = 16, color = colors.textMuted }: { name: IconName; size?: number; color?: string }) {
-  return <Feather name={name} size={size} color={color} />;
+export function Icon({ name, size = 16, color }: { name: IconName; size?: number; color?: string }) {
+  const { colors } = useTheme();
+  return <Feather name={name} size={size} color={color ?? colors.textMuted} />;
 }
 
 type ButtonVariant = "primary" | "secondary" | "danger" | "ghost";
 
-const buttonText: Record<ButtonVariant, TextStyle> = {
-  primary: { color: colors.accentText, fontWeight: "600" },
-  secondary: { color: colors.text, fontWeight: "500" },
-  danger: { color: colors.danger, fontWeight: "500" },
-  ghost: { color: colors.textMuted, fontWeight: "500" },
-};
+function buttonText(colors: Palette, variant: ButtonVariant): TextStyle {
+  switch (variant) {
+    case "primary":
+      return { color: colors.accentText, fontWeight: "600" };
+    case "secondary":
+      return { color: colors.text, fontWeight: "500" };
+    case "danger":
+      return { color: colors.danger, fontWeight: "500" };
+    case "ghost":
+      return { color: colors.textMuted, fontWeight: "500" };
+  }
+}
 
 export function Button({
   label,
@@ -51,10 +59,13 @@ export function Button({
   style?: StyleProp<ViewStyle>;
   accessibilityLabel?: string;
 }) {
+  const { colors } = useTheme();
+  const styles = useStyles();
+  const buttonStyles = useButtonStyles();
   const inactive = disabled || busy;
   // A disabled primary drops to a neutral raised fill: dimmed vermilion reads as muddy brown.
   const mutedPrimary = variant === "primary" && disabled && !busy;
-  const text = mutedPrimary ? { color: colors.textFaint, fontWeight: "600" as const } : buttonText[variant];
+  const text = mutedPrimary ? { color: colors.textFaint, fontWeight: "600" as const } : buttonText(colors, variant);
   return (
     <Pressable
       accessibilityRole="button"
@@ -84,7 +95,7 @@ export function IconButton({
   icon,
   onPress,
   accessibilityLabel,
-  color = colors.textMuted,
+  color,
   size = 34,
 }: {
   icon: IconName;
@@ -93,6 +104,8 @@ export function IconButton({
   color?: string;
   size?: number;
 }) {
+  const { colors } = useTheme();
+  const styles = useStyles();
   return (
     <Pressable
       accessibilityRole="button"
@@ -101,7 +114,7 @@ export function IconButton({
       hitSlop={6}
       style={({ pressed }) => [styles.iconButton, { width: size, height: size }, pressed && { backgroundColor: colors.overlay }]}
     >
-      <Feather name={icon} size={16} color={color} />
+      <Feather name={icon} size={16} color={color ?? colors.textMuted} />
     </Pressable>
   );
 }
@@ -117,6 +130,8 @@ export function Chip({
   dotColor,
   icon,
   color,
+  leading,
+  onLongPress,
 }: {
   label: string;
   selected?: boolean;
@@ -125,10 +140,16 @@ export function Chip({
   icon?: IconName;
   /** Text color override for action chips ("+ Project"). */
   color?: string;
+  /** Leading element (project glyph) instead of a dot. */
+  leading?: ReactNode;
+  onLongPress?: () => void;
 }) {
+  const { colors } = useTheme();
+  const styles = useStyles();
   const textColor = selected ? colors.text : (color ?? colors.textMuted);
   const content = (
     <>
+      {leading}
       {dotColor ? <Dot color={dotColor} /> : null}
       {icon ? <Feather name={icon} size={13} color={textColor} /> : null}
       <Text style={[styles.chipText, { color: textColor }]} numberOfLines={1}>
@@ -142,6 +163,7 @@ export function Chip({
       accessibilityRole="button"
       accessibilityState={{ selected }}
       onPress={onPress}
+      {...(onLongPress ? { onLongPress, delayLongPress: 350 } : {})}
       hitSlop={4}
       style={({ pressed }) => [styles.chip, selected && styles.chipSelected, pressed && { backgroundColor: colors.rowHover }]}
     >
@@ -150,10 +172,12 @@ export function Chip({
   );
 }
 
-export function Badge({ label, color = colors.textMuted, mono = false }: { label: string; color?: string; mono?: boolean }) {
+export function Badge({ label, color, mono = false }: { label: string; color?: string; mono?: boolean }) {
+  const { colors } = useTheme();
+  const styles = useStyles();
   return (
     <View style={styles.badge}>
-      <Text style={[styles.badgeText, mono && { fontFamily: monoFamily }, { color }]} numberOfLines={1}>
+      <Text style={[styles.badgeText, mono && { fontFamily: monoFamily }, { color: color ?? colors.textMuted }]} numberOfLines={1}>
         {label}
       </Text>
     </View>
@@ -161,6 +185,7 @@ export function Badge({ label, color = colors.textMuted, mono = false }: { label
 }
 
 export function CountBadge({ count }: { count: number }) {
+  const styles = useStyles();
   return (
     <View style={styles.count}>
       <Text style={styles.countText}>{count > 99 ? "99+" : count}</Text>
@@ -176,6 +201,8 @@ export function Field({
   mono = false,
   ...props
 }: TextInputProps & { label?: string; hint?: string; error?: boolean; mono?: boolean }) {
+  const { colors } = useTheme();
+  const styles = useStyles();
   const [focused, setFocused] = useState(false);
   return (
     <View style={styles.field}>
@@ -211,6 +238,7 @@ export function Field({
 }
 
 export function Card({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
+  const styles = useStyles();
   return <View style={[styles.card, style]}>{children}</View>;
 }
 
@@ -218,13 +246,17 @@ export function Segmented<T extends string>({
   options,
   value,
   onChange,
+  compact = false,
 }: {
-  options: readonly { value: T; label: string }[];
+  options: readonly { value: T; label: string; icon?: IconName }[];
   value: T;
   onChange: (value: T) => void;
+  compact?: boolean;
 }) {
+  const { colors } = useTheme();
+  const styles = useStyles();
   return (
-    <View style={styles.segmented} accessibilityRole="tablist">
+    <View style={[styles.segmented, compact && styles.segmentedCompact]} accessibilityRole="tablist">
       {options.map((option) => {
         const selected = option.value === value;
         return (
@@ -233,9 +265,12 @@ export function Segmented<T extends string>({
             accessibilityRole="tab"
             accessibilityState={{ selected }}
             onPress={() => onChange(option.value)}
-            style={[styles.segment, selected && styles.segmentSelected]}
+            style={[styles.segment, compact && styles.segmentCompact, selected && styles.segmentSelected]}
           >
-            <Text style={[styles.segmentText, selected && { color: colors.text }]}>{option.label}</Text>
+            {option.icon ? <Feather name={option.icon} size={13} color={selected ? colors.text : colors.textMuted} /> : null}
+            <Text style={[styles.segmentText, selected && { color: colors.text }]} numberOfLines={1}>
+              {option.label}
+            </Text>
           </Pressable>
         );
       })}
@@ -245,10 +280,12 @@ export function Segmented<T extends string>({
 
 /** Console property box: fixed mono keys on the left, values on the right. */
 export function PropertyTable({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
+  const styles = useStyles();
   return <View style={[styles.propertyTable, style]}>{children}</View>;
 }
 
 export function PropertyRow({ label, children }: { label: string; children: ReactNode }) {
+  const styles = useStyles();
   return (
     <View style={styles.propertyRow}>
       <Text style={styles.propertyKey}>{label}</Text>
@@ -261,11 +298,15 @@ export function PropertyRow({ label, children }: { label: string; children: Reac
 
 /** Tags in Console amber mono. */
 export function TagList({ tags }: { tags: readonly string[] }) {
+  const { colors } = useTheme();
+  const styles = useStyles();
   if (tags.length === 0) return <Text style={[styles.propertyText, { color: colors.textFaint }]}>—</Text>;
   return <Text style={styles.tags}>{tags.map((tag) => `#${tag}`).join("  ")}</Text>;
 }
 
 export function SettingsGroup({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }) {
+  const { font } = useTheme();
+  const styles = useStyles();
   return (
     <View style={styles.settingsGroup}>
       <View style={styles.settingsHeader}>
@@ -291,6 +332,8 @@ export function SettingsRow({
   /** Controls below the label instead of to its right (chip groups). */
   stacked?: boolean;
 }) {
+  const { font } = useTheme();
+  const styles = useStyles();
   return (
     <View style={[styles.settingsRow, !first && styles.settingsDivider, stacked && { flexDirection: "column", alignItems: "stretch" }]}>
       <View style={stacked ? undefined : { flex: 1 }}>
@@ -304,6 +347,7 @@ export function SettingsRow({
 
 /** Mono uppercase section label. */
 export function SectionTitle({ children, aside }: { children: ReactNode; aside?: ReactNode }) {
+  const styles = useStyles();
   return (
     <View style={styles.sectionRow}>
       <Text style={styles.section}>{children}</Text>
@@ -313,6 +357,8 @@ export function SectionTitle({ children, aside }: { children: ReactNode; aside?:
 }
 
 export function Empty({ title, hint, icon = "inbox" }: { title: string; hint?: string; icon?: IconName }) {
+  const { colors } = useTheme();
+  const styles = useStyles();
   return (
     <View style={styles.empty}>
       <Feather name={icon} size={22} color={colors.textFaint} />
@@ -323,11 +369,13 @@ export function Empty({ title, hint, icon = "inbox" }: { title: string; hint?: s
 }
 
 export function ErrorText({ children }: { children: ReactNode }) {
+  const styles = useStyles();
   return <Text style={styles.error}>{children}</Text>;
 }
 
 /** Bottom sheet; in the browser preview it is confined to the phone frame. */
 export function Sheet({ visible, onClose, children }: { visible: boolean; onClose: () => void; children: ReactNode }) {
+  const styles = useStyles();
   return (
     <Modal visible={visible} transparent animationType="none" onRequestClose={onClose}>
       <View style={[styles.backdrop, frameRectStyle()]}>
@@ -338,14 +386,44 @@ export function Sheet({ visible, onClose, children }: { visible: boolean; onClos
   );
 }
 
-const buttonStyles = StyleSheet.create({
+/** Plain menu row: Feather icon, label, accent checkmark when selected. */
+export function OptionRow({
+  label,
+  icon,
+  selected,
+  onPress,
+  leading,
+}: {
+  label: string;
+  icon?: IconName;
+  selected: boolean;
+  onPress: () => void;
+  leading?: ReactNode;
+}) {
+  const { colors } = useTheme();
+  const styles = useStyles();
+  return (
+    <Pressable
+      accessibilityRole="radio"
+      accessibilityState={{ checked: selected }}
+      onPress={onPress}
+      style={({ pressed }) => [styles.option, pressed && { backgroundColor: colors.rowHover }]}
+    >
+      {leading ?? (icon ? <Feather name={icon} size={15} color={selected ? colors.text : colors.textMuted} /> : null)}
+      <Text style={[styles.optionText, selected && { color: colors.text, fontWeight: "600" }]}>{label}</Text>
+      {selected ? <Feather name="check" size={16} color={colors.accent} /> : null}
+    </Pressable>
+  );
+}
+
+const useButtonStyles = makeStyles((colors) => ({
   primary: { backgroundColor: colors.accent, borderColor: "transparent" },
   secondary: { backgroundColor: colors.surfaceRaised, borderColor: colors.input },
   danger: { backgroundColor: colors.surfaceRaised, borderColor: colors.input },
   ghost: { backgroundColor: "transparent", borderColor: "transparent" },
-});
+}));
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors, font) => ({
   button: {
     minHeight: touch,
     paddingHorizontal: 14,
@@ -427,8 +505,10 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
     padding: 2,
   },
-  segment: { flex: 1, minHeight: 34, alignItems: "center", justifyContent: "center", borderRadius: radius.xs },
-  segmentSelected: { backgroundColor: colors.overlay },
+  segmentedCompact: { flexGrow: 0, flexShrink: 0, flexBasis: "auto" },
+  segment: { flex: 1, flexDirection: "row", gap: 6, minHeight: 34, paddingHorizontal: 10, alignItems: "center", justifyContent: "center", borderRadius: radius.xs },
+  segmentCompact: { flexGrow: 0, flexShrink: 0, flexBasis: "auto", minHeight: 28, paddingHorizontal: 10 },
+  segmentSelected: { backgroundColor: colors.overlay, borderWidth: 1, borderColor: colors.border },
   segmentText: { fontSize: 13, fontWeight: "500", color: colors.textMuted },
   propertyTable: {
     backgroundColor: colors.surface,
@@ -468,7 +548,7 @@ const styles = StyleSheet.create({
   emptyTitle: { fontSize: 16, fontWeight: "600", color: colors.text, marginTop: space.xs },
   emptyHint: { fontSize: 13, lineHeight: 18, color: colors.textMuted, textAlign: "center" },
   error: { color: colors.danger, fontSize: 13, lineHeight: 18 },
-  backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.72)", justifyContent: "flex-end" },
+  backdrop: { flex: 1, backgroundColor: colors.chrome === "#000000" ? "rgba(0,0,0,0.72)" : "rgba(24,24,27,0.32)", justifyContent: "flex-end" },
   sheet: {
     backgroundColor: colors.overlay,
     borderTopLeftRadius: radius.lg,
@@ -478,4 +558,6 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderColor: colors.input,
   },
-});
+  option: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 44, paddingHorizontal: 4, borderRadius: radius.sm },
+  optionText: { flex: 1, fontSize: 14.5, color: colors.textSoft },
+}));

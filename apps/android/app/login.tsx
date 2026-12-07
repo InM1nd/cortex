@@ -1,17 +1,21 @@
 import { Redirect } from "expo-router";
 import { useState } from "react";
-import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { KeyboardAvoidingView, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { CortexMonogram } from "../src/components/BrandMark";
 import { ConnectionForm } from "../src/components/ConnectionForm";
 import { Button, Dot, ErrorText, Field, Icon, Segmented } from "../src/components/ui";
 import { errorMessage } from "../src/lib/outboxSync";
 import { ensureUserDefaults } from "../src/lib/supabase";
 import { useApp } from "../src/state/app";
-import { colors, font, monoFamily, radius, space, touchLarge } from "../src/theme";
+import { makeStyles, useTheme } from "../src/state/uiStyle";
+import { monoFamily, radius, space, touchLarge } from "../src/theme";
 
 type Mode = "password" | "otp";
 
 export default function LoginScreen() {
+  const { colors, font } = useTheme();
+  const styles = useStyles();
   const { client, config, session, setConnection } = useApp();
   const [mode, setMode] = useState<Mode>("password");
   const [email, setEmail] = useState("");
@@ -81,7 +85,7 @@ export default function LoginScreen() {
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
           <View style={styles.brand}>
             <View style={styles.mark}>
-              <Dot color={colors.accent} size={8} />
+              <CortexMonogram size={36} />
             </View>
             <Text style={styles.title}>Cortex</Text>
             <Text style={styles.tagline}>Voice, text and files become notes and tasks.</Text>
@@ -196,21 +200,11 @@ export default function LoginScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles((colors, font) => ({
   root: { flex: 1, backgroundColor: colors.bg },
   content: { flexGrow: 1, padding: space.xl, paddingTop: 56, gap: space.xxl },
   brand: { gap: 6 },
-  mark: {
-    width: 32,
-    height: 32,
-    borderRadius: radius.sm,
-    borderWidth: 1,
-    borderColor: colors.input,
-    backgroundColor: colors.surface,
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: space.md,
-  },
+  mark: { marginBottom: space.md },
   title: { fontSize: 28, fontWeight: "700", letterSpacing: -0.5, color: colors.text },
   tagline: { fontSize: 14, lineHeight: 20, color: colors.textMuted },
   form: { gap: space.md },
@@ -222,4 +216,4 @@ const styles = StyleSheet.create({
   connectionLabel: { fontFamily: monoFamily, fontSize: 10.5, letterSpacing: 1, color: colors.textFaint },
   connectionUrl: { flex: 1, fontFamily: monoFamily, fontSize: 11.5, color: colors.textMuted, textAlign: "right" },
   connectionBody: { padding: space.md, borderTopWidth: 1, borderTopColor: colors.border },
-});
+}));

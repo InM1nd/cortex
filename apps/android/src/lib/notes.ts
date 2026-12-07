@@ -221,6 +221,31 @@ export async function addProject(client: CortexClient, key: string, title: strin
   );
 }
 
+/** Renames a project (`projects.title`); the key never changes. */
+export async function renameProject(client: CortexClient, key: string, title: string): Promise<ProjectRow> {
+  const clean = title.trim();
+  if (!clean) throw new Error("Enter a project name");
+  return check(await client.from("projects").update({ title: clean }).eq("key", key).select("key, title, aliases").single());
+}
+
+/** Blank active note for "New note"; the slug stays unique per project via a time-based suffix. */
+export async function createNote(client: CortexClient, projectKey: string | null, now = Date.now()): Promise<NoteRow> {
+  return check(
+    await client
+      .from("notes")
+      .insert({
+        project_key: projectKey,
+        slug: `untitled-${now.toString(36)}`,
+        type: "note",
+        title: "Untitled",
+        status: "active",
+        origin: "manual",
+      })
+      .select(NOTE_COLUMNS)
+      .single(),
+  );
+}
+
 export async function loadPromotionTargets(client: CortexClient, projectKey: string | null): Promise<PromotionTargets> {
   if (!projectKey) return promotionTargets(null, [], []);
   const [environments, holders] = await Promise.all([

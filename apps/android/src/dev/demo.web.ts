@@ -1,14 +1,24 @@
 import type { OutboxSyncEngine } from "../lib/outboxSync";
 import type { DemoBridge, DemoNetwork, NetworkState } from "./demo";
 import { createMockClient, MockBackend } from "./mockClient";
-import { DEMO_EMAIL } from "./mockData";
+import { getProjectStyles, loadProjectStyles, setProjectStyle } from "../lib/projectStyle";
+import { DEMO_EMAIL, DEMO_PROJECT_STYLES } from "./mockData";
 
 export type { DemoBridge, DemoNetwork, NetworkState } from "./demo";
 
 /** Demo unless the page URL carries `?live=1` (then the real Supabase server from the login form is used). */
 const live = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("live") === "1";
 
+/** Seeds the demo project marks where none are saved (first load, and after a sign-out reset them). */
+async function seedProjectStyles(): Promise<void> {
+  await loadProjectStyles();
+  for (const [key, style] of Object.entries(DEMO_PROJECT_STYLES)) {
+    if (!getProjectStyles()[key]) await setProjectStyle(key, style);
+  }
+}
+
 function createDemo(): DemoBridge {
+  void seedProjectStyles();
   const backend = new MockBackend();
   const client = createMockClient(backend);
   const networkListeners = new Set<(state: NetworkState) => void>();
@@ -58,6 +68,7 @@ function createDemo(): DemoBridge {
     },
     async signIn() {
       await client.auth.signInWithPassword({ email: DEMO_EMAIL, password: "demo" });
+      await seedProjectStyles();
     },
     subscribe(listener) {
       listeners.add(listener);

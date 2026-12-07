@@ -9,6 +9,12 @@ const TANDEM = "github.com/inm1nd/tandem";
 const JOBBER = "github.com/inm1nd/jobber";
 
 export type Row = Record<string, unknown>;
+
+/** Project marks the demo starts with, so glyphs show up right away. */
+export const DEMO_PROJECT_STYLES: Record<string, { icon?: string; hue?: number }> = {
+  [CORTEX]: { icon: "i:cpu", hue: 250 },
+  [TANDEM]: { icon: "i:board", hue: 300 },
+};
 export type DemoTables = Record<string, Row[]>;
 
 const id = (n: number) => `d0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;

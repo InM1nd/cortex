@@ -10,6 +10,7 @@ import { accountCache, sqliteOutboxStore } from "../lib/db";
 import { localFiles } from "../lib/files";
 import { OutboxSyncEngine, type FlushResult, type LocalCapture } from "../lib/outboxSync";
 import { createSupabaseRemote } from "../lib/remote";
+import { resetProjectStyles } from "../lib/projectStyle";
 import { secureStore } from "../lib/secureStore";
 import { isSyncing } from "../lib/workspace";
 import { createCortexClient, type CortexClient } from "../lib/supabase";
@@ -176,6 +177,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     ownerRef.current = null;
     setLastUserId(null);
     await signOutAndWipe(secureStore, accountCache, async () => client?.auth.signOut());
+    await resetProjectStyles();
     setSession(null);
   }, [client]);
 

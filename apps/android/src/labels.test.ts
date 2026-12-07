@@ -3,12 +3,14 @@ import {
   attachmentStatusLabel,
   captureStatusLabel,
   dayGroup,
+  groupNotes,
   groupNotesByDay,
   linkGroupLabel,
+  noteStatusLabel,
   plural,
-  PROJECT_COLORS,
-  projectColor,
+  providerLabel,
   relativeTime,
+  timeAgo,
   sourceLabel,
   effortLabel,
   formatBytes,
@@ -63,17 +65,6 @@ describe("English labels", () => {
 });
 
 describe("Console helpers", () => {
-  it("hashes project keys to stable hues", () => {
-    expect(projectColor(null)).toBe("#717171");
-    expect(projectColor("_shared")).toBe("#BEBEBE");
-    const key = "github.com/inm1nd/cortex";
-    expect(projectColor(key)).toBe(projectColor(key));
-    expect(PROJECT_COLORS).toContain(projectColor(key));
-    let hash = 0;
-    for (const ch of "ab") hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
-    expect(projectColor("ab")).toBe(PROJECT_COLORS[hash % PROJECT_COLORS.length]);
-  });
-
   it("formats relative time", () => {
     const now = new Date(2026, 11, 6, 12, 0).getTime();
     const ago = (ms: number) => new Date(now - ms).toISOString();
@@ -99,10 +90,68 @@ describe("Console helpers", () => {
     ]);
   });
 
-  it("labels sources, links, attachments and plurals", () => {
-    expect(sourceLabel.android).toBe("Android");
-    expect(linkGroupLabel("derived_from", "out")).toBe("derived from");
-    expect(linkGroupLabel("derived_from", "in")).toBe("source of");
+  it("formats long ages", () => {
+    const now = new Date(2026, 11, 6, 12, 0).getTime();
+    const ago = (ms: number) => new Date(now - ms).toISOString();
+    expect(timeAgo(ago(10_000), now)).toBe("just now");
+    expect(timeAgo(ago(18 * 60_000), now)).toBe("18 min ago");
+    expect(timeAgo(ago(3 * 3_600_000), now)).toBe("3 h ago");
+    expect(timeAgo(ago(30 * 3_600_000), now)).toBe("yesterday");
+    expect(timeAgo(ago(4 * 86_400_000), now)).toBe("4 days ago");
+  });
+
+  it("groups notes by date, project, type or not at all", () => {
+    const now = new Date(2026, 11, 6, 12, 0);
+    const at = (d: number) => new Date(2026, 11, d, 10).toISOString();
+    const notes = [
+      { id: "a", updated_at: at(6), project_key: "github.com/me/zeta", type: "task" as const },
+      { id: "b", updated_at: at(5), project_key: null, type: "idea" as const },
+      { id: "c", updated_at: at(5), project_key: "_shared", type: "task" as const },
+      { id: "d", updated_at: at(1), project_key: "github.com/me/alpha", type: "note" as const },
+    ];
+    const shape = (by: Parameters<typeof groupNotes>[1]) => groupNotes(notes, by, now).map((g) => [g.title, g.notes.map((n) => n.id)]);
+    expect(shape("date")).toEqual([
+      ["Today", ["a"]],
+      ["Yesterday", ["b", "c"]],
+      ["This week", ["d"]],
+    ]);
+    expect(shape("project")).toEqual([
+      ["alpha", ["d"]],
+      ["zeta", ["a"]],
+      ["Shared", ["c"]],
+      ["No project", ["b"]],
+    ]);
+    expect(groupNotes(notes, "project", now)[3]?.projectKey).toBeNull();
+    expect(shape("type")).toEqual([
+      ["Idea", ["b"]],
+      ["Task", ["a", "c"]],
+      ["Note", ["d"]],
+    ]);
+    expect(shape("none")).toEqual([["All notes", ["a", "b", "c", "d"]]]);
+    expect(groupNotes([], "none", now)).toEqual([]);
+  });
+
+  it("matches the Mac copy for sources, links, statuses and providers", () => {
+    expect(sourceLabel).toEqual({ android: "Android", mac: "Mac", mcp: "MCP", share: "Share sheet", tandem: "Tandem" });
+    expect(["relates", "derived_from", "duplicates", "implements", "supersedes"].map((k) => linkGroupLabel(k, "out"))).toEqual([
+      "Related",
+      "Derived from",
+      "Duplicates",
+      "Implements",
+      "Replaces",
+    ]);
+    expect(["relates", "derived_from", "duplicates", "implements", "supersedes"].map((k) => linkGroupLabel(k, "in"))).toEqual([
+      "Related",
+      "Source for",
+      "Duplicated by",
+      "Implemented by",
+      "Replaced by",
+    ]);
+    expect(noteStatusLabel.archived).toBe("Archived");
+    expect(providerLabel).toEqual({ anthropic: "Anthropic", gemini: "Gemini", openai: "OpenAI" });
+  });
+
+  it("labels attachments and plurals", () => {
     expect(attachmentStatusLabel.ready.text).toBe("ready");
     expect(plural(1, "capture")).toBe("1 capture");
     expect(plural(2, "capture")).toBe("2 captures");
