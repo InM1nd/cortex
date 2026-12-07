@@ -7,6 +7,7 @@ import { OutboxBanner } from "../../src/components/OutboxBanner";
 import { ProjectEditor } from "../../src/components/ProjectEditor";
 import { ProjectGlyph } from "../../src/components/ProjectGlyph";
 import { AddProjectModal } from "../../src/components/ProjectPicker";
+import { ProjectFilter } from "../../src/components/ProjectFilter";
 import { Chip, Empty, ErrorText, Icon, IconButton, OptionRow, Sheet, type IconName } from "../../src/components/ui";
 import { groupNotes, noteTypeLabel, plural, projectLabel, promotionLabel, relativeTime, type NoteGroup } from "../../src/labels";
 import { cacheFeedNotes, searchCachedNotes } from "../../src/lib/db";
@@ -166,34 +167,12 @@ export default function FeedScreen() {
         </Pressable>
       </View>
       {error ? <ErrorText>{error}</ErrorText> : null}
-      <HorizontalScroll contentContainerStyle={styles.chips}>
-        <Chip label="All" selected={project === null} onPress={() => setProject(null)} />
-        <Chip
-          label="Shared"
-          leading={<ProjectGlyph projectKey={SHARED_PROJECT_KEY} size={13} />}
-          selected={project === SHARED_PROJECT_KEY}
-          onPress={() => setProject(SHARED_PROJECT_KEY)}
-        />
-        {projects
-          .filter((p) => p.key !== SHARED_PROJECT_KEY)
-          .map((p) => (
-            <Chip
-              key={p.key}
-              label={p.title || projectLabel(p.key)}
-              leading={<ProjectGlyph projectKey={p.key} size={13} />}
-              selected={project === p.key}
-              onPress={() => setProject(p.key)}
-              onLongPress={() => setEditingProject(p)}
-            />
-          ))}
-        {project === NO_PROJECT_FILTER ? (
-          <Chip label="No project" leading={<ProjectGlyph projectKey={null} size={13} />} selected onPress={() => setProject(null)} />
-        ) : null}
+      <View style={styles.filterRow}>
+        <ProjectFilter projects={projects} value={project} onChange={setProject} onAdd={() => setAdding(true)} />
         {selectedProject ? (
-          <Chip label="Edit" icon="edit-2" color={colors.textSoft} onPress={() => setEditingProject(selectedProject)} />
+          <IconButton icon="edit-2" accessibilityLabel={`Edit ${selectedProject.title || projectLabel(selectedProject.key)}`} onPress={() => setEditingProject(selectedProject)} />
         ) : null}
-        <Chip label="Project" icon="plus" color={colors.textSoft} onPress={() => setAdding(true)} />
-      </HorizontalScroll>
+      </View>
       <HorizontalScroll contentContainerStyle={styles.chips}>
         <Chip label="Archive" icon="archive" selected={includeArchived} onPress={() => setIncludeArchived((v) => !v)} />
         <Chip label="On board" icon="layers" selected={onBoard} onPress={() => setOnBoard((v) => !v)} />
@@ -384,6 +363,7 @@ const useStyles = makeStyles((colors, font) => ({
   },
   searchInput: { flex: 1, height: 40, color: colors.text, fontSize: 14.5, paddingVertical: 0 },
   chips: { gap: 6, paddingVertical: 1 },
+  filterRow: { flexDirection: "row", alignItems: "center", gap: 6 },
   offline: { flexDirection: "row", alignItems: "center", gap: 6 },
   offlineText: { fontFamily: monoFamily, fontSize: 11, color: colors.warning },
   groupHeader: {
