@@ -32,7 +32,7 @@ bundled into Android builds.
 ```sh
 pnpm web                      # Metro dev server, opens http://localhost:8081
 pnpm build:web                # static export to ./dist (gitignored)
-pnpm serve:web                # serve ./dist on http://localhost:8081
+pnpm serve:web                # serve ./dist on 0.0.0.0:8081 (SPA fallback, any route reloads)
 ```
 
 Demo data is in memory by default; add `?live=1` to sign in to a real Supabase server instead.

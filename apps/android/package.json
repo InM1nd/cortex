@@ -8,10 +8,10 @@
     "android": "expo run:android",
     "prebuild": "expo prebuild --platform android",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run",
+    "test": "vitest run && node --test scripts/*.test.mjs",
     "web": "expo start --web",
     "build:web": "expo export --platform web",
-    "serve:web": "expo serve --port 8081"
+    "serve:web": "node scripts/serve-web.mjs"
   },
   "dependencies": {
     "@cortex/core": "workspace:*",
