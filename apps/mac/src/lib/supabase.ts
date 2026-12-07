@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@cortex/core";
+import { createMockClient } from "../dev/mockClient.ts";
 import type { ConnectionConfig } from "./config.ts";
 
 export type CortexClient = SupabaseClient<Database>;
@@ -10,6 +11,8 @@ export type CortexClient = SupabaseClient<Database>;
  * URL, so switching servers never mixes sessions.
  */
 export function createCortexClient(config: ConnectionConfig): CortexClient {
+  // Same check as config.ts MOCK_MODE, inlined so Vite folds it to `false` and drops src/dev/ from builds.
+  if (import.meta.env.DEV && import.meta.env.VITE_MOCK === "1") return createMockClient();
   return createClient<Database>(config.url, config.anonKey, {
     auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
   });

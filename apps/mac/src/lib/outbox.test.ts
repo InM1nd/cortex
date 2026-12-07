@@ -150,7 +150,7 @@ describe("OutboxSyncEngine", () => {
       owner_id: USER,
       attachments: [{ name: "Отчёт.pdf", mime: "application/pdf", bytes: bytes("%PDF") }],
     });
-    expect(item.raw_text).toBe("Вложения: Отчёт.pdf");
+    expect(item.raw_text).toBe("Attachments: Отчёт.pdf");
     remote.fail.attachment = new Error("network down");
     const first = await engine.flush();
     expect(first.interrupted).toBe(true);
@@ -171,8 +171,8 @@ describe("OutboxSyncEngine", () => {
   it("rejects oversized and empty input before anything is stored", async () => {
     const { engine, store } = setup();
     const huge = { name: "big.bin", mime: "", bytes: new Uint8Array(MAX_ATTACHMENT_BYTES + 1) };
-    await expect(engine.enqueue({ kind: "text", raw_text: "x", owner_id: USER, attachments: [huge] })).rejects.toThrow("25 МБ");
-    await expect(engine.enqueue({ kind: "text", raw_text: "   ", owner_id: USER })).rejects.toThrow("Пустой");
+    await expect(engine.enqueue({ kind: "text", raw_text: "x", owner_id: USER, attachments: [huge] })).rejects.toThrow("25 MB");
+    await expect(engine.enqueue({ kind: "text", raw_text: "   ", owner_id: USER })).rejects.toThrow("Empty");
     expect(store.items.size).toBe(0);
   });
 
@@ -183,8 +183,30 @@ describe("OutboxSyncEngine", () => {
     expect((await engine.flush()).failed).toBe(1);
     expect([...store.items.values()][0]?.state).toBe("failed");
     expect((await engine.flush()).synced).toBe(0);
-    await engine.retryFailed();
+    await engine.retryFailed(USER);
     expect((await engine.flush()).synced).toBe(1);
+  });
+
+  it("retries and discards only the signed-in account's failed captures", async () => {
+    const { engine, remote, store } = setup();
+    await engine.enqueue({ kind: "text", raw_text: "mine", owner_id: USER });
+    await engine.enqueue({ kind: "text", raw_text: "theirs", owner_id: OTHER_USER });
+    // Park both as failed directly: the other account's item never uploads under this session.
+    for (const item of store.items.values()) store.items.set(item.client_id, { ...item, state: "failed" });
+    await engine.retryFailed(USER);
+    const states = () => Object.fromEntries([...store.items.values()].map((i) => [i.raw_text, i.state]));
+    expect(states()).toEqual({ mine: "pending", theirs: "failed" });
+    store.items.forEach((item, id) => store.items.set(id, { ...item, state: "failed" }));
+    expect(await engine.discardFailed(USER)).toBe(1);
+    expect(states()).toEqual({ theirs: "failed" });
+    void remote;
+  });
+
+  it("rejects recordings over the upload limit", async () => {
+    const { engine, store } = setup();
+    const audio = { name: "voice", mime: "audio/mp4", bytes: new Uint8Array(MAX_ATTACHMENT_BYTES + 1) };
+    await expect(engine.enqueue({ kind: "audio", audio, owner_id: USER })).rejects.toThrow("25 MB");
+    expect(store.items.size).toBe(0);
   });
 
   it("waits until the backoff is due, then wakes on time", async () => {

@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Cortex записывает голосовые заметки в окне быстрого захвата.</string>
+  <string>Cortex records voice notes in the Quick Capture window.</string>
 </dict>
 </plist>

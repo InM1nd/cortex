@@ -1,6 +1,6 @@
 # @cortex/mac
 
-Tauri v2 menu bar app for macOS: global capture hotkey, offline outbox, Inbox triage, Harvest review,
+Tauri v2 menu bar app for macOS: global capture hotkey, offline outbox, one Review queue (captures + drafts from code),
 notes editor (CodeMirror 6) and knowledge graph. React 19 + Vite + strict TypeScript; shared logic from
 `@cortex/core`.
 
@@ -16,10 +16,17 @@ pnpm --filter @cortex/mac dev           # browser-only preview (no hotkey/tray/S
 
 ## Windows
 
-- `main` (`index.html`, 1200×800, min 900×600): sidebar with Инбокс, Ревью Harvest, Заметки, Граф, Настройки.
-  Closing hides it to the tray; «Выход» in the tray menu quits. Starts hidden when launched at login.
+- `main` (`index.html`, 1200×800, min 900×600, overlay title bar): Review, Notes, Map, Settings (`⌘1`–`⌘4`),
+  `⌘K` command palette. Two skins over the same components, picked in Settings → Appearance and stored in
+  `localStorage` (`cortex.ui.style`, default Console): **Desk** (floating cards, pill buttons) and **Console**
+  (command bar + icon rail, mono metadata). Each has a light and a dark theme (default: Console dark, Desk light; or follow macOS) and
+  an accent color (Settings → Appearance). Both live in `src/styles.css`; `⌘\` hides the sidebar in either.
+  Review shortcuts: `J`/`K` move, `↵` keep, `B` keep & send to board, `E` edit, `⌫` dismiss.
+  UI copy is English (`src/labels.ts`); Android stays Russian.
+- Demo data: `VITE_MOCK=1 pnpm tauri dev` swaps Supabase for an in-memory fake (`src/dev/`); dev builds only.
+  Closing hides it to the tray; "Quit Cortex" in the tray menu quits. Starts hidden when launched at login.
 - `capture` (`capture.html`, 580×240, frameless, always on top, all Spaces): toggled by `⌥⇧Space`
-  (configurable in Настройки). `⌘↵` always sends; `↵` sends unless toggled off (`⇧↵` newline); `Esc` hides.
+  (configurable in Settings). `⌘↵` always sends; `↵` sends unless toggled off (`⇧↵` newline); `Esc` hides.
   Mic (`MediaRecorder`, `audio/mp4` in WKWebView) and drag-and-drop / 📎 files up to 25 MB.
 
 ## Offline capture

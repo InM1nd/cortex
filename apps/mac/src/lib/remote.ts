@@ -17,7 +17,7 @@ function storageError(error: { message: string; status?: number | string | undef
 export function createSupabaseRemote(getClient: () => CortexClient | null): SyncRemote {
   const client = (): CortexClient => {
     const current = getClient();
-    if (!current) throw new SyncError("нет подключения к серверу", true);
+    if (!current) throw new SyncError("no connection to the server", true);
     return current;
   };
 

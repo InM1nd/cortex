@@ -30,13 +30,13 @@ export function LoginView() {
   };
 
   return (
-    <div className="login">
+    <div className="login" data-tauri-drag-region>
       <div className="login-card">
         <h1>Cortex</h1>
-        <p className="muted">Второй мозг: захват, триаж, заметки.</p>
+        <p className="muted">Your second brain: capture, triage, notes.</p>
         {access.mode === "offline" && (
           <div className="banner info">
-            {online ? "Сессия истекла." : "Нет сети."} Быстрый захват ({prettyShortcut(currentShortcut())}) работает — записи уйдут после входа.
+            {online ? "Your session expired." : "You're offline."} Quick Capture ({prettyShortcut(currentShortcut())}) still works — captures sync after you sign in.
           </div>
         )}
 
@@ -56,20 +56,21 @@ export function LoginView() {
             </label>
             {mode === "password" ? (
               <label className="field">
-                <span>Пароль</span>
+                <span>Password</span>
                 <input className="input" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
               </label>
             ) : (
               otpSent && (
                 <label className="field">
-                  <span>Код из письма</span>
+                  <span>Code from email</span>
                   <input className="input mono" inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} />
                 </label>
               )
             )}
+            {mode === "otp" && otpSent && <p className="muted small">We sent a code to {email.trim()}.</p>}
             <ErrorText>{error}</ErrorText>
             <Button type="submit" variant="primary" busy={busy} disabled={!email.trim()}>
-              {mode === "password" ? "Войти" : otpSent ? "Подтвердить код" : "Отправить код"}
+              {mode === "password" ? "Sign In" : otpSent ? "Verify Code" : "Send Code"}
             </Button>
             <button
               type="button"
@@ -80,15 +81,15 @@ export function LoginView() {
                 setError(null);
               }}
             >
-              {mode === "password" ? "Войти по коду из письма" : "Войти по паролю"}
+              {mode === "password" ? "Sign in with an email code instead" : "Sign in with a password instead"}
             </button>
           </form>
         ) : (
-          <p className="muted">Укажите адрес сервера и anon key.</p>
+          <p className="muted">Enter the server URL and anon key under Connection to sign in.</p>
         )}
 
         <details open={showConnection} onToggle={(e) => setShowConnection(e.currentTarget.open)} className="connection">
-          <summary>Подключение</summary>
+          <summary>Connection</summary>
           <ConnectionForm initial={config} onSave={setConnection} />
         </details>
       </div>

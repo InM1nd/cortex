@@ -1,5 +1,6 @@
 import type { Session } from "@supabase/supabase-js";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { clearAccountData } from "../lib/accountData.ts";
 import { captureAccess, lastSignedInUserId, rememberUser, signOut as authSignOut, type CaptureAccess } from "../lib/auth.ts";
 import { loadConnection, saveConnection, type ConnectionConfig } from "../lib/config.ts";
 import { nextWakeDelayMs, type FlushResult, type LocalCapture, type OutboxSyncEngine } from "../lib/outbox.ts";
@@ -47,7 +48,7 @@ export function AppProvider({ children, flushOwner = true }: { children: ReactNo
         if (!cancelled) setEngine(created);
       },
       (error: unknown) => {
-        if (!cancelled) setOutboxError(`Локальная очередь недоступна: ${error instanceof Error ? error.message : String(error)}`);
+        if (!cancelled) setOutboxError(`Local queue unavailable: ${error instanceof Error ? error.message : String(error)}`);
       },
     );
     return () => {
@@ -71,6 +72,9 @@ export function AppProvider({ children, flushOwner = true }: { children: ReactNo
       setSession(next);
       // Never forget the user here: a failed refresh offline also emits a null session.
       if (next) {
+        // Another account on this Mac: drop the previous one's cached notes and drafts first.
+        const previous = lastSignedInUserId();
+        if (previous && previous !== next.user.id) clearAccountData();
         rememberUser(next.user.id);
         setLastUser(next.user.id);
       }
@@ -149,11 +153,14 @@ export function AppProvider({ children, flushOwner = true }: { children: ReactNo
   }, [session, engine, flushOwner, syncNow]);
 
   const setConnection = useCallback((next: ConnectionConfig) => {
+    // Another server = another dataset: never show its notes from the old server's cache.
+    if (loadConnection()?.url !== next.url) clearAccountData();
     saveConnection(next);
     setConfig(next);
   }, []);
 
   const signOut = useCallback(async () => {
+    clearAccountData(); // First: a failed network call must not leave the cache behind.
     await authSignOut(client);
     setLastUser(null);
     setSession(null);

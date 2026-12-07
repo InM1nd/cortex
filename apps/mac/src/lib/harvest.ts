@@ -1,4 +1,4 @@
-import { SHARED_PROJECT_KEY, type NoteSource, type NoteStatus, type NoteType } from "@cortex/core";
+import type { NoteSource, NoteStatus, NoteType } from "@cortex/core";
 
 export interface HarvestDraft {
   id: string;
@@ -11,30 +11,6 @@ export interface HarvestDraft {
   token_estimate: number;
   version: number;
   updated_at: string;
-}
-
-export interface HarvestGroup {
-  project_key: string | null;
-  notes: HarvestDraft[];
-  tokens: number;
-}
-
-/** By project: named projects alphabetically, then `_shared`, then unassigned; newest note first. */
-export function groupHarvestDrafts(drafts: readonly HarvestDraft[]): HarvestGroup[] {
-  const groups = new Map<string | null, HarvestDraft[]>();
-  for (const draft of drafts) {
-    const list = groups.get(draft.project_key) ?? [];
-    list.push(draft);
-    groups.set(draft.project_key, list);
-  }
-  const rank = (key: string | null): number => (key === null ? 2 : key === SHARED_PROJECT_KEY ? 1 : 0);
-  return [...groups.entries()]
-    .map(([project_key, notes]) => ({
-      project_key,
-      notes: [...notes].sort((a, b) => b.updated_at.localeCompare(a.updated_at)),
-      tokens: notes.reduce((sum, n) => sum + n.token_estimate, 0),
-    }))
-    .sort((a, b) => rank(a.project_key) - rank(b.project_key) || (a.project_key ?? "").localeCompare(b.project_key ?? ""));
 }
 
 export type HarvestDecision = "accept" | "reject";

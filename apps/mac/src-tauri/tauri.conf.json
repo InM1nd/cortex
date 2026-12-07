@@ -21,11 +21,17 @@
         "minHeight": 600,
         "center": true,
         "visible": false,
-        "dragDropEnabled": false
+        "dragDropEnabled": false,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": {
+          "x": 18,
+          "y": 26
+        }
       },
       {
         "label": "capture",
-        "title": "Cortex — Захват",
+        "title": "Cortex — Quick Capture",
         "url": "capture.html",
         "width": 580,
         "height": 240,
@@ -36,7 +42,8 @@
         "visible": false,
         "center": true,
         "visibleOnAllWorkspaces": true,
-        "dragDropEnabled": false
+        "dragDropEnabled": false,
+        "transparent": true
       }
     ],
     "security": {
@@ -44,7 +51,8 @@
       "dangerousDisableAssetCspModification": [
         "style-src"
       ]
-    }
+    },
+    "macOSPrivateApi": true
   },
   "bundle": {
     "active": true,

@@ -47,7 +47,7 @@ export async function currentSession(client: CortexClient | null): Promise<Sessi
 }
 
 async function afterSignIn(client: CortexClient, session: Session | null, store: KeyValueStore): Promise<void> {
-  if (!session) throw new Error("Сервер не вернул сессию");
+  if (!session) throw new Error("The server didn't return a session");
   rememberUser(session.user.id, store);
   await ensureUserDefaults(client);
 }
@@ -79,6 +79,10 @@ export async function verifyEmailOtp(
   await afterSignIn(client, data.session, store);
 }
 
+/**
+ * Forget this Mac's user, then end the session. `local` scope still revokes this session's refresh
+ * token on the server when online (supabase-js sends the logout request), but leaves the phone signed in.
+ */
 export async function signOut(client: CortexClient | null, store: KeyValueStore = defaultStore()): Promise<void> {
   forgetUser(store);
   if (client) await client.auth.signOut({ scope: "local" });

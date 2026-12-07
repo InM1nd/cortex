@@ -1,27 +1,273 @@
 import { TriageEffortSchema, TriageProviderSchema, type TablesUpdate } from "@cortex/core";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ConnectionForm } from "../components/ConnectionForm.tsx";
+import { Dropdown } from "../components/Dropdown.tsx";
 import { Button, ErrorText } from "../components/ui.tsx";
-import { MODEL_PRESETS, RETENTION, effortLabel, formatDate } from "../labels.ts";
+import { MODEL_PRESETS, RETENTION, effortLabel, formatDate, plural, providerLabel, timeAgo } from "../labels.ts";
 import { fetchSettings, updateSettings, type SettingsRow } from "../lib/notes.ts";
 import { errorMessage } from "../lib/outbox.ts";
 import { acceleratorFromEvent, currentShortcut, prettyShortcut, saveShortcut } from "../lib/shortcut.ts";
 import { DEFAULT_SHORTCUT, autostart, confirmAction, isTauri, updateGlobalShortcut } from "../lib/tauriBridge.ts";
 import { downloadPercent, updater, useUpdater } from "../lib/updater.ts";
 import { useApp, useClient } from "../state/app.tsx";
+import { Icon } from "../components/icons.tsx";
+import {
+  ACCENTS,
+  noteOpenMode,
+  notesDensity,
+  resolvedTheme,
+  setAccent,
+  setTextSize,
+  setThemePref,
+  setUiStyle,
+  useAccent,
+  useResolvedTheme,
+  useTextSize,
+  useThemePref,
+  useUiStyle,
+  type Accent,
+  type TextSize,
+  type UiStyle,
+} from "../state/uiStyle.ts";
+
+const SECTIONS = [
+  { id: "appearance", label: "Appearance", render: () => <AppearanceSection /> },
+  { id: "capture", label: "Capture", render: () => <HotkeySection /> },
+  { id: "sorting", label: "AI sorting", render: () => <TriageSection /> },
+  { id: "sync", label: "Sync", render: () => <OutboxSection /> },
+  { id: "shortcuts", label: "Shortcuts", render: () => <ShortcutsSection /> },
+  { id: "about", label: "About", render: () => <UpdateSection /> },
+  { id: "account", label: "Account", render: () => <ConnectionSection /> },
+] as const;
 
 export function SettingsView() {
+  const scroller = useRef<HTMLDivElement>(null);
+  const [current, setCurrent] = useState<string>(SECTIONS[0].id);
+
+  // Highlight the section whose heading is nearest the top of the scroll area.
+  const onScroll = () => {
+    const host = scroller.current;
+    if (!host) return;
+    const top = host.getBoundingClientRect().top + 24;
+    let active: string = SECTIONS[0].id;
+    for (const { id } of SECTIONS) {
+      const el = host.querySelector(`#settings-${id}`);
+      if (el && el.getBoundingClientRect().top <= top) active = id;
+    }
+    if (host.scrollTop + host.clientHeight >= host.scrollHeight - 4) active = "account";
+    setCurrent(active);
+  };
+
   return (
-    <section className="view settings">
-      <header className="view-head">
-        <h1>Настройки</h1>
+    <section className="settings">
+      <header className="view-head" data-tauri-drag-region>
+        <h1>Settings</h1>
       </header>
-      <HotkeySection />
-      <TriageSection />
-      <OutboxSection />
-      <UpdateSection />
-      <ConnectionSection />
+      <div className="settings-body">
+        <nav className="settings-nav" aria-label="Settings sections">
+          {SECTIONS.map(({ id, label }) => (
+            <button
+              key={id}
+              type="button"
+              className={current === id ? "active" : ""}
+              onClick={() => {
+                scroller.current?.querySelector(`#settings-${id}`)?.scrollIntoView({ block: "start" });
+                setCurrent(id);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+        <div className="settings-scroll" ref={scroller} onScroll={onScroll}>
+          <div className="settings-col">
+            {SECTIONS.map(({ id, render }) => (
+              <div key={id} id={`settings-${id}`} className="settings-anchor">
+                {render()}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
     </section>
+  );
+}
+
+const SHORTCUTS: { group: string; keys: [string, string][] }[] = [
+  { group: "Anywhere", keys: [["Quick Capture", ""]] },
+  {
+    group: "App",
+    keys: [
+      ["Command palette", "⌘K"],
+      ["Quick Capture from inside Cortex", "⌘⇧N"],
+      ["Review · Notes · Map · Settings", "⌘1 – ⌘4"],
+      ["Show or hide the sidebar", "⌘\\"],
+    ],
+  },
+  {
+    group: "Notes",
+    keys: [
+      ["New note", "⌘N"],
+      ["Search notes", "⌘F"],
+      ["Save", "⌘S"],
+      ["Link another note", "[["],
+    ],
+  },
+  {
+    group: "Review",
+    keys: [
+      ["Next / previous", "J / K"],
+      ["Keep", "↵"],
+      ["Keep and send to board", "B"],
+      ["Edit", "E"],
+      ["Dismiss", "⌫"],
+    ],
+  },
+  { group: "Map", keys: [["Find a note, then jump to it", "type, then ↵"], ["Clear selection", "Esc"]] },
+];
+
+function ShortcutsSection() {
+  const capture = prettyShortcut(currentShortcut());
+  return (
+    <SettingsGroup title="Keyboard shortcuts">
+      {SHORTCUTS.map(({ group, keys }) => (
+        <div key={group} className="settings-row shortcut-group">
+          <span className="shortcut-group-name">{group}</span>
+          <dl className="shortcut-list">
+            {keys.map(([label, key]) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd>
+                  <kbd>{key || capture}</kbd>
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      ))}
+    </SettingsGroup>
+  );
+}
+
+const TEXT_SIZES: TextSize[] = ["auto", "13", "14", "15", "16", "17"];
+
+const STYLES: { value: UiStyle; name: string; text: string }[] = [
+  { value: "console", name: "Console", text: "Dense and keyboard-first. Lists with a detail pane; notes open as Markdown." },
+  { value: "desk", name: "Desk", text: "Soft and roomy. Floating cards, pill buttons, more breathing space." },
+];
+
+function AppearanceSection() {
+  const style = useUiStyle();
+  const textSize = useTextSize();
+  const openMode = noteOpenMode.use();
+  const density = notesDensity.use();
+  const themePref = useThemePref();
+  const theme = useResolvedTheme();
+  const accent = useAccent();
+  const skinDefault = style === "desk" ? "graphite" : "vermilion";
+  return (
+    <SettingsGroup title="Appearance">
+      <div className="style-picker" role="radiogroup" aria-label="Interface style">
+        {STYLES.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            role="radio"
+            aria-checked={style === option.value}
+            className={`style-option style-${option.value}${style === option.value ? " active" : ""}`}
+            onClick={() => setUiStyle(option.value)}
+          >
+            <span className="style-thumb" aria-hidden>
+              <i />
+              <i />
+              <i />
+            </span>
+            <b>{option.name}</b>
+            <span>{option.text}</span>
+          </button>
+        ))}
+      </div>
+      <SettingsRow label="Theme" hint={themePref === "skin" ? `Style default: ${resolvedTheme(style, "skin")}` : themePref === "system" ? `Follows macOS (now ${theme})` : undefined}>
+        <div className="segmented">
+          {(["skin", "system", "light", "dark"] as const).map((value) => (
+            <button key={value} type="button" className={themePref === value ? "active" : ""} onClick={() => setThemePref(value)}>
+              {value === "light" && <Icon name="sun" />}
+              {value === "dark" && <Icon name="moon" />}
+              {value === "skin" ? "Default" : value === "system" ? "System" : value === "light" ? "Light" : "Dark"}
+            </button>
+          ))}
+        </div>
+      </SettingsRow>
+      <SettingsRow label="Accent" hint="Buttons, selection and focus">
+        <div className="swatches" role="radiogroup" aria-label="Accent color">
+          {(["skin", ...Object.keys(ACCENTS)] as Accent[]).map((value) => {
+            const name = value === "skin" ? skinDefault : value;
+            const label = value === "skin" ? `Style default (${ACCENTS[name].label})` : ACCENTS[name].label;
+            return (
+              <button
+                key={value}
+                type="button"
+                role="radio"
+                aria-checked={accent === value}
+                aria-label={label}
+                title={label}
+                className={`swatch${accent === value ? " on" : ""}${value === "skin" ? " swatch-auto" : ""}`}
+                style={value === "skin" ? undefined : { background: ACCENTS[name][theme] }}
+                onClick={() => setAccent(value)}
+              >
+                {value === "skin" ? "A" : null}
+              </button>
+            );
+          })}
+        </div>
+      </SettingsRow>
+      <SettingsRow label="Note text size" hint="Editor and reading view">
+        <Dropdown
+          value={textSize}
+          options={TEXT_SIZES.map((size) => ({ value: size, label: size === "auto" ? `Default (${style === "console" ? 13 : 15} px)` : `${size} px` }))}
+          onChange={setTextSize}
+        />
+      </SettingsRow>
+      <SettingsRow label="Open notes in" hint="You can always switch with Edit / Read in the note">
+        <div className="segmented">
+          {(["auto", "edit", "preview"] as const).map((mode) => (
+            <button key={mode} type="button" className={openMode === mode ? "active" : ""} onClick={() => noteOpenMode.set(mode)}>
+              {mode === "auto" ? "Default" : mode === "edit" ? "Edit" : "Read"}
+            </button>
+          ))}
+        </div>
+      </SettingsRow>
+      <SettingsRow label="Note list" hint="Detailed shows the summary, type, project and tags">
+        <div className="segmented">
+          {(["detailed", "compact"] as const).map((value) => (
+            <button key={value} type="button" className={density === value ? "active" : ""} onClick={() => notesDensity.set(value)}>
+              {value === "detailed" ? "Detailed" : "Compact"}
+            </button>
+          ))}
+        </div>
+      </SettingsRow>
+    </SettingsGroup>
+  );
+}
+
+function SettingsGroup({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="settings-group">
+      <h2>{title}</h2>
+      <div className="settings-rows">{children}</div>
+    </section>
+  );
+}
+
+function SettingsRow({ label, hint, children }: { label: ReactNode; hint?: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="settings-row">
+      <div className="grow">
+        {label}
+        {hint && <small>{hint}</small>}
+      </div>
+      {children}
+    </div>
   );
 }
 
@@ -45,18 +291,23 @@ function HotkeySection() {
       setShortcut(next);
       setSaved(true);
     } catch (e) {
-      setError(`Не удалось назначить ${prettyShortcut(next)}: ${errorMessage(e)}`);
+      setError(`Couldn't set ${prettyShortcut(next)}: ${errorMessage(e)}`);
     }
   };
 
   return (
-    <article className="card stack">
-      <h2>Быстрый захват</h2>
-      <div className="row">
-        <span>Горячая клавиша:</span>
+    <SettingsGroup title="Capture">
+      <SettingsRow label="Quick Capture shortcut" hint={isTauri() ? "Opens the capture panel from any app" : "Works only in the desktop app"}>
+        {saved && <span className="muted small">Saved</span>}
+        {shortcut !== DEFAULT_SHORTCUT && (
+          <Button variant="ghost" onClick={() => void apply(DEFAULT_SHORTCUT)}>
+            Reset
+          </Button>
+        )}
         <button
           type="button"
           className={`hotkey${recording ? " recording" : ""}`}
+          title="Click, then press the new shortcut"
           onClick={() => setRecording(true)}
           onBlur={() => setRecording(false)}
           onKeyDown={(event) => {
@@ -73,30 +324,31 @@ function HotkeySection() {
             }
           }}
         >
-          {recording ? "Нажмите сочетание…" : prettyShortcut(shortcut)}
+          {recording ? "Press keys…" : prettyShortcut(shortcut)}
         </button>
-        <span className="muted small mono">{shortcut}</span>
-        {shortcut !== DEFAULT_SHORTCUT && <Button variant="ghost" onClick={() => void apply(DEFAULT_SHORTCUT)}>Сбросить</Button>}
-        {saved && <span className="muted small">Сохранено</span>}
-      </div>
-      {!isTauri() && <p className="muted small">Горячая клавиша и автозапуск работают только в приложении.</p>}
-      <ErrorText>{error}</ErrorText>
-      <label className="check">
-        <input
-          type="checkbox"
-          disabled={launchAtLogin === null || !isTauri()}
+      </SettingsRow>
+      {error && (
+        <SettingsRow label={<ErrorText>{error}</ErrorText>} />
+      )}
+      <SettingsRow label="Open at login">
+        <Switch
           checked={launchAtLogin === true}
-          onChange={(e) => {
-            const next = e.target.checked;
+          disabled={launchAtLogin === null || !isTauri()}
+          onChange={(next) =>
             autostart.set(next).then(
               () => setLaunchAtLogin(next),
               (err: unknown) => setError(errorMessage(err)),
-            );
-          }}
+            )
+          }
         />
-        Запускать при входе в систему
-      </label>
-    </article>
+      </SettingsRow>
+    </SettingsGroup>
+  );
+}
+
+function Switch({ checked, disabled, onChange }: { checked: boolean; disabled?: boolean; onChange: (next: boolean) => void }) {
+  return (
+    <button type="button" role="switch" aria-checked={checked} disabled={disabled} className={`switch${checked ? " on" : ""}`} onClick={() => onChange(!checked)} />
   );
 }
 
@@ -129,73 +381,66 @@ function TriageSection() {
     }
   };
 
+  const custom = settings !== null && !(MODEL_PRESETS as readonly string[]).includes(settings.triage_model);
   return (
-    <article className="card stack">
-      <h2>Триаж</h2>
+    <SettingsGroup title="Sorting with AI">
       {!settings ? (
-        <p className="muted">{error ?? "Загрузка…"}</p>
+        <SettingsRow label={<span className="muted">{error ?? "Loading…"}</span>} />
       ) : (
         <>
-          <div className="field">
-            <span>Провайдер</span>
-            <div className="chips">
+          <SettingsRow label="Provider" hint="Reads each capture and suggests a note">
+            <div className="segmented">
               {TriageProviderSchema.options.map((provider) => (
-                <button key={provider} type="button" className={`chip${settings.triage_provider === provider ? " active" : ""}`} onClick={() => void update({ triage_provider: provider })}>
-                  {provider}
+                <button key={provider} type="button" className={settings.triage_provider === provider ? "active" : ""} onClick={() => void update({ triage_provider: provider })}>
+                  {providerLabel(provider)}
                 </button>
               ))}
             </div>
-          </div>
-          <div className="field">
-            <span>Модель</span>
-            <div className="chips">
-              {MODEL_PRESETS.map((model) => (
-                <button key={model} type="button" className={`chip mono${settings.triage_model === model ? " active" : ""}`} onClick={() => void update({ triage_model: model })}>
-                  {model}
-                </button>
-              ))}
-            </div>
-            <div className="row">
-              <input className="input mono" value={customModel} onChange={(e) => setCustomModel(e.target.value)} placeholder="Своя модель" spellCheck={false} />
-              <Button disabled={!customModel.trim() || customModel.trim() === settings.triage_model} onClick={() => void update({ triage_model: customModel.trim() })}>
-                Применить
-              </Button>
-            </div>
-          </div>
-          <div className="field">
-            <span>Усилие</span>
-            <div className="chips">
+          </SettingsRow>
+          <SettingsRow label="Model">
+            <Dropdown
+              className="select-chip mono"
+              value={custom ? "__custom__" : settings.triage_model}
+              options={[...MODEL_PRESETS.map((model) => ({ value: model as string, label: model })), { value: "__custom__", label: custom ? settings.triage_model : "Custom…" }]}
+              onChange={(next) => {
+                if (next !== "__custom__") void update({ triage_model: next });
+                else setCustomModel(settings.triage_model);
+              }}
+            />
+          </SettingsRow>
+          <SettingsRow label="Custom model ID" hint="Any model your provider accepts">
+            <input className="input mono settings-input" value={customModel} onChange={(e) => setCustomModel(e.target.value)} placeholder="e.g. claude-opus-5-5" spellCheck={false} />
+            <Button disabled={!customModel.trim() || customModel.trim() === settings.triage_model} onClick={() => void update({ triage_model: customModel.trim() })}>
+              Use
+            </Button>
+          </SettingsRow>
+          <SettingsRow label="Effort" hint="Higher is slower and finds better links">
+            <div className="segmented">
               {TriageEffortSchema.options.map((effort) => (
-                <button key={effort} type="button" className={`chip${settings.triage_effort === effort ? " active" : ""}`} onClick={() => void update({ triage_effort: effort })}>
+                <button key={effort} type="button" className={settings.triage_effort === effort ? "active" : ""} onClick={() => void update({ triage_effort: effort })}>
                   {effortLabel[effort]}
                 </button>
               ))}
             </div>
-          </div>
-          <div className="field">
-            <span>Хранить аудио</span>
-            <div className="chips">
-              {RETENTION.map((option) => (
-                <button
-                  key={option.days}
-                  type="button"
-                  className={`chip${settings.audio_retention_days === option.days ? " active" : ""}`}
-                  onClick={() => void update({ audio_retention_days: option.days })}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <ErrorText>{error}</ErrorText>
+          </SettingsRow>
+          <SettingsRow label="Keep voice recordings" hint="Transcripts are always kept">
+            <Dropdown
+              value={String(settings.audio_retention_days)}
+              options={RETENTION.map((option) => ({ value: String(option.days), label: option.label }))}
+              onChange={(next) => void update({ audio_retention_days: Number(next) })}
+            />
+          </SettingsRow>
+          {error && <SettingsRow label={<ErrorText>{error}</ErrorText>} />}
         </>
       )}
-    </article>
+    </SettingsGroup>
   );
 }
 
 function OutboxSection() {
-  const { outbox, engine, syncNow, online } = useApp();
+  const { outbox: everyone, engine, syncNow, online, access } = useApp();
+  // Captures queued by another account on this Mac are neither counted nor shown.
+  const outbox = everyone.filter((item) => item.owner_id === access.ownerId);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const failed = outbox.filter((item) => item.state === "failed").length;
@@ -211,115 +456,123 @@ function OutboxSection() {
     }
   };
 
+  const pending = outbox.length - failed;
+  const headline = failed > 0 ? `${plural(failed, "capture")} failed to upload` : pending > 0 ? `${pending} waiting to upload` : "All captures uploaded";
   return (
-    <article className="card stack">
-      <h2>Очередь отправки</h2>
-      <p>
-        {online ? "Онлайн" : "Офлайн"} · В очереди: {outbox.length - failed} · Ошибки: {failed}
-      </p>
-      {outbox.slice(0, 5).map((item) => (
-        <p key={item.client_id} className="small muted">
-          {item.kind === "audio" ? "Голос" : "Текст"} · {formatDate(item.created_at)}
-          {item.attachments.length > 0 && ` · файлов: ${item.attachments.length}`}
-          {item.last_error && ` — ${item.last_error} (попыток: ${item.attempts})`}
-        </p>
-      ))}
-      <div className="row">
+    <SettingsGroup title="Sync">
+      <SettingsRow label={headline} hint={online ? "Online" : "Offline — captures upload when you're back"}>
         <Button
-          variant="primary"
           busy={busy === "sync"}
           disabled={outbox.length === 0}
           onClick={() =>
             void run("sync", async () => {
               const result = await syncNow();
               if (!result) return null;
-              if (result.signedOut) return "Нет действующей сессии — войдите, чтобы отправить";
-              return `Отправлено: ${result.synced}${result.interrupted ? " · прервано (нет сети?)" : ""}${result.foreign > 0 ? ` · другого аккаунта: ${result.foreign}` : ""}`;
+              if (result.signedOut) return "No active session — sign in to upload";
+              return `Uploaded ${result.synced}${result.interrupted ? " · interrupted (offline?)" : ""}${result.foreign > 0 ? ` · ${result.foreign} from another account` : ""}`;
             })
           }
         >
-          Синхронизировать сейчас
+          Sync now
         </Button>
-        <Button
-          busy={busy === "retry"}
-          disabled={failed === 0 || !engine}
-          onClick={() => void run("retry", async () => (await engine?.retryFailed(), await syncNow(), null))}
-        >
-          Повторить ошибки
-        </Button>
-        <Button
-          variant="danger"
-          busy={busy === "discard"}
-          disabled={failed === 0 || !engine}
-          onClick={() =>
-            void run("discard", async () => {
-              if (!engine || !(await confirmAction(`Удалить ${failed} неотправленных захватов?`, "Удалить"))) return null;
-              return `Удалено: ${await engine.discardFailed()}`;
-            })
-          }
-        >
-          Удалить ошибки
-        </Button>
-      </div>
-      {message && <p className="muted small">{message}</p>}
-    </article>
+      </SettingsRow>
+      {outbox.slice(0, 5).map((item) => (
+        <SettingsRow
+          key={item.client_id}
+          label={<span className="small">{item.kind === "audio" ? "Voice note" : "Text"} · {formatDate(item.created_at)}{item.attachments.length > 0 && ` · ${plural(item.attachments.length, "file")}`}</span>}
+          hint={item.last_error ? `${item.last_error} (${plural(item.attempts, "attempt")})` : undefined}
+        />
+      ))}
+      {failed > 0 && (
+        <SettingsRow label="Failed captures" hint="Retry them, or delete them from this Mac">
+          <Button busy={busy === "retry"} disabled={!engine || !access.ownerId} onClick={() => void run("retry", async () => (access.ownerId && (await engine?.retryFailed(access.ownerId)), await syncNow(), null))}>
+            Retry
+          </Button>
+          <Button
+            variant="danger"
+            busy={busy === "discard"}
+            disabled={!engine}
+            onClick={() =>
+              void run("discard", async () => {
+                if (!engine || !(await confirmAction(`Delete ${plural(failed, "unsent capture")}? This can't be undone.`, "Delete"))) return null;
+                return access.ownerId ? `Deleted ${await engine.discardFailed(access.ownerId)}` : null;
+              })
+            }
+          >
+            Delete
+          </Button>
+        </SettingsRow>
+      )}
+      {message && <SettingsRow label={<span className="muted small">{message}</span>} />}
+    </SettingsGroup>
   );
 }
 
 function ConnectionSection() {
   const { config, setConnection, session, signOut } = useApp();
+  const [editing, setEditing] = useState(false);
   return (
-    <article className="card stack">
-      <h2>Подключение</h2>
-      <ConnectionForm initial={config} onSave={setConnection} />
-      <div className="row between">
-        <span className="muted small">{session?.user.email ?? ""}</span>
+    <SettingsGroup title="Account">
+      <SettingsRow label={session?.user.email ?? "Signed in"} hint={config ? config.url.replace(/^https?:\/\//, "") : undefined}>
+        <Button variant="ghost" onClick={() => setEditing(!editing)}>
+          {editing ? "Close" : "Change server"}
+        </Button>
         <Button
           variant="danger"
           onClick={() =>
-            void confirmAction("Выйти из аккаунта? Быстрый захват будет недоступен до входа.", "Выйти").then((ok) => {
+            void confirmAction("Sign out? Quick Capture won't work until you sign in again.", "Sign Out").then((ok) => {
               if (ok) void signOut();
             })
           }
         >
-          Выйти
+          Sign Out
         </Button>
-      </div>
-    </article>
+      </SettingsRow>
+      {editing && (
+        <div className="settings-row settings-form">
+          <ConnectionForm initial={config} onSave={setConnection} />
+        </div>
+      )}
+    </SettingsGroup>
   );
 }
 
 function UpdateSection() {
   const state = useUpdater();
   const percent = downloadPercent(state);
+  const label =
+    state.status === "unsupported"
+      ? "Updates are available only in the packaged app"
+      : state.status === "up-to-date"
+        ? `Cortex ${state.currentVersion} — you're up to date`
+        : state.status === "available"
+          ? `Cortex ${state.version} is available`
+          : state.status === "downloading"
+            ? `Downloading ${state.version}${percent !== null ? ` · ${percent}%` : "…"}`
+            : state.status === "restarting"
+              ? `Version ${state.version} installed. Restarting…`
+              : "Updates";
   return (
-    <article className="card stack">
-      <h2>Обновления</h2>
-      {state.status === "unsupported" && <p className="muted">Обновления доступны только в собранном приложении.</p>}
-      {state.status === "up-to-date" && <p>Установлена последняя версия ({state.currentVersion}).</p>}
-      {state.status === "available" && (
-        <>
-          <p>
-            Доступна версия <strong>{state.version}</strong> (сейчас {state.currentVersion})
-            {state.date && <span className="muted"> · {formatDate(state.date)}</span>}
-          </p>
-          {state.notes && <pre className="release-notes">{state.notes}</pre>}
-        </>
-      )}
-      {state.status === "downloading" && <p>Загрузка {state.version}{percent !== null ? `: ${percent}%` : "…"}</p>}
-      {state.status === "restarting" && <p>Версия {state.version} установлена, перезапуск…</p>}
-      {state.status === "error" && <ErrorText>{state.message}</ErrorText>}
-      <div className="row">
+    <SettingsGroup title="About">
+      <SettingsRow
+        label={label}
+        hint={state.status === "available" ? `You have ${state.currentVersion}${state.date ? ` · released ${timeAgo(state.date)}` : ""}` : "Updates are signed (Ed25519) and verified before they install"}
+      >
         <Button busy={state.status === "checking"} disabled={state.status === "downloading" || state.status === "restarting"} onClick={() => void updater.check(true)}>
-          Проверить обновления
+          Check for updates
         </Button>
         {state.status === "available" && (
           <Button variant="primary" onClick={() => void updater.install()}>
-            Обновить и перезапустить
+            Update &amp; restart
           </Button>
         )}
-      </div>
-      <p className="muted small">Пакеты подписаны (Ed25519) и проверяются перед установкой.</p>
-    </article>
+      </SettingsRow>
+      {state.status === "available" && state.notes && (
+        <div className="settings-row">
+          <pre className="release-notes">{state.notes}</pre>
+        </div>
+      )}
+      {state.status === "error" && <SettingsRow label={<ErrorText>{state.message}</ErrorText>} />}
+    </SettingsGroup>
   );
 }

@@ -8,11 +8,11 @@ export function pickAudioMime(isTypeSupported: (type: string) => boolean): strin
 export function micErrorMessage(error: unknown): string {
   const name = error instanceof DOMException || error instanceof Error ? error.name : "";
   if (name === "NotAllowedError" || name === "SecurityError") {
-    return "Нет доступа к микрофону. Разрешите Cortex в Системные настройки → Конфиденциальность и безопасность → Микрофон.";
+    return "No microphone access. Allow Cortex in System Settings → Privacy & Security → Microphone.";
   }
-  if (name === "NotFoundError" || name === "OverconstrainedError") return "Микрофон не найден";
-  if (name === "NotReadableError") return "Микрофон занят другим приложением";
-  return `Не удалось начать запись: ${error instanceof Error ? error.message : String(error)}`;
+  if (name === "NotFoundError" || name === "OverconstrainedError") return "No microphone found";
+  if (name === "NotReadableError") return "The microphone is in use by another app";
+  return `Couldn't start recording: ${error instanceof Error ? error.message : String(error)}`;
 }
 
 export interface Recording {
@@ -23,10 +23,10 @@ export interface Recording {
 
 export async function startRecording(): Promise<Recording> {
   if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-    throw new Error("Запись звука недоступна в этом окне");
+    throw new Error("Audio recording isn't available in this window");
   }
   const mime = pickAudioMime((type) => MediaRecorder.isTypeSupported(type));
-  if (!mime) throw new Error("Нет поддерживаемого аудиоформата");
+  if (!mime) throw new Error("No supported audio format");
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   const recorder = new MediaRecorder(stream, { mimeType: mime });
   const chunks: Blob[] = [];
@@ -45,7 +45,7 @@ export async function startRecording(): Promise<Recording> {
         };
         recorder.onerror = () => {
           release();
-          reject(new Error("Ошибка записи"));
+          reject(new Error("Recording failed"));
         };
         recorder.stop();
       }),

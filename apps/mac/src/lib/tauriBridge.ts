@@ -20,6 +20,10 @@ export async function hideCaptureWindow(): Promise<void> {
   if (isTauri()) await invoke("hide_capture_window");
 }
 
+export async function showCaptureWindow(): Promise<void> {
+  if (isTauri()) await invoke("show_capture_window");
+}
+
 export async function showMainWindow(): Promise<void> {
   if (isTauri()) await invoke("show_main_window");
 }
@@ -51,10 +55,10 @@ export const autostart = {
 };
 
 /** Native confirm sheet in Tauri (WKWebView has no `window.confirm`), browser confirm otherwise. */
-export async function confirmAction(message: string, okLabel = "Да"): Promise<boolean> {
+export async function confirmAction(message: string, okLabel = "OK"): Promise<boolean> {
   if (!isTauri()) return typeof window !== "undefined" ? window.confirm(message) : true;
   const { ask } = await import("@tauri-apps/plugin-dialog");
-  return ask(message, { title: "Cortex", kind: "warning", okLabel, cancelLabel: "Отмена" });
+  return ask(message, { title: "Cortex", kind: "warning", okLabel, cancelLabel: "Cancel" });
 }
 
 /** Minimal SQL surface the outbox needs; satisfied by `@tauri-apps/plugin-sql` Database. */

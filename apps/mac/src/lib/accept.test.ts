@@ -110,11 +110,11 @@ describe("proposal acceptance", () => {
   it("validates title, summary length and body byte size before writing anything", async () => {
     const draft = draftFromProposal(proposal);
     expect(validateDraft(draft)).toEqual([]);
-    expect(validateDraft({ ...draft, title: "  " })).toEqual(["Нужен заголовок до 200 символов"]);
-    expect(validateDraft({ ...draft, summary: "я".repeat(161) })).toEqual(["Саммари длиннее 160 символов"]);
+    expect(validateDraft({ ...draft, title: "  " })).toEqual(["Title is required (max 200 characters)"]);
+    expect(validateDraft({ ...draft, summary: "я".repeat(161) })).toEqual(["Summary is longer than 160 characters"]);
     // Cyrillic is 2 bytes per char: 3001 chars exceed 6000 bytes.
     const body = "ж".repeat(MAX_NOTE_BYTES / 2 + 1);
-    expect(validateDraft({ ...draft, body_md: body })).toEqual([`Текст больше ${MAX_NOTE_BYTES} Б`]);
+    expect(validateDraft({ ...draft, body_md: body })).toEqual([`Body is larger than ${MAX_NOTE_BYTES} B`]);
     expect(draftCounters({ summary: "ёж", body_md: body })).toEqual({ summaryChars: 2, bodyBytes: MAX_NOTE_BYTES + 2 });
 
     const api = new FakeApi();

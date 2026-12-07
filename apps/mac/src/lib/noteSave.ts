@@ -28,13 +28,13 @@ export type SaveResult<T> =
 export function validateNotePatch(patch: NotePatch): string[] {
   const problems: string[] = [];
   if (patch.title !== undefined && (patch.title.trim().length === 0 || patch.title.length > 200)) {
-    problems.push("Нужен заголовок до 200 символов");
+    problems.push("Title is required (max 200 characters)");
   }
   if (patch.summary !== undefined && Array.from(patch.summary).length > MAX_SUMMARY_CHARS) {
-    problems.push(`Саммари длиннее ${MAX_SUMMARY_CHARS} символов`);
+    problems.push(`Summary is longer than ${MAX_SUMMARY_CHARS} characters`);
   }
   if (patch.body_md !== undefined && utf8ByteLength(patch.body_md) > MAX_NOTE_BYTES) {
-    problems.push(`Текст больше ${MAX_NOTE_BYTES} Б`);
+    problems.push(`Body is larger than ${MAX_NOTE_BYTES} B`);
   }
   return problems;
 }

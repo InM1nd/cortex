@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { batchPayload, formatSource, groupHarvestDrafts, type HarvestDraft } from "./harvest.ts";
+import { batchPayload, formatSource, type HarvestDraft } from "./harvest.ts";
 
 function draft(id: string, project_key: string | null, updated_at: string, tokens = 10): HarvestDraft {
   return {
@@ -15,25 +15,6 @@ function draft(id: string, project_key: string | null, updated_at: string, token
     updated_at,
   };
 }
-
-describe("groupHarvestDrafts", () => {
-  it("groups by project: named alphabetically, then _shared, then unassigned; newest first", () => {
-    const groups = groupHarvestDrafts([
-      draft("1", "zeta/app", "2026-12-01T00:00:00Z"),
-      draft("2", null, "2026-12-01T00:00:00Z"),
-      draft("3", "_shared", "2026-12-01T00:00:00Z"),
-      draft("4", "alpha/lib", "2026-12-01T00:00:00Z", 5),
-      draft("5", "alpha/lib", "2026-12-03T00:00:00Z", 7),
-    ]);
-    expect(groups.map((g) => g.project_key)).toEqual(["alpha/lib", "zeta/app", "_shared", null]);
-    expect(groups[0]?.notes.map((n) => n.id)).toEqual(["5", "4"]);
-    expect(groups[0]?.tokens).toBe(12);
-  });
-
-  it("returns no groups for no drafts", () => {
-    expect(groupHarvestDrafts([])).toEqual([]);
-  });
-});
 
 describe("batchPayload", () => {
   const notes = [draft("a", "p", "x"), draft("b", "p", "x"), draft("a", "p", "x")];

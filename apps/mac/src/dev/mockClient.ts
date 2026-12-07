@@ -1,0 +1,333 @@
+/**
+ * Dev-only in-memory stand-in for Supabase, enabled with `VITE_MOCK=1 pnpm tauri dev`.
+ * Covers exactly the query-builder subset `lib/notes.ts` / `lib/remote.ts` use, plus fake auth,
+ * realtime, storage and a fake triage/attachment/promotion pipeline so the UI moves like the real
+ * thing. Data resets on reload. Never imported unless the flag is set (see `lib/supabase.ts`).
+ */
+import { estimateTokens } from "@cortex/core";
+import type { CortexClient } from "../lib/supabase.ts";
+import { MOCK_USER, seedTables } from "./mockData.ts";
+
+type Row = Record<string, unknown>;
+type Result = { data: unknown; error: { message: string; code?: string } | null; count?: number | null };
+type Listener = { table: string; cb: () => void };
+
+const now = () => new Date().toISOString();
+const clone = <T>(value: T): T => structuredClone(value);
+
+const DEFAULTS: Record<string, () => Row> = {
+  notes: () => ({
+    id: crypto.randomUUID(), project_key: null, summary: "", body_md: "", tags: [], status: "active", origin: "manual",
+    capture_id: null, source: {}, stale: false, dedupe_key: null, content_hash: null, version: 1,
+  }),
+  captures: () => ({
+    id: crypto.randomUUID(), client_id: crypto.randomUUID(), source: "mac", raw_text: null, audio_path: null,
+    transcript: null, status: "queued", proposal: null, error: null, retry_count: 0,
+  }),
+  attachments: () => ({
+    id: crypto.randomUUID(), note_id: null, capture_id: null, sha256: null, summary: null, extracted_text: null,
+    status: "processing", error: null,
+  }),
+  links: () => ({ created_by: "user", confirmed: true, reason: null }),
+  promotions: () => ({ id: crypto.randomUUID(), status: "pending", card_id: null, card_status: null, error: null, claimed_at: null, completed_at: null }),
+  projects: () => ({ aliases: [], summary: null, stack: [], tabula_entry_path: null }),
+};
+
+/** Unique constraints that produce Postgres `23505` (createNote/accept retry on slug clashes). */
+const UNIQUE: Record<string, string[][]> = {
+  notes: [["id"], ["project_key", "slug"], ["dedupe_key"]],
+  captures: [["id"], ["client_id"]],
+  attachments: [["id"]],
+  links: [["from_id", "to_id", "kind"]],
+  projects: [["key"]],
+};
+
+class MockDb {
+  tables = seedTables();
+  private listeners = new Set<Listener>();
+  signedIn = true;
+
+  listen(listener: Listener) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  emit(table: string) {
+    for (const l of this.listeners) if (l.table === table) setTimeout(l.cb, 0);
+  }
+
+  rows(table: string): Row[] {
+    return (this.tables[table] ??= []);
+  }
+
+  clash(table: string, row: Row, ignore?: Row): boolean {
+    return (UNIQUE[table] ?? []).some((cols) =>
+      this.rows(table).some((other) => other !== ignore && cols.every((c) => row[c] != null && other[c] === row[c])),
+    );
+  }
+
+  create(table: string, input: Row): Row {
+    const row: Row = { owner_id: MOCK_USER.id, created_at: now(), updated_at: now(), ...DEFAULTS[table]?.(), ...input };
+    if (table === "notes") row.token_estimate = estimateTokens(String(row.body_md ?? ""));
+    this.rows(table).push(row);
+    this.afterWrite(table, row);
+    return row;
+  }
+
+  patch(table: string, row: Row, patch: Row) {
+    Object.assign(row, patch, { updated_at: now() });
+    if (table === "notes") {
+      row.version = Number(row.version) + 1;
+      row.token_estimate = estimateTokens(String(row.body_md ?? ""));
+    }
+    this.afterWrite(table, row, patch);
+  }
+
+  /** Fake server-side workers: triage, file processing, Tandem board sync. */
+  private afterWrite(table: string, row: Row, patch?: Row) {
+    if (table === "captures" && row.status === "queued" && (!patch || patch.status === "queued")) {
+      const audio = row.kind === "audio";
+      this.later(900, "captures", row, { status: audio ? "transcribing" : "triaging" });
+      if (audio) this.later(2200, "captures", row, { status: "triaging", transcript: "Voice note (mock transcript): remember to compare Tauri tray menus with native NSMenu behaviour." });
+      this.later(audio ? 3600 : 2400, "captures", row, { status: "proposed", proposal: proposalFor(String(row.transcript ?? row.raw_text ?? "")) });
+    }
+    if (table === "attachments" && row.status === "processing" && !patch) {
+      this.later(2500, "attachments", row, { status: "ready", summary: `Mock summary of ${String(row.filename)}: key points extracted for search.` });
+    }
+    if (table === "promotions" && !patch) {
+      this.later(1500, "promotions", row, { status: "claimed" });
+      this.later(3500, "promotions", row, { status: "created", card_id: "card-mock", card_status: "Backlog" });
+    }
+  }
+
+  private later(ms: number, table: string, row: Row, patch: Row) {
+    setTimeout(() => {
+      // Retry/discard may have moved on; only advance rows still in the pipeline.
+      if (table === "captures" && (row.status === "discarded" || row.status === "accepted")) return;
+      Object.assign(row, patch, { updated_at: now() });
+      this.emit(table);
+      if (table !== "notes") this.emit("notes");
+    }, ms);
+  }
+}
+
+function proposalFor(text: string) {
+  const title = text.split(/[.!?\n]/)[0]?.trim().slice(0, 80) || "Quick thought";
+  return {
+    items: [
+      {
+        type: /\b(todo|fix|need|must)\b/i.test(text) ? "task" : "idea",
+        project_key: /tauri|mac|cortex/i.test(text) ? "inm1nd/cortex" : null,
+        title,
+        summary: text.slice(0, 150),
+        body_md: `## Context\n${text}\n\n## Next step\n- [ ] Decide whether this is worth doing`,
+        tags: ["capture", "mock"],
+        links: [],
+        confidence: 0.82,
+      },
+    ],
+  };
+}
+
+class Query implements PromiseLike<Result> {
+  private filters: ((row: Row) => boolean)[] = [];
+  private op: "select" | "insert" | "update" | "upsert" | "delete" = "select";
+  private payload: Row[] = [];
+  private changes: Row = {};
+  private conflict: string[] = [];
+  private ignoreDuplicates = false;
+  private sort: { col: string; asc: boolean } | null = null;
+  private max = Infinity;
+  private mode: "many" | "single" | "maybe" = "many";
+  private head = false;
+  private counted = false;
+
+  constructor(
+    private db: MockDb,
+    private table: string,
+  ) {}
+
+  select(_columns?: string, options?: { count?: string; head?: boolean }) {
+    this.head = options?.head === true;
+    this.counted = options?.count !== undefined;
+    return this;
+  }
+  insert(rows: Row | Row[]) {
+    this.op = "insert";
+    this.payload = Array.isArray(rows) ? rows : [rows];
+    return this;
+  }
+  upsert(rows: Row | Row[], options?: { onConflict?: string; ignoreDuplicates?: boolean }) {
+    this.op = "upsert";
+    this.payload = Array.isArray(rows) ? rows : [rows];
+    this.conflict = options?.onConflict?.split(",").map((c) => c.trim()) ?? ["id"];
+    this.ignoreDuplicates = options?.ignoreDuplicates === true;
+    return this;
+  }
+  update(patch: Row) {
+    this.op = "update";
+    this.changes = patch;
+    return this;
+  }
+  delete() {
+    this.op = "delete";
+    return this;
+  }
+  eq(col: string, value: unknown) {
+    this.filters.push((row) => row[col] === value);
+    return this;
+  }
+  in(col: string, values: unknown[]) {
+    this.filters.push((row) => values.includes(row[col]));
+    return this;
+  }
+  /** Only the `a.eq.x,b.eq.y` form. */
+  or(expression: string) {
+    const parts = expression.split(",").map((part) => {
+      const [col = "", , ...rest] = part.split(".");
+      return { col, value: rest.join(".") };
+    });
+    this.filters.push((row) => parts.some(({ col, value }) => String(row[col]) === value));
+    return this;
+  }
+  order(col: string, options?: { ascending?: boolean }) {
+    this.sort = { col, asc: options?.ascending !== false };
+    return this;
+  }
+  limit(count: number) {
+    this.max = count;
+    return this;
+  }
+  single() {
+    this.mode = "single";
+    return this;
+  }
+  maybeSingle() {
+    this.mode = "maybe";
+    return this;
+  }
+
+  then<A = Result, B = never>(onFulfilled?: ((value: Result) => A | PromiseLike<A>) | null, onRejected?: ((reason: unknown) => B | PromiseLike<B>) | null) {
+    // A little latency so loading states are visible but brief.
+    return new Promise<Result>((resolve) => setTimeout(() => resolve(this.run()), 60)).then(onFulfilled, onRejected);
+  }
+
+  private matching(): Row[] {
+    return this.db.rows(this.table).filter((row) => this.filters.every((f) => f(row)));
+  }
+
+  private run(): Result {
+    const unique = { message: "duplicate key value violates unique constraint", code: "23505" };
+    let rows: Row[] = [];
+    if (this.op === "select") {
+      rows = this.matching();
+      if (this.head) return { data: null, error: null, count: rows.length };
+    } else if (this.op === "insert") {
+      for (const input of this.payload) {
+        if (this.db.clash(this.table, input)) return { data: null, error: unique };
+        rows.push(this.db.create(this.table, clone(input)));
+      }
+    } else if (this.op === "upsert") {
+      for (const input of this.payload) {
+        const existing = this.db.rows(this.table).find((row) => this.conflict.every((c) => (c === "owner_id" ? true : row[c] === input[c])));
+        if (existing) {
+          if (!this.ignoreDuplicates) this.db.patch(this.table, existing, clone(input));
+          rows.push(existing);
+        } else {
+          if (this.db.clash(this.table, input)) return { data: null, error: unique };
+          rows.push(this.db.create(this.table, clone(input)));
+        }
+      }
+    } else if (this.op === "update") {
+      rows = this.matching();
+      for (const row of rows) this.db.patch(this.table, row, clone(this.changes));
+    } else {
+      rows = this.matching();
+      this.db.tables[this.table] = this.db.rows(this.table).filter((row) => !rows.includes(row));
+    }
+    if (this.op !== "select") this.db.emit(this.table);
+
+    if (this.sort) {
+      const { col, asc } = this.sort;
+      rows = [...rows].sort((a, b) => String(a[col] ?? "").localeCompare(String(b[col] ?? "")) * (asc ? 1 : -1));
+    }
+    rows = rows.slice(0, this.max).map(clone);
+    const count = this.counted ? rows.length : null;
+    if (this.mode === "many") return { data: rows, error: null, count };
+    if (rows.length === 1) return { data: rows[0], error: null, count };
+    if (this.mode === "maybe" && rows.length === 0) return { data: null, error: null, count };
+    return { data: null, error: { message: `expected 1 row, got ${rows.length}`, code: "PGRST116" } };
+  }
+}
+
+function search(db: MockDb, body: { query: string; project_key: string | null; types?: string[]; statuses: string[] }) {
+  const words = body.query.toLowerCase().split(/\s+/).filter(Boolean);
+  const results = db
+    .rows("notes")
+    .filter((n) => body.statuses.includes(String(n.status)))
+    .filter((n) => body.project_key === null || n.project_key === body.project_key || n.project_key === "_shared")
+    .filter((n) => !body.types || body.types.includes(String(n.type)))
+    .map((n) => {
+      const hay = `${String(n.title)} ${String(n.summary)} ${String(n.body_md)} ${(n.tags as string[]).join(" ")}`.toLowerCase();
+      const score = words.filter((w) => hay.includes(w)).length / Math.max(words.length, 1);
+      return { ...n, score };
+    })
+    .filter((n) => n.score > 0)
+    .sort((a, b) => b.score - a.score);
+  return { results: results.map(clone) };
+}
+
+export function createMockClient(): CortexClient {
+  const db = new MockDb();
+  const session = { access_token: "mock", refresh_token: "mock", expires_in: 3600, token_type: "bearer", user: MOCK_USER };
+  const current = () => (db.signedIn ? session : null);
+  let authListener: ((event: string, s: typeof session | null) => void) | null = null;
+  const signIn = () => {
+    db.signedIn = true;
+    setTimeout(() => authListener?.("SIGNED_IN", session), 0);
+    return { data: { session, user: MOCK_USER }, error: null };
+  };
+
+  const client = {
+    from: (table: string) => new Query(db, table),
+    rpc: async () => ({ data: null, error: null }),
+    functions: {
+      invoke: async (name: string, options: { body: Parameters<typeof search>[1] }) =>
+        name === "search" ? { data: search(db, options.body), error: null } : { data: null, error: { message: `mock: no function ${name}` } },
+    },
+    storage: {
+      from: () => ({
+        upload: async () => ({ data: { path: "mock" }, error: null }),
+        createSignedUrl: async () => ({ data: { signedUrl: "https://example.com/mock-attachment" }, error: null }),
+      }),
+    },
+    auth: {
+      getSession: async () => ({ data: { session: current() }, error: null }),
+      onAuthStateChange: (cb: typeof authListener) => {
+        authListener = cb;
+        setTimeout(() => cb?.(db.signedIn ? "SIGNED_IN" : "SIGNED_OUT", current()), 0);
+        return { data: { subscription: { unsubscribe: () => (authListener = null) } } };
+      },
+      signInWithPassword: async () => signIn(),
+      signInWithOtp: async () => ({ data: {}, error: null }),
+      verifyOtp: async () => signIn(),
+      signOut: async () => {
+        db.signedIn = false;
+        setTimeout(() => authListener?.("SIGNED_OUT", null), 0);
+        return { error: null };
+      },
+    },
+    channel: () => {
+      const subs: Listener[] = [];
+      const offs: (() => void)[] = [];
+      const channel = {
+        on: (_type: string, filter: { table: string }, cb: () => void) => (subs.push({ table: filter.table, cb }), channel),
+        subscribe: () => (subs.forEach((s) => offs.push(db.listen(s))), channel),
+        unsubscribe: () => offs.forEach((off) => off()),
+      };
+      return channel;
+    },
+    removeChannel: async (channel: { unsubscribe(): void }) => (channel.unsubscribe(), "ok"),
+  };
+  return client as unknown as CortexClient;
+}

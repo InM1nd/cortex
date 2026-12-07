@@ -38,7 +38,7 @@ fn pretty_shortcut(accelerator: &str) -> String {
 }
 
 fn capture_label(accelerator: &str) -> String {
-    format!("Быстрый захват ({})", pretty_shortcut(accelerator))
+    format!("Quick Capture ({})", pretty_shortcut(accelerator))
 }
 
 fn show_main(app: &AppHandle) {
@@ -92,6 +92,18 @@ fn hide_capture_window(app: AppHandle) {
     hide_capture(&app);
 }
 
+/// In-app "Quick Capture" (⌘⇧N): always shows the spotlight, never toggles it away.
+#[tauri::command]
+fn show_capture_window(app: AppHandle) {
+    let Some(window) = app.get_webview_window(CAPTURE) else {
+        return;
+    };
+    let _ = window.center();
+    let _ = window.show();
+    let _ = window.set_focus();
+    let _ = app.emit_to(CAPTURE, CAPTURE_OPENED_EVENT, ());
+}
+
 #[tauri::command]
 fn show_main_window(app: AppHandle) {
     show_main(&app);
@@ -107,7 +119,7 @@ fn update_global_shortcut(
 ) -> Result<(), String> {
     let next: Shortcut = shortcut
         .parse()
-        .map_err(|e| format!("неверное сочетание «{shortcut}»: {e}"))?;
+        .map_err(|e| format!("invalid shortcut \"{shortcut}\": {e}"))?;
     let mut registered = current.0.lock().map_err(|e| e.to_string())?;
     let previous: Option<Shortcut> = registered.parse().ok();
     if previous == Some(next) {
@@ -136,9 +148,9 @@ fn build_tray(app: &AppHandle) -> tauri::Result<MenuItem<Wry>> {
         true,
         None::<&str>,
     )?;
-    let open = MenuItem::with_id(app, "open", "Открыть Cortex", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Open Cortex", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Cortex", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&capture, &open, &separator, &quit])?;
 
     // Monochrome template image: macOS tints it for light/dark menu bars.
@@ -186,7 +198,7 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_sql::Builder::default().build())
         .plugin(tauri_plugin_dialog::init())
-        // Opens http(s) links/attachments in the browser; URL scope lives in capabilities/default.json.
+        // Opens http(s) links/attachments in the browser; URL scope lives in capabilities/main.json.
         .plugin(tauri_plugin_opener::init())
         // Signed (Ed25519/minisign) updates from GitHub Releases; `process` relaunches after install.
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -213,7 +225,7 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                // Closing never quits: the app stays resident in the menu bar ("Выход" quits).
+                // Closing never quits: the app stays resident in the menu bar ("Quit Cortex" quits).
                 api.prevent_close();
                 if window.label() == CAPTURE {
                     hide_capture(window.app_handle());
@@ -224,6 +236,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             hide_capture_window,
+            show_capture_window,
             show_main_window,
             update_global_shortcut
         ])

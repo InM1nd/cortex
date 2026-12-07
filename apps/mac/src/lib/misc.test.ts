@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { groupNotes } from "../labels.ts";
 import { parseRoute } from "../state/route.ts";
 import { normalizeConnection } from "./config.ts";
 import { guessMime } from "./files.ts";
@@ -34,17 +35,22 @@ describe("recorder", () => {
   });
 
   it("explains denied microphone access", () => {
-    expect(micErrorMessage(new DOMException("denied", "NotAllowedError"))).toContain("Микрофон");
-    expect(micErrorMessage(new DOMException("none", "NotFoundError"))).toBe("Микрофон не найден");
+    expect(micErrorMessage(new DOMException("denied", "NotAllowedError"))).toContain("Microphone");
+    expect(micErrorMessage(new DOMException("none", "NotFoundError"))).toBe("No microphone found");
   });
 });
 
 describe("routing, config, files", () => {
   it("parses hash routes", () => {
-    expect(parseRoute("#/notes/abc?promote=1")).toEqual({ view: "notes", noteId: "abc", promote: true });
-    expect(parseRoute("#/notes")).toEqual({ view: "notes", noteId: null, promote: false });
-    expect(parseRoute("#/harvest")).toEqual({ view: "harvest" });
-    expect(parseRoute("")).toEqual({ view: "inbox" });
+    const id = "0b3c9a52-4e1f-4c2a-9d7e-2f6a1b8c3d4e";
+    expect(parseRoute(`#/notes/${id}?promote=1`)).toEqual({ view: "notes", noteId: id, promote: true, project: null });
+    // Hash comes from anywhere (links, other apps): a non-UUID id never reaches a query.
+    for (const bad of ["abc", "1%20or%201=1", "..%2F..", `${id}x`]) expect(parseRoute(`#/notes/${bad}`)).toMatchObject({ noteId: null });
+    expect(parseRoute("#/notes?project=inm1nd%2Fcortex")).toEqual({ view: "notes", noteId: null, promote: false, project: "inm1nd/cortex" });
+    // Pre-redesign hashes keep working.
+    expect(parseRoute("#/harvest")).toEqual({ view: "review" });
+    expect(parseRoute("#/graph")).toEqual({ view: "map" });
+    expect(parseRoute("")).toEqual({ view: "review" });
   });
 
   it("normalizes connection config", () => {
@@ -87,5 +93,22 @@ describe("localSearch", () => {
     expect(localSearch(notes, filter).map((n) => n.id)).toEqual(["a"]);
     expect(localSearch(notes, { ...filter, includeArchived: true }).map((n) => n.id)).toEqual(["a", "c"]);
     expect(localSearch(notes, { ...filter, query: "ТРЕЙ mac" }).map((n) => n.id)).toEqual(["b"]);
+  });
+});
+
+describe("groupNotes", () => {
+  const now = new Date("2026-12-05T12:00:00");
+  const notes = [
+    { id: "1", updated_at: "2026-12-05T09:00:00", project_key: "b", type: "task" as const },
+    { id: "2", updated_at: "2026-12-04T09:00:00", project_key: null, type: "idea" as const },
+    { id: "3", updated_at: "2026-11-01T09:00:00", project_key: "a", type: "task" as const },
+  ];
+  const ids = (groups: { key: string; notes: { id: string }[] }[]) => groups.map((g) => `${g.key}:${g.notes.map((n) => n.id).join("")}`);
+
+  it("groups by day, project order (no project last) and type order", () => {
+    expect(ids(groupNotes(notes, "date", { now }))).toEqual(["Today:1", "Yesterday:2", "Earlier:3"]);
+    expect(ids(groupNotes(notes, "project", { projectOrder: ["a", "b"] }))).toEqual(["a:3", "b:1", "\u0000none:2"]);
+    expect(ids(groupNotes(notes, "type", { typeOrder: ["idea", "task"] }))).toEqual(["idea:2", "task:13"]);
+    expect(ids(groupNotes(notes, "none"))).toEqual(["all:123"]);
   });
 });

@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "capture",
+  "description": "Quick Capture spotlight: events, dragging and the local SQLite outbox only. Show/hide/focus run in Rust commands; no opener, dialog, updater, process or autostart.",
+  "windows": [
+    "capture"
+  ],
+  "permissions": [
+    "core:event:default",
+    "core:window:allow-start-dragging",
+    "sql:allow-load",
+    "sql:allow-execute",
+    "sql:allow-select"
+  ]
+}

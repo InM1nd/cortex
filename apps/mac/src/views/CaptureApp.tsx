@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
+import { Icon } from "../components/icons.tsx";
 import { formatBytes, formatDuration } from "../labels.ts";
 import { captureAccess, lastSignedInUserId } from "../lib/auth.ts";
 import { loadConnection } from "../lib/config.ts";
@@ -40,7 +41,7 @@ export function CaptureApp() {
   const fileInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    getOutboxEngine().then(setEngine, (e: unknown) => setError(`Локальная очередь недоступна: ${errorMessage(e)}`));
+    getOutboxEngine().then(setEngine, (e: unknown) => setError(`Local queue unavailable: ${errorMessage(e)}`));
     // Outside Tauri there is no main window to flush for us.
     if (!isTauri()) {
       const config = loadConnection();
@@ -97,7 +98,7 @@ export function CaptureApp() {
   }, [close]);
 
   const enqueueAll = async (captures: NewCapture[]) => {
-    if (!engine) throw new Error("Очередь ещё загружается");
+    if (!engine) throw new Error("The queue is still loading");
     for (const capture of captures) await engine.enqueue(capture);
     setText("");
     setFiles([]);
@@ -166,13 +167,13 @@ export function CaptureApp() {
   if (!owner) {
     return (
       <div className="capture-panel capture-signed-out" data-tauri-drag-region>
-        <p>Войдите в Cortex, чтобы пользоваться быстрым захватом.</p>
+        <p>Sign in to Cortex to use Quick Capture.</p>
         <div className="row">
           <button type="button" className="btn btn-primary" onClick={() => void showMainWindow().then(hideCaptureWindow)}>
-            Открыть Cortex
+            Open Cortex
           </button>
           <button type="button" className="btn btn-ghost" onClick={close}>
-            Закрыть
+            Close
           </button>
         </div>
       </div>
@@ -194,24 +195,28 @@ export function CaptureApp() {
       onDrop={onDrop}
     >
       <div className="capture-head" data-tauri-drag-region>
-        <span data-tauri-drag-region>Захват</span>
+        <span data-tauri-drag-region>Quick Capture</span>
+        <span className="grow" data-tauri-drag-region />
         <span className="muted" data-tauri-drag-region>
           {prettyShortcut(currentShortcut())}
         </span>
+        <button type="button" className="icon-btn capture-close" aria-label="Close" title="Close (Esc)" onClick={close}>
+          <Icon name="close" />
+        </button>
       </div>
 
       {recording ? (
         <div className="capture-recording" role="status">
           <span className="rec-dot" aria-hidden />
           <span className="rec-time">{formatDuration(elapsed)}</span>
-          <span className="muted">Идёт запись…</span>
+          <span className="muted">Recording…</span>
         </div>
       ) : (
         <textarea
           ref={textarea}
           className="capture-input"
           value={text}
-          placeholder={dragging ? "Отпустите файлы…" : "Мысль, задача, ссылка… (файлы можно перетащить)"}
+          placeholder={dragging ? "Drop to attach…" : "A thought, task, or link…  Drop files to attach."}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(event) => {
             if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
@@ -228,7 +233,7 @@ export function CaptureApp() {
           {files.map((file, i) => (
             <span key={`${file.name}:${i}`} className="file-chip">
               {file.name} <span className="muted">{formatBytes(file.bytes.byteLength)}</span>
-              <button type="button" aria-label={`Убрать ${file.name}`} onClick={() => setFiles(files.filter((_, j) => j !== i))}>
+              <button type="button" aria-label={`Remove ${file.name}`} onClick={() => setFiles(files.filter((_, j) => j !== i))}>
                 ×
               </button>
             </span>
@@ -246,19 +251,19 @@ export function CaptureApp() {
         <button
           type="button"
           className={`icon-btn mic${recording ? " on" : ""}`}
-          aria-label={recording ? "Остановить и отправить" : "Записать голос"}
-          title={recording ? "Стоп и отправить" : "Голос"}
+          aria-label={recording ? "Stop and send" : "Record a voice note"}
+          title={recording ? "Stop and send" : "Record a voice note"}
           onClick={() => void toggleRecording()}
         >
-          {recording ? "■" : "🎙"}
+          <Icon name={recording ? "stop" : "mic"} />
         </button>
         {recording ? (
           <button type="button" className="btn btn-ghost" onClick={() => (recording.cancel(), setRecording(null))}>
-            Отмена
+            Cancel
           </button>
         ) : (
-          <button type="button" className="icon-btn" aria-label="Прикрепить файл" title="Файл (до 25 МБ)" onClick={() => fileInput.current?.click()}>
-            📎
+          <button type="button" className="icon-btn" aria-label="Attach files" title="Attach files (up to 25 MB each)" onClick={() => fileInput.current?.click()}>
+            <Icon name="attach" />
           </button>
         )}
         <input
@@ -280,16 +285,16 @@ export function CaptureApp() {
               defaultStore().setItem(ENTER_SENDS_KEY, e.target.checked ? "1" : "0");
             }}
           />
-          ↵ отправляет
+          ↵ sends
         </label>
-        <span className="muted small grow">Esc — закрыть</span>
+        <span className="grow" />
         <button
           type="button"
           className="btn btn-primary"
           disabled={busy || (!recording && !text.trim() && files.length === 0)}
           onClick={() => void (recording ? toggleRecording() : submit())}
         >
-          {recording ? "Стоп и отправить" : "Отправить ⌘↵"}
+          {recording ? "Stop & Send" : "Send ⌘↵"}
         </button>
       </div>
     </div>

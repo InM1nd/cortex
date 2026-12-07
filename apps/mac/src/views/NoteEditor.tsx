@@ -1,11 +1,14 @@
 import { MAX_NOTE_BYTES, MAX_SUMMARY_CHARS, NoteTypeSchema, estimateTokens, utf8ByteLength, type NoteType } from "@cortex/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { Dropdown } from "../components/Dropdown.tsx";
+import { TagInput } from "../components/TagInput.tsx";
 import { Markdown } from "../components/Markdown.tsx";
 import { MarkdownEditor } from "../components/MarkdownEditor.tsx";
 import { ProjectSelect } from "../components/ProjectSelect.tsx";
 import { PromoteModal } from "../components/PromoteModal.tsx";
-import { Badge, Button, Counter, ErrorText } from "../components/ui.tsx";
-import { formatBytes, formatDate, noteTypeLabel, promotionLabel } from "../labels.ts";
+import { Icon } from "../components/icons.tsx";
+import { Button, Counter, ErrorText } from "../components/ui.tsx";
+import { attachmentStatusLabel, formatBytes, formatDate, linkGroupLabel, noteTypeLabel, plural, projectColor, projectLabel, promotionLabel, timeAgo } from "../labels.ts";
 import { parseTags } from "../lib/accept.ts";
 import { readFiles } from "../lib/files.ts";
 import { saveNoteVersioned, type NotePatch } from "../lib/noteSave.ts";
@@ -13,7 +16,11 @@ import { attachmentUrl, fetchNoteDetail, insertLinks, noteWriteApi, uploadNoteAt
 import { errorMessage } from "../lib/outbox.ts";
 import { extractWikilinks, resolveWikilinks, wikilinkInserts } from "../lib/wikilinks.ts";
 import { useClient, useUserId } from "../state/app.tsx";
+import { noteOpenMode, notesInspector, notesList, savedUiStyle } from "../state/uiStyle.ts";
 import { noteHref } from "../state/route.ts";
+import { clearDraft, loadDraft, saveDraft, type NoteDraft } from "../lib/drafts.ts";
+import { outline } from "../lib/outline.ts";
+import { setPinned, usePinnedIds } from "../lib/pins.ts";
 import { useWorkspace } from "../state/workspace.tsx";
 import { openExternal } from "../lib/links.ts";
 
@@ -53,7 +60,7 @@ function isDirty(note: NoteRow, fields: Fields): boolean {
   );
 }
 
-type Layout = "edit" | "split" | "preview";
+type Layout = "edit" | "preview";
 
 export function NoteEditor({ noteId, promote }: { noteId: string; promote: boolean }) {
   const client = useClient();
@@ -61,7 +68,11 @@ export function NoteEditor({ noteId, promote }: { noteId: string; promote: boole
   const { index, projects, addProject, notesVersion, reload } = useWorkspace();
   const [detail, setDetail] = useState<NoteDetail | null>(null);
   const [fields, setFields] = useState<Fields | null>(null);
-  const [layout, setLayout] = useState<Layout>("split");
+  // Desk opens notes as a document to read; Console opens straight into the Markdown source.
+  const [layout, setLayout] = useState<Layout>(() => {
+    const mode = noteOpenMode.get();
+    return mode !== "auto" ? mode : savedUiStyle() === "console" ? "edit" : "preview";
+  });
   const [conflict, setConflict] = useState<NoteRow | null | undefined>(undefined);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -70,17 +81,43 @@ export function NoteEditor({ noteId, promote }: { noteId: string; promote: boole
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const dirtyRef = useRef(false);
+  const loaded = useRef(false);
+  const inspector = notesInspector.use();
+  const listMode = notesList.use();
 
   const note = detail?.note ?? null;
   const dirty = note !== null && fields !== null && isDirty(note, fields);
   dirtyRef.current = dirty;
+  const [restored, setRestored] = useState<NoteDraft | null>(null);
+  const [jump, setJump] = useState<{ line: number; nonce: number } | null>(null);
+  const pinned = usePinnedIds().includes(noteId);
+  const headings = useMemo(() => outline(fields?.body_md ?? ""), [fields?.body_md]);
+
+  // Unsaved edits live on as a local draft (debounced), so leaving the note never loses them.
+  useEffect(() => {
+    if (!note || !fields) return;
+    if (!dirty) {
+      clearDraft(noteId);
+      return;
+    }
+    const timer = setTimeout(() => saveDraft(noteId, { fields, baseVersion: note.version, savedAt: new Date().toISOString() }), 400);
+    return () => clearTimeout(timer);
+  }, [dirty, fields, note, noteId]);
 
   // Background refreshes (realtime) never overwrite unsaved edits.
   const load = useCallback(async () => {
     try {
       const next = await fetchNoteDetail(client, noteId);
       setDetail(next);
-      if (!dirtyRef.current) setFields(fieldsOf(next.note));
+      if (!dirtyRef.current) {
+        // First load: bring back a draft left from last time, if it still differs from the note.
+        const draft = loaded.current ? null : loadDraft(noteId);
+        loaded.current = true;
+        if (draft && isDirty(next.note, draft.fields as Fields)) {
+          setFields(draft.fields as Fields);
+          setRestored(draft);
+        } else setFields(fieldsOf(next.note));
+      }
       setError(null);
     } catch (e) {
       setError(errorMessage(e));
@@ -111,10 +148,11 @@ export function NoteEditor({ noteId, promote }: { noteId: string; promote: boole
       const saved = result.note;
       setDetail((d) => (d ? { ...d, note: saved } : d));
       setFields(fieldsOf(saved));
+      setRestored(null);
       // `[[slug]]` → `relates` links (existing ones untouched; unknown slugs reported).
       const { resolved, unresolved } = resolveWikilinks(extractWikilinks(saved.body_md), targets, saved.project_key, saved.id);
       await insertLinks(client, wikilinkInserts(saved.id, resolved, detail?.outgoing ?? []));
-      setNotice(unresolved.length > 0 ? `Сохранено. Не найдены: ${unresolved.map((s) => `[[${s}]]`).join(", ")}` : "Сохранено");
+      setNotice(unresolved.length > 0 ? `Saved. No note found for ${unresolved.map((s) => `[[${s}]]`).join(", ")}` : "Saved");
       void reload();
     } catch (e) {
       setError(errorMessage(e));
@@ -151,12 +189,15 @@ export function NoteEditor({ noteId, promote }: { noteId: string; promote: boole
   };
 
   if (!detail || !fields || !note) {
-    return <div className="editor-pane">{error ? <ErrorText>{error}</ErrorText> : <p className="muted">Загрузка…</p>}</div>;
+    return <div className="editor-pane">{error ? <ErrorText>{error}</ErrorText> : <p className="muted">Loading…</p>}</div>;
   }
 
   const bytes = utf8ByteLength(fields.body_md);
   const summaryChars = Array.from(fields.summary).length;
   const archived = note.status === "archived";
+  const board = detail.promotions[0];
+  // An empty note has nothing to read: show the editor.
+  const effectiveLayout = layout === "preview" && !fields.body_md.trim() ? "edit" : layout;
 
   return (
     <div
@@ -172,180 +213,284 @@ export function NoteEditor({ noteId, promote }: { noteId: string; promote: boole
       }}
       onDrop={onDrop}
     >
-      <input
-        className="title-input"
-        value={fields.title}
-        onChange={(e) => setFields({ ...fields, title: e.target.value })}
-        aria-label="Заголовок"
-      />
-      <div className="meta-grid">
-        <label className="field">
-          <span>Тип</span>
-          <select className="input" value={fields.type} onChange={(e) => setFields({ ...fields, type: NoteTypeSchema.parse(e.target.value) })}>
-            {NoteTypeSchema.options.map((type: NoteType) => (
-              <option key={type} value={type}>
-                {noteTypeLabel[type]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="field">
-          <span>Проект</span>
-          <ProjectSelect value={fields.project_key} projects={projects} onAdd={addProject} onChange={(project_key) => setFields({ ...fields, project_key })} />
-        </label>
-        <label className="field">
-          <span>Теги</span>
-          <input className="input" value={fields.tagText} placeholder="через запятую" onChange={(e) => setFields({ ...fields, tagText: e.target.value })} />
-        </label>
-        <label className="field span-3">
-          <span className="row between">
-            Саммари <Counter value={summaryChars} max={MAX_SUMMARY_CHARS} unit="" />
-          </span>
-          <input className="input" value={fields.summary} onChange={(e) => setFields({ ...fields, summary: e.target.value })} />
-        </label>
-      </div>
-
-      {conflict !== undefined && (
-        <div className="banner warn row between">
-          <span>
-            {conflict ? `Заметку изменили в другом месте (версия ${conflict.version}).` : "Заметка удалена в другом месте."}
-          </span>
-          {conflict && (
-            <span className="row">
-              <Button
-                onClick={() => {
-                  setDetail({ ...detail, note: conflict });
-                  setFields(fieldsOf(conflict));
-                  setConflict(undefined);
-                }}
-              >
-                Загрузить их версию
-              </Button>
-              <Button variant="danger" busy={busy === "overwrite"} onClick={() => void persist(conflict, patchOf(fields), "overwrite")}>
-                Перезаписать моей
-              </Button>
-            </span>
-          )}
-        </div>
-      )}
-
-      <div className="editor-toolbar row between">
-        <div className="row">
-          <Counter value={bytes} max={MAX_NOTE_BYTES} unit=" Б" />
-          <span className="muted small">~{estimateTokens(fields.body_md)} tok</span>
-          <span className="muted small">v{note.version}</span>
-          {dirty && <Badge tone="warning">не сохранено</Badge>}
-        </div>
-        <div className="segmented" role="group" aria-label="Вид">
-          {(["edit", "split", "preview"] as const).map((value) => (
-            <button key={value} type="button" className={layout === value ? "active" : ""} onClick={() => setLayout(value)}>
-              {value === "edit" ? "Редактор" : value === "split" ? "Сплит" : "Превью"}
+      <div className="note-toolbar" data-tauri-drag-region>
+        <button
+          type="button"
+          className="icon-btn"
+          aria-pressed={listMode === "shown"}
+          title={listMode === "shown" ? "Hide note list" : "Show note list"}
+          onClick={() => notesList.set(listMode === "shown" ? "hidden" : "shown")}
+        >
+          <Icon name="sidebar" />
+        </button>
+        <span className="note-crumb truncate" data-tauri-drag-region>
+          <span className="dot" style={{ background: projectColor(fields.project_key) }} />
+          {projects.find((p) => p.key === fields.project_key)?.title || projectLabel(fields.project_key)}
+          <span className="faint">/</span>
+          {noteTypeLabel[fields.type]}
+        </span>
+        <span className={`save-state${dirty ? " dirty" : ""}`}>{busy === "save" ? "Saving…" : dirty ? "Unsaved · draft kept" : `Saved ${timeAgo(note.updated_at)}`}</span>
+        <span className="grow" data-tauri-drag-region />
+        <div className="segmented" role="group" aria-label="View">
+          {(["edit", "preview"] as const).map((value) => (
+            <button key={value} type="button" className={effectiveLayout === value ? "active" : ""} onClick={() => setLayout(value)} title={value === "edit" ? "Edit the Markdown" : "Read the formatted note (double-click to edit)"}>
+              {value === "edit" ? "Edit" : "Read"}
             </button>
           ))}
         </div>
-      </div>
-
-      <div className={`editor-body layout-${layout}`}>
-        {layout !== "preview" && (
-          <MarkdownEditor
-            value={fields.body_md}
-            onChange={(body_md) => setFields((f) => (f ? { ...f, body_md } : f))}
-            targets={targets}
-            project={fields.project_key}
-            noteId={note.id}
-            onSave={() => saveRef.current()}
-          />
-        )}
-        {layout !== "edit" && (
-          <div className="preview">
-            <Markdown text={fields.body_md} />
-          </div>
-        )}
-      </div>
-
-      <ErrorText>{error}</ErrorText>
-      {notice && <p className="muted small">{notice}</p>}
-
-      <div className="row between editor-actions">
-        <div className="row">
-          <Button variant={archived ? "secondary" : "ghost"} busy={busy === "archive"} onClick={() => void persist(note, { status: archived ? "active" : "archived" }, "archive")}>
-            {archived ? "Вернуть" : "Архивировать"}
-          </Button>
-          <Button onClick={() => setPromoting(true)}>На доску</Button>
-        </div>
-        <Button variant="primary" busy={busy === "save"} disabled={!dirty} onClick={save} title="⌘S">
-          Сохранить
+        <button type="button" className="icon-btn" title={pinned ? "Unpin from the top of the list" : "Pin to the top of the list"} aria-pressed={pinned} onClick={() => setPinned(noteId, !pinned)}>
+          <Icon name="pin" />
+        </button>
+        <button type="button" className="icon-btn" title="Send to a Tandem board" onClick={() => setPromoting(true)}>
+          <Icon name="board" />
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          title={archived ? "Unarchive" : "Archive"}
+          aria-pressed={archived}
+          disabled={busy !== null}
+          onClick={() => void persist(note, { status: archived ? "active" : "archived" }, "archive")}
+        >
+          <Icon name="archive" />
+        </button>
+        <button type="button" className="icon-btn" title={inspector === "open" ? "Hide details" : "Show details"} aria-pressed={inspector === "open"} onClick={() => notesInspector.set(inspector === "open" ? "closed" : "open")}>
+          <Icon name="info" />
+        </button>
+        <Button variant="primary" busy={busy === "save"} disabled={!dirty} onClick={save} title="Save (⌘S)">
+          Save
         </Button>
       </div>
 
-      <section className="attachments">
-        <div className="row between">
-          <h3>Вложения</h3>
-          <Button variant="ghost" busy={busy === "attach"} onClick={() => fileInput.current?.click()}>
-            Прикрепить
-          </Button>
-          <input
-            ref={fileInput}
-            type="file"
-            multiple
-            hidden
-            onChange={(e) => {
-              if (e.target.files) void attach(Array.from(e.target.files));
-              e.target.value = "";
-            }}
-          />
-        </div>
-        <p className="muted small">Перетащите файлы на заметку (PDF, изображения, markdown, код — до 25 МБ).</p>
-        {detail.attachments.map((att) => (
-          <div key={att.id} className="attachment">
-            <div className="row between">
+      <div className={`note-layout${inspector === "open" ? " with-inspector" : ""}`}>
+        <div className="note-doc">
+          {conflict !== undefined && (
+            <div className="banner warn row between">
+              <span>{conflict ? `This note was changed elsewhere (version ${conflict.version}).` : "This note was deleted elsewhere."}</span>
+              {conflict && (
+                <span className="row">
+                  <Button
+                    onClick={() => {
+                      setDetail({ ...detail, note: conflict });
+                      setFields(fieldsOf(conflict));
+                      setConflict(undefined);
+                    }}
+                  >
+                    Load Their Version
+                  </Button>
+                  <Button variant="danger" busy={busy === "overwrite"} onClick={() => void persist(conflict, patchOf(fields), "overwrite")}>
+                    Overwrite with Mine
+                  </Button>
+                </span>
+              )}
+            </div>
+          )}
+          {restored && dirty && (
+            <div className="note-restored">
+              <span className="grow">
+                Unsaved changes from {timeAgo(restored.savedAt)} restored.
+                {restored.baseVersion !== note.version && ` The note changed since (v${restored.baseVersion} → v${note.version}); saving replaces that version.`}
+              </span>
               <button
                 type="button"
                 className="link-btn"
-                onClick={() => void attachmentUrl(client, att.storage_path).then(openExternal).catch((e: unknown) => setError(errorMessage(e)))}
+                onClick={() => {
+                  setFields(fieldsOf(note));
+                  setRestored(null);
+                  clearDraft(noteId);
+                }}
               >
-                {att.filename}
+                Discard
               </button>
-              <span className="row">
-                <span className="muted small">{formatBytes(att.bytes)}</span>
-                <Badge tone={att.status === "ready" ? "success" : att.status === "failed" ? "danger" : "accent"}>{att.status}</Badge>
-              </span>
             </div>
-            {att.summary && <p className="small">{att.summary}</p>}
-            {att.error && <p className="error small">{att.error}</p>}
+          )}
+          {archived && <p className="note-archived">Archived — hidden from the note list unless you show archived notes. The archive button brings it back.</p>}
+
+          <input className="title-input" value={fields.title} onChange={(e) => setFields({ ...fields, title: e.target.value })} aria-label="Title" placeholder="Untitled" />
+          <div className="summary-row">
+            <input
+              className="summary-input"
+              value={fields.summary}
+              onChange={(e) => setFields({ ...fields, summary: e.target.value })}
+              aria-label="Summary"
+              placeholder="Add a one-line summary"
+            />
+            {summaryChars > MAX_SUMMARY_CHARS * 0.8 && <Counter value={summaryChars} max={MAX_SUMMARY_CHARS} unit="" />}
           </div>
-        ))}
-      </section>
 
-      {detail.links.length > 0 && (
-        <section>
-          <h3>Связи</h3>
-          <ul className="list">
-            {detail.links.map((link) => (
-              <li key={`${link.direction}:${link.id}:${link.kind}`}>
-                <span className="muted small">{link.direction === "out" ? `${link.kind} →` : `← ${link.kind}`}</span>{" "}
-                <a href={noteHref(link.id)}>{link.title}</a>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+          <div className={`editor-body layout-${effectiveLayout}`}>
+            {effectiveLayout !== "preview" && (
+              <MarkdownEditor
+                value={fields.body_md}
+                onChange={(body_md) => setFields((f) => (f ? { ...f, body_md } : f))}
+                targets={targets}
+                project={fields.project_key}
+                noteId={note.id}
+                onSave={() => saveRef.current()}
+                jump={jump}
+              />
+            )}
+            {effectiveLayout !== "edit" && (
+              <div className="preview" onDoubleClick={() => setLayout("edit")} title="Double-click to edit">
+                <Markdown text={fields.body_md} />
+              </div>
+            )}
+          </div>
 
-      {detail.promotions.length > 0 && (
-        <section>
-          <h3>На доске</h3>
-          {detail.promotions.map((p) => (
-            <p key={p.id} className="row small">
-              <Badge tone={promotionLabel[p.status].tone}>{promotionLabel[p.status].text}</Badge>
-              <span className="muted">
-                {p.environment_key} · {formatDate(p.created_at)}
-                {p.card_status && ` · ${p.card_status}`}
-              </span>
-              {p.error && <span className="error">{p.error}</span>}
-            </p>
-          ))}
-        </section>
-      )}
+          <ErrorText>{error}</ErrorText>
+          {notice && <p className="muted small">{notice}</p>}
+
+          <footer className="note-status">
+            <span>v{note.version}</span>
+            <Counter value={bytes} max={MAX_NOTE_BYTES} unit=" B" />
+            <span>~{estimateTokens(fields.body_md)} tok</span>
+            <span className="grow" />
+            <button type="button" className="note-status-link" onClick={() => notesInspector.set("open")}>
+              {plural(detail.links.length, "connection")} · {plural(detail.attachments.length, "file")}
+            </button>
+          </footer>
+        </div>
+
+        {inspector === "open" && (
+          <aside className="note-inspector" aria-label="Note details">
+            <section className="inspector-section">
+              <h3>
+                <Icon name="notes" /> Properties
+              </h3>
+              <label className="inspector-row">
+                <span>Type</span>
+                <Dropdown
+                  value={fields.type}
+                  options={NoteTypeSchema.options.map((type: NoteType) => ({ value: type, label: noteTypeLabel[type] }))}
+                  onChange={(type) => setFields({ ...fields, type })}
+                />
+              </label>
+              <label className="inspector-row">
+                <span>Project</span>
+                <ProjectSelect value={fields.project_key} projects={projects} onAdd={addProject} onChange={(project_key) => setFields({ ...fields, project_key })} className="select-chip" />
+              </label>
+              <div className="inspector-row inspector-row-top">
+                <span>Tags</span>
+                <TagInput tags={parseTags(fields.tagText)} onChange={(tags) => setFields({ ...fields, tagText: tags.join(", ") })} />
+              </div>
+              <div className="inspector-row">
+                <span>Board</span>
+                <span className="inspector-board">
+                  {board && (
+                    <span className={`tone-${promotionLabel[board.status].tone}`} title={board.error ?? `${board.environment_key} · ${formatDate(board.created_at)}`}>
+                      {promotionLabel[board.status].text}
+                      {board.card_status && ` · ${board.card_status}`}
+                    </span>
+                  )}
+                  <button type="button" className="chip-btn" title="Create a card on this project's Tandem board" onClick={() => setPromoting(true)}>
+                    <Icon name="board" />
+                    {board ? "Again" : "Send to board"}
+                  </button>
+                </span>
+              </div>
+              {board?.error && <p className="error small">{board.error}</p>}
+            </section>
+
+            {headings.length >= 2 && (
+              <section className="inspector-section">
+                <h3>
+                  <Icon name="rows" /> Outline
+                </h3>
+                {headings.map((h) => (
+                  <button
+                    key={`${h.line}:${h.text}`}
+                    type="button"
+                    className="outline-item"
+                    style={{ paddingLeft: 8 + (h.level - Math.min(...headings.map((x) => x.level))) * 12 }}
+                    onClick={() => {
+                      if (effectiveLayout === "edit") setJump({ line: h.line, nonce: Date.now() });
+                      else document.querySelectorAll(".preview :is(h1, h2, h3, h4, h5, h6)")[h.index]?.scrollIntoView({ block: "start" });
+                    }}
+                  >
+                    <span className="truncate">{h.text}</span>
+                  </button>
+                ))}
+              </section>
+            )}
+
+            <section className="inspector-section">
+              <h3>
+                <Icon name="link" /> Connections <small>{detail.links.length}</small>
+              </h3>
+              {detail.links.length === 0 && <p className="inspector-hint">No connections yet. Type [[ in the text to link another note.</p>}
+              {connectionGroups(detail.links).map((group) => (
+                <div key={group.label} className="inspector-group">
+                  <h4>
+                    {group.label} <small>{group.links.length}</small>
+                  </h4>
+                  {group.links.map((link) => (
+                    <a
+                      key={`${link.direction}:${link.id}:${link.kind}`}
+                      className="inspector-link"
+                      href={noteHref(link.id)}
+                    >
+                      <span className="truncate">{link.title}</span>
+                    </a>
+                  ))}
+                </div>
+              ))}
+            </section>
+
+            <section className="inspector-section">
+              <h3>
+                <Icon name="archive" /> Files <small>{detail.attachments.length}</small>
+                <span className="grow" />
+                <button type="button" className="icon-btn inspector-add" title="Attach files" disabled={busy === "attach"} onClick={() => fileInput.current?.click()}>
+                  <Icon name="plus" />
+                </button>
+              </h3>
+              <input
+                ref={fileInput}
+                type="file"
+                multiple
+                hidden
+                onChange={(e) => {
+                  if (e.target.files) void attach(Array.from(e.target.files));
+                  e.target.value = "";
+                }}
+              />
+              {busy === "attach" && <p className="inspector-hint">Uploading…</p>}
+              {detail.attachments.length === 0 && busy !== "attach" && <p className="inspector-hint">Files attached to this note. Drop PDFs, images, Markdown or code anywhere on the note (up to 25 MB each); Cortex reads and summarizes them.</p>}
+              {detail.attachments.map((att) => (
+                <div key={att.id} className="inspector-file">
+                  <button
+                    type="button"
+                    className="link-btn truncate"
+                    onClick={() => void attachmentUrl(client, att.storage_path).then(openExternal).catch((e: unknown) => setError(errorMessage(e)))}
+                  >
+                    {att.filename}
+                  </button>
+                  <span className="inspector-file-meta">
+                    {formatBytes(att.bytes)} · <span className={`tone-${attachmentStatusLabel(att.status).tone}`}>{attachmentStatusLabel(att.status).text}</span>
+                  </span>
+                  {att.summary && <p className="inspector-hint">{att.summary}</p>}
+                  {att.error && <p className="error small">{att.error}</p>}
+                </div>
+              ))}
+            </section>
+
+            <section className="inspector-section inspector-info">
+              <div className="inspector-row">
+                <span>Created</span>
+                {formatDate(note.created_at)}
+              </div>
+              <div className="inspector-row">
+                <span>Edited</span>
+                {timeAgo(note.updated_at)} · v{note.version}
+              </div>
+              <div className="inspector-row">
+                <span>Size</span>
+                {formatBytes(bytes)} · ~{estimateTokens(fields.body_md)} tokens
+              </div>
+            </section>
+          </aside>
+        )}
+      </div>
 
       {promoting && (
         <PromoteModal
@@ -360,4 +505,14 @@ export function NoteEditor({ noteId, promote }: { noteId: string; promote: boole
       )}
     </div>
   );
+}
+
+/** Connections grouped by what they mean from this note's side, outgoing groups first. */
+function connectionGroups(links: NoteDetail["links"]): { label: string; links: NoteDetail["links"] }[] {
+  const groups = new Map<string, NoteDetail["links"]>();
+  for (const link of [...links].sort((a, b) => (a.direction === b.direction ? 0 : a.direction === "out" ? -1 : 1))) {
+    const label = linkGroupLabel(link.kind, link.direction);
+    groups.set(label, [...(groups.get(label) ?? []), link]);
+  }
+  return [...groups].map(([label, list]) => ({ label, links: list }));
 }

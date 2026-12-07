@@ -135,6 +135,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # tauri::generate_context! embeds frontendDist (../dist), so the web build must exist first.
       - run: pnpm --filter @cortex/mac build
+      - name: Release bundle has no mock data or sourcemaps
+        working-directory: apps/mac
+        run: |
+          if grep -rlE 'mock\.cortex\.local|demo@cortex' dist; then echo "::error::mock data in release bundle"; exit 1; fi
+          if [ -n "$(find dist -name '*.map')" ]; then echo "::error::sourcemaps in release bundle"; exit 1; fi
       - name: cargo fmt / check / test
         working-directory: apps/mac/src-tauri
         run: |

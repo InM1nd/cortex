@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NO_PROJECT, TYPE_COLORS, buildGraphData, type GraphFilter, type GraphLinkInput, type GraphNoteInput } from "./graph.ts";
+import { NO_PROJECT, TYPE_COLORS, buildGraphData, neighbourhood, type GraphFilter, type GraphLinkInput, type GraphNoteInput } from "./graph.ts";
 
 const notes: GraphNoteInput[] = [
   { id: "a", title: "A", type: "solution", project_key: "p1", status: "active" },
@@ -48,5 +48,25 @@ describe("buildGraphData", () => {
     const second = buildGraphData(notes, links, all);
     expect(first.nodes[0]).not.toBe(second.nodes[0]);
     expect(first.nodes[0]).not.toBe(notes[0]);
+  });
+
+  it("filters by recency and hides orphans", () => {
+    const dated = notes.map((n, i) => ({ ...n, updated_at: `2026-12-0${i + 1}T00:00:00Z` }));
+    expect(buildGraphData(dated, links, { ...all, since: "2026-12-02T00:00:00Z" }).nodes.map((n) => n.id)).toEqual(["b", "c"]);
+    const lonely = [...notes, { id: "e", title: "E", type: "idea" as const, project_key: null, status: "active" as const }];
+    expect(buildGraphData(lonely, links, { ...all, hideOrphans: true }).nodes.map((n) => n.id)).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("neighbourhood", () => {
+  it("walks links both ways up to the depth, with id or object endpoints", () => {
+    const edges = [
+      { source: "a", target: "b" },
+      { source: { id: "c" }, target: { id: "b" } },
+      { source: "c", target: "d" },
+    ];
+    expect([...neighbourhood(edges, "a", 1)].sort()).toEqual(["a", "b"]);
+    expect([...neighbourhood(edges, "a", 2)].sort()).toEqual(["a", "b", "c"]);
+    expect([...neighbourhood(edges, "d", 9)].sort()).toEqual(["a", "b", "c", "d"]);
   });
 });

@@ -33,9 +33,9 @@ export function ConnectionForm({ initial, onSave }: { initial: ConnectionConfig 
       <ErrorText>{error}</ErrorText>
       <div className="row">
         <Button type="submit" variant="secondary">
-          Сохранить подключение
+          Save Connection
         </Button>
-        {saved && <span className="muted small">Сохранено</span>}
+        {saved && <span className="muted small">Saved</span>}
       </div>
     </form>
   );

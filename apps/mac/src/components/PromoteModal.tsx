@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
-import { projectLabel } from "../labels.ts";
+import { formatDate, projectLabel } from "../labels.ts";
 import { createPromotion, loadPromotionTargets, type NoteRow } from "../lib/notes.ts";
 import type { PromotionTargets } from "../lib/promotion.ts";
 import type { CortexClient } from "../lib/supabase.ts";
 import { Button, ErrorText, Modal } from "./ui.tsx";
 
-/** "На доску": only Tandem environments whose connector reported this project's repo. */
+/** "Send to Board": only Tandem environments whose connector reported this project's repo. */
 export function PromoteModal({
   client,
   note,
@@ -38,12 +38,12 @@ export function PromoteModal({
   };
 
   return (
-    <Modal title={`На доску: ${note.title}`} onClose={onClose}>
-      {targets === null && !error && <p className="muted">Загрузка…</p>}
-      {targets?.kind === "no-project" && <p className="muted">У заметки нет проекта с репозиторием — доски для неё нет.</p>}
+    <Modal title={`Send to Board: ${note.title}`} onClose={onClose}>
+      {targets === null && !error && <p className="muted">Loading…</p>}
+      {targets?.kind === "no-project" && <p className="muted">This note has no project with a repository, so there is no board to send it to.</p>}
       {targets?.kind === "not-synced" && (
         <p className="muted">
-          Ни одно окружение Tandem ещё не сообщило о репозитории {projectLabel(note.project_key)}. Откройте проект в Tandem, затем повторите.
+          No Tandem environment has reported the {projectLabel(note.project_key)} repository yet. Open the project in Tandem, then try again.
         </p>
       )}
       {targets?.kind === "ok" && (
@@ -52,10 +52,10 @@ export function PromoteModal({
             <li key={env.environment_key} className="row between">
               <span>
                 {env.label ?? env.environment_key}
-                {env.last_seen && <span className="muted small"> · {new Date(env.last_seen).toLocaleString("ru-RU")}</span>}
+                {env.last_seen && <span className="muted small"> · last seen {formatDate(env.last_seen)}</span>}
               </span>
               <Button variant="primary" busy={busy === env.environment_key} disabled={busy !== null} onClick={() => void send(env.environment_key)}>
-                Отправить
+                Send
               </Button>
             </li>
           ))}

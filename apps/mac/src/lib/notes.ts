@@ -64,7 +64,7 @@ const LIVE_STATUSES: NoteStatus[] = ["inbox", "proposed", "draft", "active"];
 
 function check<T>(result: { data: T | null; error: { message: string } | null }): T {
   if (result.error) throw new Error(result.error.message);
-  if (result.data === null) throw new Error("пустой ответ сервера");
+  if (result.data === null) throw new Error("empty server response");
   return result.data;
 }
 
@@ -191,6 +191,22 @@ export function noteWriteApi(client: CortexClient): NoteWriteApi<NoteRow> {
   };
 }
 
+/** Same change for many notes (move to a project, archive). The server bumps each version. */
+export async function bulkUpdateNotes(client: CortexClient, ids: readonly string[], patch: Pick<NotePatch, "project_key" | "status">): Promise<void> {
+  if (ids.length === 0) return;
+  const { error } = await client.from("notes").update(patch).in("id", [...ids]);
+  if (error) throw new Error(error.code === "23505" ? "A note with the same name already exists in that project" : error.message);
+}
+
+/** Adds one tag to each note that doesn't have it yet. */
+export async function addTagToNotes(client: CortexClient, notes: readonly Pick<NoteIndexRow, "id" | "tags">[], tag: string): Promise<void> {
+  for (const note of notes) {
+    if (note.tags.includes(tag)) continue;
+    const { error } = await client.from("notes").update({ tags: [...note.tags, tag] }).eq("id", note.id);
+    if (error) throw new Error(error.message);
+  }
+}
+
 const UNIQUE_VIOLATION = "23505";
 
 export async function createNote(
@@ -212,7 +228,7 @@ export async function createNote(
     if (!error) return data;
     if (error.code !== UNIQUE_VIOLATION) throw new Error(error.message);
   }
-  throw new Error(`Не удалось подобрать уникальный slug для «${input.title}»`);
+  throw new Error(`Couldn't find a unique slug for "${input.title}"`);
 }
 
 export async function listLinks(client: CortexClient): Promise<LinkRow[]> {
@@ -301,10 +317,16 @@ export async function listProjects(client: CortexClient): Promise<ProjectRow[]> 
 
 export async function addProject(client: CortexClient, key: string, title: string): Promise<ProjectRow> {
   const cleanKey = key.trim();
-  if (!cleanKey) throw new Error("Укажите ключ проекта");
+  if (!cleanKey) throw new Error("Enter a project key");
   return check(
     await client.from("projects").insert({ key: cleanKey, title: title.trim() || cleanKey }).select("key, title, aliases").single(),
   );
+}
+
+export async function renameProject(client: CortexClient, key: string, title: string): Promise<ProjectRow> {
+  const clean = title.trim();
+  if (!clean) throw new Error("Enter a project name");
+  return check(await client.from("projects").update({ title: clean }).eq("key", key).select("key, title, aliases").single());
 }
 
 export async function loadPromotionTargets(client: CortexClient, projectKey: string | null): Promise<PromotionTargets> {
@@ -351,7 +373,7 @@ export async function uploadNoteAttachment(
 }
 
 export async function attachmentUrl(client: CortexClient, storagePath: string): Promise<string> {
-  const { data, error } = await client.storage.from("files").createSignedUrl(storagePath, 300);
+  const { data, error } = await client.storage.from("files").createSignedUrl(storagePath, 300, { download: true });
   if (error) throw new Error(error.message);
   return data.signedUrl;
 }

@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { projectLabel } from "../labels.ts";
+import { projectColor, projectLabel } from "../labels.ts";
+import { Dropdown, type DropdownOption } from "./Dropdown.tsx";
 import type { ProjectRow } from "../lib/notes.ts";
 import { Button, ErrorText, Modal } from "./ui.tsx";
 
-const ADD = "__add__";
 const NONE = "__none__";
 
 export function ProjectSelect({
@@ -12,35 +12,30 @@ export function ProjectSelect({
   onChange,
   onAdd,
   allowNone = true,
+  className = "input",
 }: {
   value: string | null;
   projects: readonly ProjectRow[];
   onChange: (key: string | null) => void;
   onAdd: (key: string, title: string) => Promise<ProjectRow>;
   allowNone?: boolean;
+  className?: string;
 }) {
   const [adding, setAdding] = useState(false);
   const known = value === null || projects.some((p) => p.key === value);
   return (
     <>
-      <select
-        className="input"
+      <Dropdown
+        className={className}
         value={value ?? NONE}
-        onChange={(event) => {
-          const next = event.target.value;
-          if (next === ADD) setAdding(true);
-          else onChange(next === NONE ? null : next);
-        }}
-      >
-        {allowNone && <option value={NONE}>Без проекта</option>}
-        {!known && value !== null && <option value={value}>{projectLabel(value)}</option>}
-        {projects.map((project) => (
-          <option key={project.key} value={project.key}>
-            {projectLabel(project.key)}
-          </option>
-        ))}
-        <option value={ADD}>+ Добавить проект</option>
-      </select>
+        options={[
+          ...(allowNone ? [{ value: NONE, label: "No project", dot: projectColor(null) }] : []),
+          ...(!known && value !== null ? [{ value, label: projectLabel(value), dot: projectColor(value) }] : []),
+          ...projects.map((project): DropdownOption<string> => ({ value: project.key, label: project.title || projectLabel(project.key), dot: projectColor(project.key) })),
+        ]}
+        onChange={(next) => onChange(next === NONE ? null : next)}
+        footer={{ label: "Add project…", onSelect: () => setAdding(true) }}
+      />
       {adding && (
         <AddProjectModal
           onClose={() => setAdding(false)}
@@ -71,7 +66,7 @@ export function AddProjectModal({ onClose, onAdd }: { onClose: () => void; onAdd
     }
   };
   return (
-    <Modal title="Новый проект" onClose={onClose}>
+    <Modal title="New Project" onClose={onClose}>
       <form
         className="stack"
         onSubmit={(event) => {
@@ -80,18 +75,18 @@ export function AddProjectModal({ onClose, onAdd }: { onClose: () => void; onAdd
         }}
       >
         <label className="field">
-          <span>Ключ (owner/repo или имя)</span>
+          <span>Key (owner/repo or name)</span>
           <input className="input" autoFocus value={key} onChange={(e) => setKey(e.target.value)} placeholder="inm1nd/cortex" />
         </label>
         <label className="field">
-          <span>Название</span>
+          <span>Name</span>
           <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Cortex" />
         </label>
         <ErrorText>{error}</ErrorText>
         <div className="row end">
-          <Button onClick={onClose}>Отмена</Button>
+          <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" type="submit" busy={busy} disabled={!key.trim()}>
-            Добавить
+            Add Project
           </Button>
         </div>
       </form>

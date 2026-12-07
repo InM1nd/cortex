@@ -2,9 +2,13 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import tauriConf from "../../src-tauri/tauri.conf.json" with { type: "json" };
-import capabilities from "../../src-tauri/capabilities/default.json" with { type: "json" };
+import capabilities from "../../src-tauri/capabilities/main.json" with { type: "json" };
+import captureCapabilities from "../../src-tauri/capabilities/capture.json" with { type: "json" };
 import { Markdown } from "../components/Markdown.tsx";
+import { lastSignedInUserId, rememberUser, signOut } from "./auth.ts";
 import { normalizeConnection } from "./config.ts";
+import { memoryStore } from "./storage.ts";
+import type { CortexClient } from "./supabase.ts";
 import { openExternal, safeMarkdownUrl } from "./links.ts";
 
 const render = (text: string) => renderToStaticMarkup(createElement(Markdown, { text }));
@@ -34,10 +38,37 @@ describe("markdown rendering", () => {
     expect(html).not.toContain("onload");
   });
 
+  it("loads remote images only on click (no tracking pixels on open)", () => {
+    const html = render("![pixel](https://tracker.example/p.gif)");
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain('src="https://tracker.example');
+    expect(html).toContain("Load image");
+    expect(html).toContain("tracker.example");
+  });
+
   it("openExternal refuses non-http(s) URLs before reaching the shell", async () => {
     for (const url of ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,x", "smb://host/share"]) {
-      await expect(openExternal(url), url).rejects.toThrow(/заблокирована/);
+      await expect(openExternal(url), url).rejects.toThrow(/blocked/);
     }
+  });
+});
+
+describe("sign-out", () => {
+  it("forgets the user and revokes only this device's session", async () => {
+    const store = memoryStore();
+    rememberUser("user-1", store);
+    const calls: unknown[] = [];
+    const client = { auth: { signOut: async (options: unknown) => void calls.push(options) } } as unknown as CortexClient;
+    await signOut(client, store);
+    expect(lastSignedInUserId(store)).toBeNull();
+    expect(calls).toEqual([{ scope: "local" }]);
+  });
+
+  it("still forgets the user without a server configured", async () => {
+    const store = memoryStore();
+    rememberUser("user-1", store);
+    await signOut(null, store);
+    expect(lastSignedInUserId(store)).toBeNull();
   });
 });
 
@@ -71,6 +102,15 @@ describe("Tauri hardening", () => {
     expect(opener?.allow.map((a) => a.url).sort()).toEqual(["http://*", "https://*"]);
     expect(capabilities.permissions).not.toContain("opener:default");
     expect(capabilities.permissions).not.toContain("shell:allow-open");
+  });
+
+  it("gives the capture window only what it needs", () => {
+    expect(capabilities.windows).toEqual(["main"]);
+    expect(captureCapabilities.windows).toEqual(["capture"]);
+    const granted = captureCapabilities.permissions.map((p) => (typeof p === "string" ? p : (p as { identifier: string }).identifier));
+    for (const prefix of ["opener:", "dialog:", "updater:", "process:", "autostart:", "shell:", "fs:", "core:window:allow-internal-toggle-maximize"]) {
+      expect(granted.some((p) => p.startsWith(prefix)), prefix).toBe(false);
+    }
   });
 
   it("verifies signed updates from GitHub Releases", () => {

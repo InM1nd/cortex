@@ -6,6 +6,7 @@ export interface GraphNoteInput {
   type: NoteType;
   project_key: string | null;
   status: NoteStatus;
+  updated_at?: string;
 }
 
 export interface GraphLinkInput {
@@ -23,6 +24,10 @@ export interface GraphFilter {
   /** Empty = every type. */
   types: readonly NoteType[];
   includeArchived: boolean;
+  /** ISO time: only notes updated since then. */
+  since?: string | null;
+  /** Drop notes with no links (among the visible ones). */
+  hideOrphans?: boolean;
 }
 
 export interface GraphNode extends GraphNoteInput {
@@ -63,6 +68,7 @@ export const TYPE_COLORS: Record<NoteType, string> = {
 export function matchesGraphFilter(note: GraphNoteInput, filter: GraphFilter): boolean {
   if (!filter.includeArchived && note.status === "archived") return false;
   if (filter.types.length > 0 && !filter.types.includes(note.type)) return false;
+  if (filter.since && (note.updated_at ?? "") < filter.since) return false;
   if (filter.project === null) return true;
   if (filter.project === NO_PROJECT) return note.project_key === null;
   return note.project_key === filter.project;
@@ -99,9 +105,38 @@ export function buildGraphData(
     degree.set(link.to_id, (degree.get(link.to_id) ?? 0) + 1);
   }
 
-  const nodes = [...visible.values()].map((note): GraphNode => {
+  const kept = filter.hideOrphans ? [...visible.values()].filter((note) => degree.has(note.id)) : [...visible.values()];
+  const nodes = kept.map((note): GraphNode => {
     const d = degree.get(note.id) ?? 0;
     return { ...note, degree: d, val: 1 + d, color: TYPE_COLORS[note.type] };
   });
   return { nodes, links: edges, dangling };
+}
+
+/** Edge endpoint id: a string before the first simulation tick, a node object after. */
+export function endId(end: unknown): string | null {
+  if (typeof end === "string") return end;
+  return typeof end === "object" && end !== null && "id" in end ? String(end.id) : null;
+}
+
+/** Ids within `depth` links of `center` (links in either direction). */
+export function neighbourhood(edges: readonly { source: unknown; target: unknown }[], center: string, depth: number): Set<string> {
+  const found = new Set([center]);
+  let frontier = [center];
+  for (let step = 0; step < depth && frontier.length > 0; step++) {
+    const next: string[] = [];
+    for (const edge of edges) {
+      const s = endId(edge.source);
+      const t = endId(edge.target);
+      if (!s || !t) continue;
+      for (const [from, to] of [[s, t], [t, s]] as const) {
+        if (frontier.includes(from) && !found.has(to)) {
+          found.add(to);
+          next.push(to);
+        }
+      }
+    }
+    frontier = next;
+  }
+  return found;
 }

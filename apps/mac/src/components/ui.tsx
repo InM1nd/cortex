@@ -17,9 +17,11 @@ export function Button({
       type="button"
       {...rest}
       disabled={disabled === true || busy}
+      aria-busy={busy || undefined}
       className={`btn btn-${variant}${className ? ` ${className}` : ""}`}
     >
-      {busy ? "…" : children}
+      {children}
+      {busy && "…"}
     </button>
   );
 }
@@ -68,7 +70,7 @@ export function Modal({ title, onClose, children }: { title: string; onClose: ()
       <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
         <header className="modal-head">
           <h2>{title}</h2>
-          <button type="button" className="icon-btn" aria-label="Закрыть" onClick={onClose}>
+          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
             ×
           </button>
         </header>

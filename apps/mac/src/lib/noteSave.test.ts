@@ -61,7 +61,7 @@ describe("saveNoteVersioned", () => {
     const result = await saveNoteVersioned(api, { id: "n1", version: 3 }, { body_md: "я".repeat(MAX_NOTE_BYTES / 2 + 1), title: " " });
     expect(result.kind).toBe("invalid");
     expect(api.updates).toBe(0);
-    expect(validateNotePatch({ summary: "a".repeat(161) })).toEqual(["Саммари длиннее 160 символов"]);
+    expect(validateNotePatch({ summary: "a".repeat(161) })).toEqual(["Summary is longer than 160 characters"]);
     expect(validateNotePatch({ body_md: "я".repeat(MAX_NOTE_BYTES / 2) })).toEqual([]);
   });
 });

@@ -41,8 +41,8 @@ export async function readFiles(list: Iterable<File>): Promise<ReadFilesResult> 
   const files: NewFile[] = [];
   const rejected: string[] = [];
   for (const file of list) {
-    if (file.size === 0) rejected.push(`${file.name}: пустой файл`);
-    else if (file.size > MAX_ATTACHMENT_BYTES) rejected.push(`${file.name}: больше 25 МБ`);
+    if (file.size === 0) rejected.push(`${file.name}: file is empty`);
+    else if (file.size > MAX_ATTACHMENT_BYTES) rejected.push(`${file.name}: larger than 25 MB`);
     else files.push({ name: file.name, mime: guessMime(file.name, file.type), bytes: new Uint8Array(await file.arrayBuffer()) });
   }
   return { files, rejected };

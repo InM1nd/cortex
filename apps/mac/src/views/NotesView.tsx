@@ -1,28 +1,62 @@
 import { NoteTypeSchema, SHARED_PROJECT_KEY, type NoteType } from "@cortex/core";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
+import { Icon } from "../components/icons.tsx";
+import { Popover } from "../components/Popover.tsx";
+import { ProjectGlyph } from "../components/ProjectGlyph.tsx";
+import { Dropdown } from "../components/Dropdown.tsx";
 import { AddProjectModal } from "../components/ProjectSelect.tsx";
-import { Badge, Button, Empty, ErrorText } from "../components/ui.tsx";
-import { noteTypeLabel, projectLabel } from "../labels.ts";
-import { createNote, localSearch, matchesNoteFilter, searchNoteIds, type NoteFilter, type NoteIndexRow } from "../lib/notes.ts";
+import { Resizer, savedWidth } from "../components/Resizer.tsx";
+import { Button, Empty, ErrorText } from "../components/ui.tsx";
+import { groupNotes, noteStatusLabel, noteTypeLabel, plural, projectColor, projectLabel, relativeTime, type NoteGrouping } from "../labels.ts";
+import { parseTags } from "../lib/accept.ts";
+import { useDraftIds } from "../lib/drafts.ts";
+import { rangeBetween, setPinned, usePinnedIds } from "../lib/pins.ts";
+import { notesDensity, notesGrouping, notesList } from "../state/uiStyle.ts";
+import { addTagToNotes, bulkUpdateNotes, createNote, localSearch, matchesNoteFilter, searchNoteIds, type NoteFilter, type NoteIndexRow } from "../lib/notes.ts";
 import { errorMessage } from "../lib/outbox.ts";
 import { useClient } from "../state/app.tsx";
-import { navigate, noteHref } from "../state/route.ts";
+import { navigate, noteHref, projectHref } from "../state/route.ts";
 import { useWorkspace } from "../state/workspace.tsx";
 import { NoteEditor } from "./NoteEditor.tsx";
 
-export function NotesView({ noteId, promote }: { noteId: string | null; promote: boolean }) {
+const WIDTH_KEY = "cortex.notes.width";
+const DEFAULT_WIDTH = 320;
+const GROUP_LABEL: Record<NoteGrouping, string> = { date: "Date", project: "Project", type: "Type", none: "None" };
+type Sort = "edited" | "title" | "links";
+const SORT_LABEL: Record<Sort, string> = { edited: "Last edited", title: "Title A–Z", links: "Most linked" };
+
+
+export function NotesView({ noteId, promote, project }: { noteId: string | null; promote: boolean; project: string | null }) {
   const client = useClient();
-  const { index, projects, addProject } = useWorkspace();
-  const [filter, setFilter] = useState<NoteFilter>({ query: "", project: null, type: null, includeArchived: false });
+  const { index, links, projects, addProject, reload } = useWorkspace();
+  const [query, setQuery] = useState("");
+  const [type, setType] = useState<NoteType | null>(null);
+  const [includeArchived, setIncludeArchived] = useState(false);
+  const [tag, setTag] = useState<string | null>(null);
+  const [sort, setSort] = useState<Sort>("edited");
   const [searchIds, setSearchIds] = useState<string[] | null>(null);
   const [offlineSearch, setOfflineSearch] = useState(false);
   const [addingProject, setAddingProject] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const section = useRef<HTMLElement>(null);
+  const drafts = useDraftIds();
+  const pins = usePinnedIds();
+  const [selection, setSelection] = useState<Set<string>>(new Set());
+  const [anchor, setAnchor] = useState<string | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkTag, setBulkTag] = useState("");
+  const density = notesDensity.use();
+  const grouping = notesGrouping.use();
+  const listMode = notesList.use();
+  const [width] = useState(() => savedWidth(WIDTH_KEY, DEFAULT_WIDTH));
+  // The project filter lives in the URL so the Desk sidebar can link straight to it.
+  const filter: NoteFilter = useMemo(() => ({ query, project, type, includeArchived }), [query, project, type, includeArchived]);
 
   // Hybrid search (debounced); falls back to the local index when the server is unreachable.
   useEffect(() => {
-    const query = filter.query.trim();
-    if (!query) {
+    const trimmed = filter.query.trim();
+    if (!trimmed) {
       setSearchIds(null);
       setOfflineSearch(false);
       return;
@@ -48,109 +82,357 @@ export function NotesView({ noteId, promote }: { noteId: string | null; promote:
     };
   }, [client, filter]);
 
+  const linkCount = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const link of links) for (const id of [link.from_id, link.to_id]) map.set(id, (map.get(id) ?? 0) + 1);
+    return map;
+  }, [links]);
+
   const notes = useMemo((): NoteIndexRow[] => {
-    if (!filter.query.trim()) return index.filter((note) => matchesNoteFilter(note, filter));
-    if (searchIds) {
+    let list: NoteIndexRow[];
+    if (!filter.query.trim()) list = index.filter((note) => matchesNoteFilter(note, filter));
+    else if (searchIds) {
       const byId = new Map(index.map((note) => [note.id, note]));
-      return searchIds.flatMap((id) => byId.get(id) ?? []);
-    }
-    return offlineSearch ? localSearch(index, filter) : [];
-  }, [index, filter, searchIds, offlineSearch]);
+      list = searchIds.flatMap((id) => byId.get(id) ?? []);
+    } else list = offlineSearch ? localSearch(index, filter) : [];
+    if (tag) list = list.filter((note) => note.tags.includes(tag));
+    // Search keeps its relevance order; the index already arrives newest first.
+    if (!filter.query.trim() && sort === "title") list = [...list].sort((a, b) => a.title.localeCompare(b.title));
+    if (!filter.query.trim() && sort === "links") list = [...list].sort((a, b) => (linkCount.get(b.id) ?? 0) - (linkCount.get(a.id) ?? 0));
+    return list;
+  }, [index, filter, searchIds, offlineSearch, tag, sort, linkCount]);
+
+  const typeCounts = useMemo(() => {
+    const map = new Map<NoteType, number>();
+    for (const note of index) if (note.status !== "archived") map.set(note.type, (map.get(note.type) ?? 0) + 1);
+    return map;
+  }, [index]);
+
+  // Tags worth filtering by: the most used ones first.
+  const topTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const note of index) if (note.status !== "archived") for (const t of note.tags) counts.set(t, (counts.get(t) ?? 0) + 1);
+    return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 200);
+  }, [index]);
 
   const otherProjects = projects.filter((p) => p.key !== SHARED_PROJECT_KEY);
 
   const newNote = async () => {
     setError(null);
     try {
-      const created = await createNote(client, { title: "Новая заметка", type: filter.type ?? "note", project_key: filter.project });
+      const created = await createNote(client, { title: "Untitled note", type: type ?? "note", project_key: project });
       navigate(noteHref(created.id));
     } catch (e) {
       setError(errorMessage(e));
     }
   };
 
-  const projectButton = (key: string | null, label: string) => (
-    <button
-      key={key ?? "__all__"}
-      type="button"
-      className={`nav-item small${filter.project === key ? " active" : ""}`}
-      onClick={() => setFilter({ ...filter, project: key })}
-    >
-      {label}
-    </button>
-  );
+  // ⌘N new note; ⌘F focuses search.
+  const newNoteRef = useRef(newNote);
+  newNoteRef.current = newNote;
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || !event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return;
+      // `code`, not `key`: works with a Cyrillic layout active.
+      if (event.code === "KeyN") {
+        event.preventDefault();
+        void newNoteRef.current();
+      } else if (event.code === "KeyF") {
+        event.preventDefault();
+        searchInput.current?.focus();
+        searchInput.current?.select();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Search results keep rank order; a plain list is grouped as chosen.
+  // Pinned notes sit in their own group on top (not while searching: rank order wins there).
+  const groups = useMemo((): { key: string; pinned?: boolean; project?: string | null; type?: NoteType; notes: NoteIndexRow[] }[] => {
+    const searching = Boolean(query.trim());
+    const pinnedSet = new Set(searching ? [] : pins);
+    const byId = new Map(notes.map((n) => [n.id, n]));
+    const pinned = [...pinnedSet].flatMap((id) => byId.get(id) ?? []);
+    const rest = groupNotes(
+      notes.filter((n) => !pinnedSet.has(n.id)),
+      searching ? "none" : grouping,
+      { projectOrder: [...otherProjects.map((p) => p.key), SHARED_PROJECT_KEY], typeOrder: NoteTypeSchema.options },
+    );
+    if (pinned.length === 0) return rest;
+    return [{ key: "Pinned", pinned: true, notes: pinned }, ...rest.map((g) => (g.key === "all" ? { ...g, key: "Notes" } : g))];
+  }, [notes, query, grouping, projects, pins]);
+  const order = useMemo(() => groups.flatMap((g) => g.notes.map((n) => n.id)), [groups]);
+
+  // ⌘-click toggles a note in the selection, ⇧-click selects a range; a plain click just opens it.
+  const onRowClick = (event: ReactMouseEvent, id: string) => {
+    if (event.metaKey) {
+      event.preventDefault();
+      setSelection((set) => {
+        const next = new Set(set);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+      setAnchor(id);
+    } else if (event.shiftKey) {
+      event.preventDefault();
+      setSelection(new Set(rangeBetween(order, anchor ?? noteId, id)));
+    } else {
+      setSelection(new Set());
+      setAnchor(id);
+    }
+  };
+  const selectedNotes = notes.filter((n) => selection.has(n.id));
+  const bulk = async (action: () => Promise<void>) => {
+    setBulkBusy(true);
+    setError(null);
+    try {
+      await action();
+      setSelection(new Set());
+      void reload();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+  const projectName = (key: string | null | undefined) => projects.find((p) => p.key === key)?.title || projectLabel(key ?? null);
 
   return (
-    <section className="notes-layout">
-      <aside className="notes-projects" aria-label="Проекты">
-        <div className="pane-title">Проекты</div>
-        {projectButton(null, "Все")}
-        {projectButton(SHARED_PROJECT_KEY, projectLabel(SHARED_PROJECT_KEY))}
-        {otherProjects.map((p) => projectButton(p.key, projectLabel(p.key)))}
-        <button type="button" className="nav-item small add" onClick={() => setAddingProject(true)}>
-          + Проект
-        </button>
-      </aside>
-
-      <div className="notes-list">
-        <div className="notes-filters">
-          <input
-            className="input"
-            type="search"
-            placeholder="Поиск…"
-            value={filter.query}
-            onChange={(e) => setFilter({ ...filter, query: e.target.value })}
-          />
-          <div className="row">
-            <select
-              className="input"
-              value={filter.type ?? ""}
-              onChange={(e) => setFilter({ ...filter, type: e.target.value ? NoteTypeSchema.parse(e.target.value) : null })}
-            >
-              <option value="">Все типы</option>
-              {NoteTypeSchema.options.map((type: NoteType) => (
-                <option key={type} value={type}>
-                  {noteTypeLabel[type]}
-                </option>
-              ))}
-            </select>
-            <label className="check small">
-              <input type="checkbox" checked={filter.includeArchived} onChange={(e) => setFilter({ ...filter, includeArchived: e.target.checked })} />
-              Архив
-            </label>
-            <Button variant="primary" onClick={() => void newNote()}>
-              + Заметка
-            </Button>
+    <section ref={section} className={`notes${listMode === "hidden" ? " list-hidden" : ""}`} style={{ "--list-w": `${width}px` } as CSSProperties}>
+      {listMode === "shown" && (
+        <div className={`notes-list density-${density}`}>
+          <div className="notes-tools" data-tauri-drag-region>
+            <div className="notes-search-row">
+              <label className="search">
+                <Icon name="search" />
+                <input ref={searchInput} type="search" placeholder="Search notes" value={query} onChange={(e) => setQuery(e.target.value)} />
+                <kbd>⌘F</kbd>
+              </label>
+              <Button variant="primary" className="new-note" title="New note (⌘N)" onClick={() => void newNote()}>
+                <Icon name="plus" />
+              </Button>
+            </div>
+            <div className="notes-filters">
+              <Dropdown
+                className={`select-chip${project ? " on" : ""}`}
+                title="Project"
+                value={project ?? ""}
+                options={[
+                  { value: "", label: "All projects" },
+                  ...otherProjects.map((p) => ({ value: p.key, label: projectName(p.key), dot: projectColor(p.key) })),
+                  { value: SHARED_PROJECT_KEY, label: projectLabel(SHARED_PROJECT_KEY), dot: projectColor(SHARED_PROJECT_KEY) },
+                ]}
+                onChange={(next) => navigate(projectHref(next || null))}
+                footer={{ label: "New project…", onSelect: () => setAddingProject(true) }}
+              />
+              <Dropdown
+                className={`select-chip${type ? " on" : ""}`}
+                title="Type"
+                value={type ?? ""}
+                options={[
+                  { value: "", label: "All types" },
+                  ...NoteTypeSchema.options.map((t: NoteType) => ({ value: t, label: noteTypeLabel[t], hint: String(typeCounts.get(t) ?? 0) })),
+                ]}
+                onChange={(next) => setType(next ? NoteTypeSchema.parse(next) : null)}
+              />
+              <Dropdown
+                className={`select-chip${tag ? " on" : ""}`}
+                title="Tag"
+                value={tag ?? ""}
+                label={tag ? `#${tag}` : "All tags"}
+                options={[{ value: "", label: "All tags" }, ...topTags.map(([t, count]) => ({ value: t, label: `#${t}`, hint: String(count) }))]}
+                onChange={(next) => setTag(next || null)}
+              />
+              <button type="button" className={`toggle-chip${includeArchived ? " on" : ""}`} aria-pressed={includeArchived} onClick={() => setIncludeArchived(!includeArchived)}>
+                Archived
+              </button>
+              {(project || type || tag || includeArchived) && (
+                <button
+                  type="button"
+                  className="link-btn notes-clear"
+                  onClick={() => {
+                    setType(null);
+                    setTag(null);
+                    setIncludeArchived(false);
+                    if (project) navigate(projectHref(null));
+                  }}
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            {offlineSearch && <p className="muted small">Offline — searching the local cache</p>}
+            <ErrorText>{error}</ErrorText>
           </div>
-          {offlineSearch && <p className="muted small">Офлайн: поиск по локальному кэшу</p>}
-          <ErrorText>{error}</ErrorText>
+          <div className="notes-view">
+            <span className="grow truncate">{plural(notes.length, "note")}</span>
+            <Popover title="Sort, group and density" label={<><Icon name="rows" /><span className="truncate">{SORT_LABEL[sort]}{grouping !== "none" && ` · by ${GROUP_LABEL[grouping].toLowerCase()}`}</span></>} className="select-chip view-chip">
+              <div className="popover-section">
+                <h4>Sort by</h4>
+                {(Object.keys(SORT_LABEL) as Sort[]).map((value) => (
+                  <button key={value} type="button" className={`popover-option${sort === value ? " on" : ""}`} disabled={Boolean(query.trim())} onClick={() => setSort(value)}>
+                    {SORT_LABEL[value]}
+                    {sort === value && <span aria-hidden>✓</span>}
+                  </button>
+                ))}
+              </div>
+              <div className="popover-section">
+                <h4>Group by</h4>
+                {(Object.keys(GROUP_LABEL) as NoteGrouping[]).map((value) => (
+                  <button key={value} type="button" className={`popover-option${grouping === value ? " on" : ""}`} disabled={Boolean(query.trim())} onClick={() => notesGrouping.set(value)}>
+                    {GROUP_LABEL[value]}
+                    {grouping === value && <span aria-hidden>✓</span>}
+                  </button>
+                ))}
+              </div>
+              <div className="popover-section">
+                <h4>Density</h4>
+                {(["detailed", "compact"] as const).map((value) => (
+                  <button key={value} type="button" className={`popover-option${density === value ? " on" : ""}`} onClick={() => notesDensity.set(value)}>
+                    <span className="popover-option-label">
+                      <Icon name={value === "detailed" ? "rows" : "lines"} />
+                      {value === "detailed" ? "Detailed" : "Compact"}
+                    </span>
+                    {density === value && <span aria-hidden>✓</span>}
+                  </button>
+                ))}
+              </div>
+              {query.trim() && <p className="popover-hint">Search results are sorted by relevance.</p>}
+            </Popover>
+          </div>
+          {notes.length === 0 ? (
+            <Empty>{query ? `No notes match “${query}”.` : "No notes here yet. Press ⌘N to write one."}</Empty>
+          ) : (
+            <div className="note-items">
+              {groups.map((group) => (
+                <section key={group.key} className="note-group-section">
+                  {group.key !== "all" && (
+                    <div className="list-group">
+                        {group.pinned && <Icon name="pin" />}
+                        {group.project !== undefined && <ProjectGlyph projectKey={group.project} />}
+                        <span className="grow truncate">{group.type ? noteTypeLabel[group.type] : group.project !== undefined ? projectName(group.project) : group.key}</span>
+                        <small>{group.notes.length}</small>
+                      </div>
+                  )}
+                  {group.notes.map((note) => (
+                    <a
+                      key={note.id}
+                      className={`note-item${note.id === noteId ? " active" : ""}${selection.has(note.id) ? " selected" : ""}`}
+                      href={noteHref(note.id)}
+                      onClick={(e) => onRowClick(e, note.id)}
+                      aria-selected={selection.has(note.id) || undefined}
+                    >
+                      <span className="note-item-head">
+                        <span className="dot" style={{ background: projectColor(note.project_key) }} title={projectName(note.project_key)} />
+                        <span className="note-item-title truncate">
+                          {note.stale && (
+                            <span className="tone-warning" title="Stale — may be out of date">
+                              ⚠{" "}
+                            </span>
+                          )}
+                          {note.title}
+                        </span>
+                        {drafts.has(note.id) && (
+                          <span className="note-item-draft" title="Unsaved changes kept on this Mac">
+                            draft
+                          </span>
+                        )}
+                        <span className="note-item-time">{relativeTime(note.updated_at)}</span>
+                      </span>
+                      {note.summary && <span className="note-item-summary">{note.summary}</span>}
+                      <span className="note-item-meta">
+                        <span>{noteTypeLabel[note.type]}</span>
+                        {grouping !== "project" && <span>{projectName(note.project_key)}</span>}
+                        {note.tags.slice(0, 3).map((tag) => (
+                          <span key={tag} className="note-item-tag">
+                            #{tag}
+                          </span>
+                        ))}
+                        {note.status !== "active" && <span className={`tone-${noteStatusLabel(note.status).tone}`}>{noteStatusLabel(note.status).text}</span>}
+                      </span>
+                    </a>
+                  ))}
+                </section>
+              ))}
+            </div>
+          )}
+          {selection.size > 0 && (
+            <div className="bulk-bar" role="toolbar" aria-label="Selected notes">
+              <div className="bulk-head">
+                <b>{plural(selection.size, "note")} selected</b>
+                <span className="grow" />
+                <button type="button" className="link-btn" onClick={() => setSelection(new Set())}>
+                  Clear
+                </button>
+              </div>
+              <div className="bulk-actions">
+                <Dropdown
+                  title="Move to project"
+                  value=""
+                  label="Move to…"
+                  disabled={bulkBusy}
+                  options={[
+                    { value: "__none__", label: "No project", dot: projectColor(null) },
+                    ...otherProjects.map((p) => ({ value: p.key, label: projectName(p.key), dot: projectColor(p.key) })),
+                    { value: SHARED_PROJECT_KEY, label: projectLabel(SHARED_PROJECT_KEY), dot: projectColor(SHARED_PROJECT_KEY) },
+                  ]}
+                  onChange={(key) => void bulk(() => bulkUpdateNotes(client, [...selection], { project_key: key === "__none__" ? null : key }))}
+                />
+                <form
+                  className="bulk-tag"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const tag = parseTags(bulkTag)[0];
+                    if (tag) void bulk(() => addTagToNotes(client, selectedNotes, tag)).then(() => setBulkTag(""));
+                  }}
+                >
+                  <input value={bulkTag} placeholder="+ tag" aria-label="Add a tag to the selected notes" onChange={(e) => setBulkTag(e.target.value)} disabled={bulkBusy} />
+                </form>
+                <button
+                  type="button"
+                  className="chip-btn"
+                  disabled={bulkBusy}
+                  onClick={() => {
+                    const pinAll = selectedNotes.some((n) => !pins.includes(n.id));
+                    for (const n of selectedNotes) setPinned(n.id, pinAll);
+                    setSelection(new Set());
+                  }}
+                >
+                  <Icon name="pin" />
+                  {selectedNotes.some((n) => !pins.includes(n.id)) ? "Pin" : "Unpin"}
+                </button>
+                <button
+                  type="button"
+                  className="chip-btn"
+                  disabled={bulkBusy}
+                  onClick={() => void bulk(() => bulkUpdateNotes(client, [...selection], { status: selectedNotes.every((n) => n.status === "archived") ? "active" : "archived" }))}
+                >
+                  <Icon name="archive" />
+                  {selectedNotes.length > 0 && selectedNotes.every((n) => n.status === "archived") ? "Unarchive" : "Archive"}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
-        {notes.length === 0 ? (
-          <Empty>{filter.query ? "Ничего не найдено" : "Нет заметок"}</Empty>
-        ) : (
-          <ul className="note-items">
-            {notes.map((note) => (
-              <li key={note.id}>
-                <a className={`note-item${note.id === noteId ? " active" : ""}`} href={noteHref(note.id)}>
-                  <span className="note-item-title">
-                    {note.stale && <span title="Устарело">⚠ </span>}
-                    {note.title}
-                  </span>
-                  <span className="note-item-meta">
-                    <Badge>{noteTypeLabel[note.type]}</Badge>
-                    {note.status !== "active" && <Badge tone={note.status === "archived" ? "faint" : "warning"}>{note.status}</Badge>}
-                    <span className="muted small">{projectLabel(note.project_key)}</span>
-                  </span>
-                  {note.summary && <span className="note-item-summary">{note.summary}</span>}
-                </a>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+      )}
+      {listMode === "shown" && <Resizer target={section} storageKey={WIDTH_KEY} fallback={DEFAULT_WIDTH} />}
 
       <div className="notes-editor">
-        {noteId ? <NoteEditor key={noteId} noteId={noteId} promote={promote} /> : <Empty>Выберите заметку слева или создайте новую.</Empty>}
+        {noteId ? (
+          <NoteEditor key={noteId} noteId={noteId} promote={promote} />
+        ) : (
+          <Empty>
+            <strong className="empty-title">Pick a note</strong>
+            Or press <kbd>⌘N</kbd> to start a new one.
+            {listMode === "hidden" && (
+              <span className="row" style={{ justifyContent: "center", marginTop: 12 }}>
+                <Button onClick={() => notesList.set("shown")}>Show list</Button>
+              </span>
+            )}
+          </Empty>
+        )}
       </div>
 
       {addingProject && (
@@ -158,8 +440,8 @@ export function NotesView({ noteId, promote }: { noteId: string | null; promote:
           onClose={() => setAddingProject(false)}
           onAdd={async (key, title) => {
             const created = await addProject(key, title);
-            setFilter({ ...filter, project: created.key });
             setAddingProject(false);
+            navigate(projectHref(created.key));
           }}
         />
       )}

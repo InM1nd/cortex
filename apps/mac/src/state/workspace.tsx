@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   addProject as insertProject,
+  renameProject as updateProjectTitle,
   cachedIndex,
   countHarvestDrafts,
   fetchNoteIndex,
@@ -18,6 +19,7 @@ import { useClient } from "./app.tsx";
 interface WorkspaceValue {
   projects: ProjectRow[];
   addProject(key: string, title: string): Promise<ProjectRow>;
+  renameProject(key: string, title: string): Promise<void>;
   index: NoteIndexRow[];
   links: LinkRow[];
   captures: CaptureRow[];
@@ -91,8 +93,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [client],
   );
 
+  const renameProject = useCallback(
+    async (key: string, title: string) => {
+      const updated = await updateProjectTitle(client, key, title);
+      setProjects((list) => list.map((p) => (p.key === updated.key ? updated : p)));
+    },
+    [client],
+  );
+
   return (
-    <WorkspaceContext.Provider value={{ projects, addProject, index, links, captures, harvestCount, notesVersion, error, reload }}>
+    <WorkspaceContext.Provider value={{ projects, addProject, renameProject, index, links, captures, harvestCount, notesVersion, error, reload }}>
       {children}
     </WorkspaceContext.Provider>
   );

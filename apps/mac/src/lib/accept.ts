@@ -59,9 +59,9 @@ export function validateDraft(draft: ProposalDraft): string[] {
   const problems = new Set<string>();
   for (const issue of parsed.error.issues) {
     const field = String(issue.path[0] ?? "");
-    if (field === "title") problems.add("Нужен заголовок до 200 символов");
-    else if (field === "summary") problems.add(`Саммари длиннее ${MAX_SUMMARY_CHARS} символов`);
-    else if (field === "body_md") problems.add(`Текст больше ${MAX_NOTE_BYTES} Б`);
+    if (field === "title") problems.add("Title is required (max 200 characters)");
+    else if (field === "summary") problems.add(`Summary is longer than ${MAX_SUMMARY_CHARS} characters`);
+    else if (field === "body_md") problems.add(`Body is larger than ${MAX_NOTE_BYTES} B`);
     else problems.add(issue.message);
   }
   return [...problems];
@@ -154,10 +154,10 @@ export async function acceptProposal(
   drafts: readonly ProposalDraft[],
 ): Promise<AcceptResult> {
   const included = drafts.map((draft, index) => ({ draft, index })).filter(({ draft }) => draft.include);
-  if (included.length === 0) throw new Error("Не выбрано ни одного элемента");
+  if (included.length === 0) throw new Error("Nothing selected");
   for (const { draft } of included) {
     const problems = validateDraft(draft);
-    if (problems.length > 0) throw new Error(`${draft.title || "Без названия"}: ${problems.join("; ")}`);
+    if (problems.length > 0) throw new Error(`${draft.title || "Untitled"}: ${problems.join("; ")}`);
   }
 
   const noteIds: string[] = [];
@@ -170,7 +170,7 @@ export async function acceptProposal(
       if ("id" in result) noteId = result.id;
       else if (result.error.code !== UNIQUE_VIOLATION) throw new Error(result.error.message);
     }
-    if (noteId === null) throw new Error(`Не удалось подобрать уникальный slug для «${draft.title}»`);
+    if (noteId === null) throw new Error(`Couldn't find a unique slug for "${draft.title}"`);
     noteIds.push(noteId);
 
     for (const link of buildLinkInserts(noteId, draft.links)) {

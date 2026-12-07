@@ -1,27 +1,31 @@
 import { useEffect, useState } from "react";
 
 export type Route =
-  | { view: "inbox" }
-  | { view: "harvest" }
-  | { view: "notes"; noteId: string | null; promote: boolean }
-  | { view: "graph" }
+  | { view: "review" }
+  | { view: "notes"; noteId: string | null; promote: boolean; project: string | null }
+  | { view: "map" }
   | { view: "settings" };
 
-/** `#/notes/<id>?promote=1` → route. Unknown hashes land on the Inbox. */
+/**
+ * `#/notes/<id>?promote=1&project=<key>` → route. Pre-redesign hashes still work: `inbox` and
+ * `harvest` land on Review, `graph` on Map. Unknown hashes land on Review; a non-UUID note id is ignored.
+ */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function parseRoute(hash: string): Route {
   const [path = "", query = ""] = hash.replace(/^#\/?/, "").split("?");
   const [view, id] = path.split("/");
+  const params = new URLSearchParams(query);
   switch (view) {
-    case "harvest":
-      return { view: "harvest" };
     case "notes":
-      return { view: "notes", noteId: id || null, promote: new URLSearchParams(query).get("promote") === "1" };
+      return { view: "notes", noteId: id && UUID.test(id) ? id : null, promote: params.get("promote") === "1", project: params.get("project") };
+    case "map":
     case "graph":
-      return { view: "graph" };
+      return { view: "map" };
     case "settings":
       return { view: "settings" };
     default:
-      return { view: "inbox" };
+      return { view: "review" };
   }
 }
 
@@ -31,6 +35,11 @@ export function navigate(hash: string): void {
 
 export function noteHref(id: string, promote = false): string {
   return `#/notes/${id}${promote ? "?promote=1" : ""}`;
+}
+
+/** Notes filtered to one project (`null` = all notes). */
+export function projectHref(project: string | null): string {
+  return project === null ? "#/notes" : `#/notes?project=${encodeURIComponent(project)}`;
 }
 
 export function useRoute(): Route {

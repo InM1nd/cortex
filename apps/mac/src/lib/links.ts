@@ -8,10 +8,10 @@ export function safeMarkdownUrl(url: string): string {
 
 /**
  * Opens an http(s) URL in the default browser (tauri-plugin-opener, scoped to http/https in
- * capabilities/default.json). Anything else is refused before it reaches the shell.
+ * capabilities/main.json). Anything else is refused before it reaches the shell.
  */
 export async function openExternal(url: string): Promise<void> {
-  if (!isSafeExternalUrl(url)) throw new Error("Ссылка заблокирована: разрешены только http(s)");
+  if (!isSafeExternalUrl(url)) throw new Error("Link blocked: only http(s) links can be opened");
   if (isTauri()) {
     const { openUrl } = await import("@tauri-apps/plugin-opener");
     await openUrl(url);

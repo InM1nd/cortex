@@ -143,7 +143,7 @@ export function createUpdater(backend: UpdaterBackend): Updater {
         pending = update;
         dispatch({ type: "found", currentVersion: update.currentVersion, version: update.version, notes: update.body, date: update.date });
       } catch (error) {
-        dispatch({ type: "fail", message: `Не удалось проверить обновления: ${message(error)}`, manual });
+        dispatch({ type: "fail", message: `Couldn't check for updates: ${message(error)}`, manual });
       }
     },
     async install() {
@@ -159,7 +159,7 @@ export function createUpdater(backend: UpdaterBackend): Updater {
         dispatch({ type: "installed" });
         await backend.relaunch();
       } catch (error) {
-        dispatch({ type: "fail", message: `Не удалось установить обновление: ${message(error)}`, manual: true });
+        dispatch({ type: "fail", message: `Couldn't install the update: ${message(error)}`, manual: true });
       }
     },
   };

@@ -140,7 +140,7 @@ export function errorMessage(error: unknown): string {
 export function captureText(rawText: string, attachments: readonly { name: string }[]): string {
   const text = rawText.trim();
   if (text.length > 0 || attachments.length === 0) return text;
-  return `Вложения: ${attachments.map((a) => a.name).join(", ")}`;
+  return `Attachments: ${attachments.map((a) => a.name).join(", ")}`;
 }
 
 function isTransient(error: unknown): boolean {
@@ -199,14 +199,18 @@ export class OutboxSyncEngine {
   async enqueue(input: NewCapture): Promise<LocalCapture> {
     const files = input.attachments ?? [];
     for (const file of files) {
-      if (file.bytes.byteLength === 0) throw new SyncError(`${file.name}: пустой файл`, false);
-      if (file.bytes.byteLength > MAX_ATTACHMENT_BYTES) throw new SyncError(`${file.name}: больше 25 МБ`, false);
+      if (file.bytes.byteLength === 0) throw new SyncError(`${file.name}: file is empty`, false);
+      if (file.bytes.byteLength > MAX_ATTACHMENT_BYTES) throw new SyncError(`${file.name}: larger than 25 MB`, false);
     }
     if (input.kind === "audio" && input.audio.bytes.byteLength === 0) {
-      throw new SyncError("Пустая запись", false);
+      throw new SyncError("Empty recording", false);
+    }
+    // The server rejects anything bigger; failing here beats a capture stuck as failed forever.
+    if (input.kind === "audio" && input.audio.bytes.byteLength > MAX_ATTACHMENT_BYTES) {
+      throw new SyncError("Recording is larger than 25 MB — record shorter notes", false);
     }
     if (input.kind === "text" && captureText(input.raw_text, files).length === 0) {
-      throw new SyncError("Пустой захват", false);
+      throw new SyncError("Empty capture", false);
     }
 
     const attachments: PendingAttachment[] = [];
@@ -243,16 +247,17 @@ export class OutboxSyncEngine {
     }
   }
 
-  async retryFailed(): Promise<void> {
+  /** Only the given account's items: another user's queued captures on this Mac are never touched. */
+  async retryFailed(ownerId: string): Promise<void> {
     for (const item of await this.deps.store.list()) {
-      if (item.state === "failed") await this.save({ ...item, state: "pending", attempts: 0, next_attempt_at: null });
+      if (item.state === "failed" && item.owner_id === ownerId) await this.save({ ...item, state: "pending", attempts: 0, next_attempt_at: null });
     }
   }
 
-  async discardFailed(): Promise<number> {
+  async discardFailed(ownerId: string): Promise<number> {
     let count = 0;
     for (const item of await this.deps.store.list()) {
-      if (item.state !== "failed") continue;
+      if (item.state !== "failed" || item.owner_id !== ownerId) continue;
       await this.deps.store.remove(item.client_id);
       await this.cleanup(item);
       count += 1;
@@ -315,7 +320,7 @@ export class OutboxSyncEngine {
       await this.save(current);
 
       if (current.kind === "audio" && current.audio_path === null) {
-        if (!current.local_audio_uri) throw new SyncError("нет аудиозаписи", false);
+        if (!current.local_audio_uri) throw new SyncError("audio recording is missing", false);
         const mime = current.audio_mime ?? "audio/mp4";
         const path = audioStoragePath(userId, current.client_id, mime);
         const bytes = await this.deps.blobs.read(current.local_audio_uri);
@@ -330,7 +335,7 @@ export class OutboxSyncEngine {
         if (attachment.uploaded) continue;
         const bytes = await this.deps.blobs.read(attachment.blob);
         if (bytes.byteLength === 0 || bytes.byteLength > MAX_ATTACHMENT_BYTES) {
-          throw new SyncError(`${attachment.name}: размер ${bytes.byteLength} Б вне лимита 25 МБ`, false);
+          throw new SyncError(`${attachment.name}: size ${bytes.byteLength} B is outside the 25 MB limit`, false);
         }
         const path = attachmentStoragePath(userId, attachment.id, attachment.name);
         await this.deps.remote.upload("files", path, bytes, attachment.mime);
@@ -404,7 +409,7 @@ export function memoryBlobStore(): BlobStore & { blobs: Map<string, Uint8Array<A
     put: async (id, bytes) => void blobs.set(id, bytes.slice()),
     async read(id) {
       const bytes = blobs.get(id);
-      if (!bytes) throw new SyncError("локальный файл потерян", false);
+      if (!bytes) throw new SyncError("local file is missing", false);
       return bytes.slice();
     },
     remove: async (id) => void blobs.delete(id),
@@ -472,7 +477,7 @@ export async function sqliteOutbox(db: SqlDatabase): Promise<{ store: OutboxStor
     async read(id) {
       const rows = await db.select<{ data: string }[]>("SELECT data FROM outbox_blobs WHERE id = $1", [id]);
       const row = rows[0];
-      if (!row) throw new SyncError("локальный файл потерян", false);
+      if (!row) throw new SyncError("local file is missing", false);
       return fromBase64(row.data);
     },
     async remove(id) {

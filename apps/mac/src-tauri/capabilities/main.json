@@ -1,10 +1,9 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
-  "identifier": "default",
-  "description": "Main workspace and capture spotlight. The global shortcut is registered in Rust, so no JS shortcut permissions are granted. The opener may only open http(s) URLs; the updater only checks/installs signed releases.",
+  "identifier": "main",
+  "description": "Main workspace. The global shortcut is registered in Rust, so no JS shortcut permissions are granted. The opener may only open http(s) URLs; the updater only checks/installs signed releases.",
   "windows": [
-    "main",
-    "capture"
+    "main"
   ],
   "permissions": [
     "core:event:default",
@@ -12,6 +11,7 @@
     "core:window:allow-hide",
     "core:window:allow-set-focus",
     "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
     "autostart:allow-enable",
     "autostart:allow-disable",
     "autostart:allow-is-enabled",
