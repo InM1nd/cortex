@@ -300,7 +300,7 @@ export function seedTables(): Record<string, Row[]> {
       { key: TABULA, title: "Tabula", aliases: [] },
     ].map((p) => ({ ...base, summary: null, stack: [], tabula_entry_path: null, created_at: ago(1000), updated_at: ago(1000), ...p })),
     settings: [
-      { ...base, triage_provider: "anthropic", triage_model: "claude-sonnet-5-5", triage_effort: "medium", transcribe_model: "whisper-1", embed_model: "gemini-embedding-001", audio_retention_days: 30, updated_at: ago(100) },
+      { ...base, triage_provider: "anthropic", triage_model: "claude-sonnet-5-5", triage_effort: "medium", transcribe_model: "whisper-1", embed_model: "gemini-embedding-001", audio_retention_days: 30, multi_speaker: false, updated_at: ago(100) },
     ],
     tandem_environments: [
       { ...base, environment_key: "macbook", label: "MacBook Pro", last_seen: ago(0.02) },

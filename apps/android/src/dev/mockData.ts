@@ -333,6 +333,7 @@ export function seedTables(now = Date.now()): DemoTables {
       transcribe_model: "whisper-1",
       embed_model: "text-embedding-3-small",
       audio_retention_days: 30,
+      multi_speaker: false,
       updated_at: ago(7 * day),
     },
   ];
