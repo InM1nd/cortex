@@ -15,7 +15,7 @@ import { useShareIntentContext } from "../src/lib/nativeShell";
 import { errorMessage, type NewAttachment } from "../src/lib/outboxSync";
 import { useApp } from "../src/state/app";
 import { makeStyles, useTheme } from "../src/state/uiStyle";
-import { monoFamily, radius, space, touchLarge } from "../src/theme";
+import { cardRadius, monoFamily, radius, space, touchLarge } from "../src/theme";
 
 async function persistFiles(files: readonly NewAttachment[]): Promise<NewAttachment[]> {
   const stored: NewAttachment[] = [];
@@ -337,7 +337,7 @@ const useStyles = makeStyles((colors, font) => ({
     flexGrow: 1,
     minHeight: 240,
     backgroundColor: colors.surface,
-    borderRadius: radius.md,
+    borderRadius: cardRadius(colors),
     borderWidth: 1,
     borderColor: colors.input,
     overflow: "hidden",
@@ -356,8 +356,8 @@ const useStyles = makeStyles((colors, font) => ({
   input: {
     flexGrow: 1,
     minHeight: 160,
-    fontSize: 16,
-    lineHeight: 23,
+    fontSize: colors.skin === "desk" ? 17.5 : 16,
+    lineHeight: colors.skin === "desk" ? 26 : 23,
     color: colors.text,
     textAlignVertical: "top",
     paddingHorizontal: 14,

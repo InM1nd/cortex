@@ -16,7 +16,7 @@ import { ensureUserDefaults } from "../../src/lib/supabase";
 import { useApp, useClient } from "../../src/state/app";
 import { useWorkspace } from "../../src/state/workspace";
 import { makeStyles, useTheme } from "../../src/state/uiStyle";
-import { ACCENT_NAMES, ACCENTS, monoFamily, radius, space, THEME_PREFS, type Accent } from "../../src/theme";
+import { ACCENT_NAMES, ACCENTS, monoFamily, radius, resolveAccent, SKINS, space, THEME_PREFS, type Accent } from "../../src/theme";
 
 type SettingsRow = Tables<"settings">;
 
@@ -356,15 +356,21 @@ function UpdatesSection() {
 }
 
 function AppearanceSection() {
-  const { theme, accent, reviewLayout, notesDensity, resolvedTheme, colors, setUiStyle } = useTheme();
+  const { skin, theme, accent, reviewLayout, notesDensity, resolvedTheme, colors, setUiStyle } = useTheme();
   const styles = useStyles();
+  const skinAccent = resolveAccent("skin", skin);
   const accents: { value: Accent; label: string; color: string }[] = [
-    { value: "skin", label: "Default (Vermilion)", color: ACCENTS.vermilion[resolvedTheme] },
+    { value: "skin", label: `Default (${ACCENTS[skinAccent].label})`, color: ACCENTS[skinAccent][resolvedTheme] },
     ...ACCENT_NAMES.map((name) => ({ value: name as Accent, label: ACCENTS[name].label, color: ACCENTS[name][resolvedTheme] })),
   ];
   return (
     <SettingsGroup title="Appearance">
-      <SettingsRow first stacked label="Theme">
+      <SettingsRow first stacked label="Style" hint="Console: dark and dense. Desk: light, larger text for reading.">
+        <View style={styles.control}>
+          <Segmented options={SKINS} value={skin} onChange={(value) => setUiStyle({ skin: value })} />
+        </View>
+      </SettingsRow>
+      <SettingsRow stacked label="Theme">
         <View style={styles.control}>
           <Segmented options={THEME_PREFS} value={theme} onChange={(value) => setUiStyle({ theme: value })} />
         </View>

@@ -14,7 +14,7 @@ import {
 } from "react-native";
 import { frameRectStyle } from "../dev/frameRect";
 import { makeStyles, useTheme } from "../state/uiStyle";
-import { monoFamily, radius, space, touch, type Palette } from "../theme";
+import { cardRadius, monoFamily, radius, space, touch, type Palette } from "../theme";
 
 export type IconName = ComponentProps<typeof Feather>["name"];
 
@@ -427,7 +427,7 @@ const useStyles = makeStyles((colors, font) => ({
   button: {
     minHeight: touch,
     paddingHorizontal: 14,
-    borderRadius: radius.sm,
+    borderRadius: colors.skin === "desk" ? radius.pill : radius.sm,
     borderWidth: 1,
     flexDirection: "row",
     gap: 7,
@@ -493,7 +493,7 @@ const useStyles = makeStyles((colors, font) => ({
   inputMono: { fontFamily: monoFamily, fontSize: 13, lineHeight: 19 },
   card: {
     backgroundColor: colors.surface,
-    borderRadius: radius.md,
+    borderRadius: cardRadius(colors),
     borderWidth: 1,
     borderColor: colors.border,
     padding: 14,
@@ -528,7 +528,7 @@ const useStyles = makeStyles((colors, font) => ({
   settingsHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 2 },
   settingsCard: {
     backgroundColor: colors.surface,
-    borderRadius: radius.lg,
+    borderRadius: colors.skin === "desk" ? 18 : radius.lg,
     borderWidth: 1,
     borderColor: colors.border,
     overflow: "hidden",
@@ -541,18 +541,18 @@ const useStyles = makeStyles((colors, font) => ({
     paddingVertical: space.md,
   },
   settingsDivider: { borderTopWidth: 1, borderTopColor: colors.border },
-  settingsLabel: { fontSize: 14, color: colors.text, marginBottom: 2 },
+  settingsLabel: { fontSize: colors.skin === "desk" ? 15 : 14, color: colors.text, marginBottom: 2 },
   sectionRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: space.sm },
   section: { ...font.monoSm, textTransform: "uppercase", letterSpacing: 0.8 },
   empty: { alignItems: "center", gap: space.sm, paddingVertical: 56, paddingHorizontal: space.xxl },
   emptyTitle: { fontSize: 16, fontWeight: "600", color: colors.text, marginTop: space.xs },
   emptyHint: { fontSize: 13, lineHeight: 18, color: colors.textMuted, textAlign: "center" },
   error: { color: colors.danger, fontSize: 13, lineHeight: 18 },
-  backdrop: { flex: 1, backgroundColor: colors.chrome === "#000000" ? "rgba(0,0,0,0.72)" : "rgba(24,24,27,0.32)", justifyContent: "flex-end" },
+  backdrop: { flex: 1, backgroundColor: colors.theme === "dark" ? "rgba(0,0,0,0.72)" : "rgba(24,24,27,0.32)", justifyContent: "flex-end" },
   sheet: {
     backgroundColor: colors.overlay,
-    borderTopLeftRadius: radius.lg,
-    borderTopRightRadius: radius.lg,
+    borderTopLeftRadius: colors.skin === "desk" ? 20 : radius.lg,
+    borderTopRightRadius: colors.skin === "desk" ? 20 : radius.lg,
     padding: space.xl,
     gap: space.md,
     borderTopWidth: 1,
