@@ -7,6 +7,7 @@ Deno.test("router resolves allowed function names", () => {
   assertEquals(resolveFunctionName("/process-file/"), "process-file");
   assertEquals(resolveFunctionName("/embed/extra/path"), "embed");
   assertEquals(resolveFunctionName("/functions/v1/search"), "search");
+  assertEquals(resolveFunctionName("/functions/v1/transcribe"), "transcribe");
 });
 
 Deno.test("router rejects everything else", () => {

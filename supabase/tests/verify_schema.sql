@@ -272,7 +272,7 @@ BEGIN
 
   INSERT INTO settings DEFAULT VALUES;
   ASSERT (SELECT triage_provider = 'anthropic' AND triage_model = 'claude-opus-5-5' AND triage_effort = 'low'
-                 AND transcribe_model = 'gemini-2.5-flash' AND embed_model = 'gemini-embedding-001'
+                 AND transcribe_model = 'gemini-3.5-flash' AND embed_model = 'gemini-embedding-001'
                  AND audio_retention_days = 30 AND NOT multi_speaker FROM settings), 'settings defaults drifted';
 
   DELETE FROM projects WHERE key = 'other';

@@ -37,7 +37,7 @@ import { pruneDrafts } from "../../src/lib/workspace";
 import { useClient } from "../../src/state/app";
 import { makeStyles, useTheme } from "../../src/state/uiStyle";
 import { useWorkspace } from "../../src/state/workspace";
-import { monoFamily, radius, space } from "../../src/theme";
+import { cardRadius, monoFamily, radius, space } from "../../src/theme";
 import { HorizontalScroll } from "../../src/components/HorizontalScroll";
 
 const PROCESSING = new Set(["queued", "transcribing", "triaging"]);
@@ -134,7 +134,7 @@ export default function InboxScreen() {
 
   let body: ReactNode;
   if (queue.length === 0) {
-    body = processing.length === 0 ? <Empty icon="inbox" title="Inbox zero" hint="New captures show up here once they're sorted" /> : null;
+    body = processing.length === 0 ? <Empty icon="inbox" title="Nothing to review" hint="New captures show up here once they're sorted" /> : null;
   } else if (reviewLayout === "cards") {
     // Every pending capture stays visible: scan the stream, expand one for details, act in one tap.
     body = <View style={{ gap: 10 }}>{queue.map((item) => card(item))}</View>;
@@ -642,6 +642,7 @@ function DraftEditor({
   );
 }
 
+// Desk (Mac reading skin): rounder cards and larger card text.
 const useStyles = makeStyles((colors, font) => ({
   root: { flex: 1, backgroundColor: colors.bg },
   content: { padding: space.lg, gap: space.md, paddingBottom: FAB_CLEARANCE },
@@ -663,10 +664,10 @@ const useStyles = makeStyles((colors, font) => ({
   groupHeader: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 2 },
   groupTitle: { fontFamily: monoFamily, fontSize: 10.5, letterSpacing: 1, color: colors.textMuted },
   groupCount: { ...font.monoSm },
-  groupCard: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, overflow: "hidden" },
+  groupCard: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: cardRadius(colors), overflow: "hidden" },
   listRow: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 54, paddingHorizontal: space.md, paddingVertical: 8 },
   listDivider: { borderTopWidth: 1, borderTopColor: colors.border },
-  listTitle: { fontSize: 14, fontWeight: "500", color: colors.text },
+  listTitle: { fontSize: colors.skin === "desk" ? 15.5 : 14, fontWeight: "500", color: colors.text },
   listMeta: { fontFamily: monoFamily, fontSize: 11, color: colors.textFaint },
   processing: {
     flexDirection: "row",
@@ -682,7 +683,7 @@ const useStyles = makeStyles((colors, font) => ({
   processingMeta: { flex: 1, textAlign: "right", ...font.monoSm },
   card: {
     backgroundColor: colors.surface,
-    borderRadius: radius.md,
+    borderRadius: cardRadius(colors),
     borderWidth: 1,
     borderColor: colors.border,
     overflow: "hidden",
@@ -702,8 +703,8 @@ const useStyles = makeStyles((colors, font) => ({
     overflow: "hidden",
   },
   headline: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
-  cardTitle: { fontSize: 15.5, fontWeight: "600", lineHeight: 21, color: colors.text, letterSpacing: -0.1 },
-  cardSummary: { fontSize: 13.5, lineHeight: 19, color: colors.textSoft },
+  cardTitle: { fontSize: colors.skin === "desk" ? 17 : 15.5, fontWeight: "600", lineHeight: colors.skin === "desk" ? 23 : 21, color: colors.text, letterSpacing: -0.1 },
+  cardSummary: { fontSize: colors.skin === "desk" ? 15 : 13.5, lineHeight: colors.skin === "desk" ? 22 : 19, color: colors.textSoft },
   cardTags: { fontFamily: monoFamily, fontSize: 11.5, color: colors.warning },
   details: { paddingHorizontal: 14, paddingBottom: 12, gap: space.md },
   cardError: { paddingHorizontal: 14, paddingBottom: 10 },
@@ -720,7 +721,7 @@ const useStyles = makeStyles((colors, font) => ({
   },
   quoteText: { fontSize: 13.5, lineHeight: 19, color: colors.textMuted },
   value: { fontSize: 13, lineHeight: 19, color: colors.textSoft },
-  itemTitle: { fontSize: 18, fontWeight: "600", lineHeight: 23, color: colors.text, letterSpacing: -0.2 },
+  itemTitle: { fontSize: colors.skin === "desk" ? 20 : 18, fontWeight: "600", lineHeight: colors.skin === "desk" ? 26 : 23, color: colors.text, letterSpacing: -0.2 },
   itemSummary: { ...font.bodySoft },
   bodyPreview: { maxHeight: 132, overflow: "hidden" },
   boxed: {

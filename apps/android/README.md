@@ -1,6 +1,6 @@
 # @cortex/android
 
-Expo SDK 58 / React Native 0.88 app: capture (voice, text, files), Inbox triage, Feed, note detail with
+Expo SDK 58 / React Native 0.88 app: capture (dictation into the text field, voice notes, text, files), Review triage, Notes, note detail with
 "Add to board" promotion to Tandem, settings. Offline-first: captures queue in SQLite (`outbox_captures`)
 and sync with idempotent `client_id` upserts; recent notes and projects are cached for offline reading.
 

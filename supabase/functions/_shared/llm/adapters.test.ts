@@ -212,12 +212,12 @@ Deno.test("gemini: triage uses responseJsonSchema and validates output", async (
   const adapter = createGeminiAdapter({
     client: geminiClient({ text: JSON.stringify({ items: [validItem()] }) }, calls),
   });
-  const result = await adapter.triage({ ...input, model: "gemini-2.5-flash" });
+  const result = await adapter.triage({ ...input, model: "gemini-3.5-flash" });
   assertEquals(result.items[0]?.type, "idea");
   const config = calls.generate[0]!.config!;
   assertEquals(config.responseMimeType, "application/json");
   assertEquals(config.systemInstruction, "sys");
-  assertEquals(config.thinkingConfig, { thinkingBudget: 1024 });
+  assertEquals(config.thinkingConfig?.thinkingLevel, "LOW");
 
   const bad = createGeminiAdapter({
     client: geminiClient({ text: JSON.stringify({ items: [validItem({ type: "memo" })] }) }),
@@ -231,6 +231,7 @@ Deno.test("gemini: effort maps to thinking budget (2.5) or level (3.x)", () => {
   assertEquals(thinkingConfigFor("gemini-2.5-pro", "high"), { thinkingBudget: -1 });
   assertEquals(thinkingConfigFor("gemini-2.5-flash", "medium"), { thinkingBudget: 8192 });
   assertEquals(thinkingConfigFor("gemini-3-pro", "low").thinkingLevel, "LOW");
+  assertEquals(thinkingConfigFor("gemini-3.5-flash", "high").thinkingLevel, "HIGH");
 });
 
 Deno.test("gemini: transcribes inline audio with the custom vocabulary", async () => {
@@ -241,7 +242,7 @@ Deno.test("gemini: transcribes inline audio with the custom vocabulary", async (
   const transcript = await adapter.transcribeAudio({
     audio: new Uint8Array([1, 2, 3]),
     mimeType: "audio/mp4",
-    model: "gemini-2.5-flash",
+    model: "gemini-3.5-flash",
     vocabulary: ["Cortex", "Tandem"],
     multiSpeaker: false,
   });
@@ -273,7 +274,7 @@ Deno.test("gemini: large audio goes through the Files API and is deleted afterwa
   await adapter.transcribeAudio({
     audio: new Uint8Array(15 * 1024 * 1024),
     mimeType: "audio/mp4",
-    model: "gemini-2.5-flash",
+    model: "gemini-3.5-flash",
     vocabulary: [],
     multiSpeaker: true,
   });
@@ -304,7 +305,7 @@ Deno.test("gemini: extracts PDF/image content as summary + text", async () => {
     data: new Uint8Array([37, 80, 68, 70]),
     mimeType: "application/pdf",
     filename: "invoice.pdf",
-    model: "gemini-2.5-flash",
+    model: "gemini-3.5-flash",
   });
   assertEquals(extracted, { summary: "Invoice for December", extracted_text: "# Invoice\nTotal: 10" });
 

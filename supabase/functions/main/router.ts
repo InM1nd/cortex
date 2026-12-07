@@ -1,4 +1,4 @@
-export const FUNCTION_NAMES = ["process-capture", "process-file", "embed", "search"] as const;
+export const FUNCTION_NAMES = ["process-capture", "process-file", "embed", "search", "transcribe"] as const;
 export type FunctionName = (typeof FUNCTION_NAMES)[number];
 
 const ALLOWED = new Set<string>(FUNCTION_NAMES);

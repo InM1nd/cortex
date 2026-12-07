@@ -61,6 +61,51 @@ const LIGHT: typeof DARK = {
   record: "#EA2413",
 };
 
+/**
+ * Desk skin (Mac `[data-ui="desk"]`): white cards on a pale gray canvas in light, soft graphite in
+ * dark, larger reading type and pill buttons. Only the tokens that differ from Console are listed.
+ */
+const DESK_LIGHT: typeof DARK = {
+  ...LIGHT,
+  chrome: "#FFFFFF",
+  bg: "#ECECEE",
+  surfaceRaised: "#F4F4F4",
+  border: "#E4E4E5",
+  hairline: "#EEEEEE",
+  rowHover: "#F6F6F6",
+  rowActive: "#EFEFF0",
+};
+
+const DESK_DARK: typeof DARK = {
+  ...DARK,
+  chrome: "#121215",
+  chromeText: "#F1F1F4",
+  chromeMuted: "#CACACD",
+  bg: "#08080A",
+  surface: "#121215",
+  surfaceRaised: "#1A1A1C",
+  overlay: "#18181B",
+  border: "#222225",
+  hairline: "#1C1C1F",
+  input: "#1E1E20",
+  rowHover: "#19191C",
+  rowActive: "#202023",
+  quoteBg: "#0D0D0F",
+  boxedBg: "#0D0D0F",
+  text: "#F1F1F4",
+  textSoft: "#CACACD",
+  textMuted: "#8B8B91",
+  textFaint: "#5D5D62",
+  selection: "#2E3D57",
+};
+
+/** Mac `UiStyle`: two skins over one component tree. Console is the default. */
+export type Skin = "console" | "desk";
+export const SKINS: readonly { value: Skin; label: string }[] = [
+  { value: "console", label: "Console" },
+  { value: "desk", label: "Desk" },
+];
+
 export type ThemePref = "skin" | "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
 export type AccentName = "graphite" | "vermilion" | "amber" | "blue" | "violet" | "green" | "pink";
@@ -89,6 +134,7 @@ export const ACCENTS: Record<AccentName, { label: string; light: string; dark: s
 export const ACCENT_NAMES = Object.keys(ACCENTS) as AccentName[];
 
 export interface UiStyle {
+  skin: Skin;
   theme: ThemePref;
   accent: Accent;
   reviewLayout: ReviewLayout;
@@ -97,6 +143,7 @@ export interface UiStyle {
 }
 
 export const DEFAULT_UI_STYLE: UiStyle = {
+  skin: "console",
   theme: "skin",
   accent: "skin",
   reviewLayout: "cards",
@@ -118,6 +165,7 @@ export function parseUiStyle(raw: string | null): UiStyle {
   }
   const d = DEFAULT_UI_STYLE;
   return {
+    skin: oneOf(["console", "desk"], data.skin, d.skin),
     theme: oneOf(["skin", "system", "light", "dark"], data.theme, d.theme),
     accent: oneOf(["skin", ...ACCENT_NAMES], data.accent, d.accent),
     reviewLayout: oneOf(["cards", "list"], data.reviewLayout, d.reviewLayout),
@@ -126,15 +174,17 @@ export function parseUiStyle(raw: string | null): UiStyle {
   };
 }
 
-/** "skin" is the Console default (dark); "system" follows the OS. */
-export function resolveTheme(pref: ThemePref, system: "light" | "dark" | null | undefined): ResolvedTheme {
+/** "skin" follows the skin (Console dark, Desk light); "system" follows the OS. */
+export function resolveTheme(pref: ThemePref, system: "light" | "dark" | null | undefined, skin: Skin = "console"): ResolvedTheme {
   if (pref === "light" || pref === "dark") return pref;
   if (pref === "system") return system === "light" ? "light" : "dark";
-  return "dark";
+  return skin === "desk" ? "light" : "dark";
 }
 
-export function resolveAccent(accent: Accent): AccentName {
-  return accent === "skin" ? "vermilion" : accent;
+/** "skin" = Console vermilion, Desk graphite (Mac `applyUiStyle`). */
+export function resolveAccent(accent: Accent, skin: Skin = "console"): AccentName {
+  if (accent !== "skin") return accent;
+  return skin === "desk" ? "graphite" : "vermilion";
 }
 
 const hex = (n: number) => Math.round(Math.min(255, Math.max(0, n))).toString(16).padStart(2, "0").toUpperCase();
@@ -145,16 +195,23 @@ export function mix(top: string, base: string, t: number): string {
   return `#${[0, 1, 2].map((i) => hex(channel(top, i) * t + channel(base, i) * (1 - t))).join("")}`;
 }
 
-export type Palette = typeof DARK & { accent: string; accentHover: string; accentText: string; accentSurface: string };
+export type Palette = typeof DARK & {
+  accent: string;
+  accentHover: string;
+  accentText: string;
+  accentSurface: string;
+  theme: ResolvedTheme;
+  skin: Skin;
+};
 
 const paletteCache = new Map<string, Palette>();
 
-/** Stable object per (theme, accent), so memoized styles keyed on it stay cached. */
-export function buildPalette(theme: ResolvedTheme, accentName: AccentName): Palette {
-  const cacheKey = `${theme}:${accentName}`;
+/** Stable object per (theme, accent, skin), so memoized styles keyed on it stay cached. */
+export function buildPalette(theme: ResolvedTheme, accentName: AccentName, skin: Skin = "console"): Palette {
+  const cacheKey = `${skin}:${theme}:${accentName}`;
   const cached = paletteCache.get(cacheKey);
   if (cached) return cached;
-  const base = theme === "dark" ? DARK : LIGHT;
+  const base = skin === "desk" ? (theme === "dark" ? DESK_DARK : DESK_LIGHT) : theme === "dark" ? DARK : LIGHT;
   const accent = ACCENTS[accentName][theme];
   const palette: Palette = {
     ...base,
@@ -163,6 +220,8 @@ export function buildPalette(theme: ResolvedTheme, accentName: AccentName): Pale
     accentText: theme === "dark" || accentName === "amber" ? "#101010" : "#FFFFFF",
     // Flat tint over the surface (no alpha): reads the same on every background, no hue shift.
     accentSurface: mix(accent, base.surface, theme === "dark" ? 0.2 : 0.12),
+    theme,
+    skin,
   };
   paletteCache.set(cacheKey, palette);
   return palette;
@@ -182,16 +241,23 @@ export const monoFamily = Platform.select({
   default: 'ui-monospace, "SF Mono", Menlo, monospace',
 });
 
+/** Console type is dense; Desk is a reading skin (Mac body 13px vs 15px), so its text runs larger. */
 export function buildFonts(c: Palette) {
+  const desk = c.skin === "desk";
   return {
-    title: { fontSize: 21, fontWeight: "700", lineHeight: 27, letterSpacing: -0.3, color: c.text },
-    heading: { fontSize: 15, fontWeight: "600", lineHeight: 20, color: c.text },
-    body: { fontSize: 14.5, lineHeight: 21, color: c.text },
-    bodySoft: { fontSize: 14, lineHeight: 20, color: c.textSoft },
-    small: { fontSize: 12.5, lineHeight: 17, color: c.textMuted },
-    mono: { fontSize: 12, fontFamily: monoFamily, color: c.textMuted, fontVariant: ["tabular-nums"] },
-    monoSm: { fontSize: 11, fontFamily: monoFamily, color: c.textFaint, fontVariant: ["tabular-nums"] },
+    title: { fontSize: desk ? 23 : 21, fontWeight: "700", lineHeight: desk ? 30 : 27, letterSpacing: -0.3, color: c.text },
+    heading: { fontSize: desk ? 16.5 : 15, fontWeight: "600", lineHeight: desk ? 22 : 20, color: c.text },
+    body: { fontSize: desk ? 16 : 14.5, lineHeight: desk ? 24 : 21, color: c.text },
+    bodySoft: { fontSize: desk ? 15.5 : 14, lineHeight: desk ? 23 : 20, color: c.textSoft },
+    small: { fontSize: desk ? 13.5 : 12.5, lineHeight: desk ? 19 : 17, color: c.textMuted },
+    mono: { fontSize: desk ? 12.5 : 12, fontFamily: monoFamily, color: c.textMuted, fontVariant: ["tabular-nums"] },
+    monoSm: { fontSize: desk ? 11.5 : 11, fontFamily: monoFamily, color: c.textFaint, fontVariant: ["tabular-nums"] },
   } as const;
+}
+
+/** Desk rounds cards and buttons like the Mac skin (16px cards, pill actions). */
+export function cardRadius(c: Palette): number {
+  return c.skin === "desk" ? 16 : radius.md;
 }
 export type Fonts = ReturnType<typeof buildFonts>;
 

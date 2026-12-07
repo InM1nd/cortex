@@ -4,16 +4,17 @@ Personal Second Brain & reusable solutions library across Android, Mac, CLI/MCP 
 
 ## Layout
 
-- `apps/android` — `@cortex/android`: Expo app (capture, Inbox triage, Feed, widget, Quick Settings tile, share target). See its README.
+- `apps/android` — `@cortex/android`: Expo app (capture with dictation, Review triage, Notes, Console / Desk styles, widget, Quick Settings tile, share target). See its README.
 - `apps/mac` — `@cortex/mac`: Tauri v2 menu bar app (⌥⇧Space capture spotlight, offline SQLite outbox, Inbox, Harvest review, CodeMirror notes, graph). See its README.
 - `packages/brain` — `@cortex/brain`: `brain` CLI, MCP server (`brain_search`/`brain_get`/`brain_save`), read-only `~/brain` mirror, `brain check` freshness. See its README.
 - `harvest/HARVEST.md` — playbook for harvesting repos into Cortex with an agent.
 - `packages/core` — `@cortex/core`: Zod schemas, budget/token helpers, repo identity, outbox, typed `Database`. Runs in Node, browsers, React Native and Deno.
 - `supabase/migrations/0001_init.sql` — schema, RLS, hybrid `search_notes`, webhooks, cron jobs, storage buckets.
 - `supabase/migrations/0002_user_defaults.sql` — `settings` row + `_shared` project per user (`on_auth_user_created` trigger, `ensure_user_defaults()` RPC).
-- `supabase/functions` — Edge Functions (`process-capture`, `process-file`, `embed`, `search`, and `main` router for self-hosted edge-runtime).
+- `supabase/functions` — Edge Functions (`process-capture`, `process-file`, `embed`, `search`, `transcribe` for dictation, and `main` router for self-hosted edge-runtime).
 - `supabase/migrations/0003_security_hardening.sql` — FORCE RLS on internal tables, `search_notes` owner-spoofing guard, owned-path checks on `audio_path`/`storage_path` and Storage policies, pinned `search_path` on SECURITY DEFINER functions.
 - `supabase/migrations/0004_multi_speaker.sql` — `settings.multi_speaker` (default off): speaker labels in transcripts and meeting overviews.
+- `supabase/migrations/0005_gemini_35.sql` — `transcribe_model` default `gemini-3.5-flash`; rows still on the retired `gemini-2.5-flash` move to it.
 - `supabase/tests/verify_schema.sql` — schema contract checks (rolled back after running).
 - `supabase/tests/verify_security.sql` — adversarial RLS, FK, storage-traversal, injection and constraint checks (rolled back after running).
 - `scripts/security-scan.mjs` — public-repo hygiene gate (keys, tokens, JWTs, tailnet hosts, home paths, personal emails, secret files).
@@ -33,7 +34,7 @@ A fake secret in a test fixture needs the marker `security-scan: allow` on the s
 
 ## Database setup
 
-After applying the migrations (`0001`–`0004`, in order), point triggers and pg_cron at the functions (values in `.env.example`):
+After applying the migrations (`0001`–`0005`, in order), point triggers and pg_cron at the functions (values in `.env.example`):
 
 ```sql
 INSERT INTO public.cortex_internal_config (key, value) VALUES

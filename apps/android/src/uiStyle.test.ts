@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ACCENTS, buildPalette, DEFAULT_UI_STYLE, mix, parseUiStyle, resolveAccent, resolveTheme } from "./theme";
+import { ACCENTS, buildFonts, buildPalette, DEFAULT_UI_STYLE, mix, parseUiStyle, resolveAccent, resolveTheme } from "./theme";
 
 describe("theme preference", () => {
   it("resolves Default to dark and System to the OS scheme", () => {
@@ -16,6 +16,7 @@ describe("theme preference", () => {
     expect(parseUiStyle("{broken")).toEqual(DEFAULT_UI_STYLE);
     expect(DEFAULT_UI_STYLE.reviewLayout).toBe("cards");
     expect(parseUiStyle(JSON.stringify({ theme: "light", accent: "blue", reviewLayout: "list", notesDensity: "compact", notesGrouping: "type" }))).toEqual({
+      skin: "console",
       theme: "light",
       accent: "blue",
       reviewLayout: "list",
@@ -23,6 +24,26 @@ describe("theme preference", () => {
       notesGrouping: "type",
     });
     expect(parseUiStyle(JSON.stringify({ theme: "sepia", accent: "teal", notesGrouping: 3 }))).toEqual(DEFAULT_UI_STYLE);
+    expect(parseUiStyle(JSON.stringify({ skin: "desk" })).skin).toBe("desk");
+    expect(parseUiStyle(JSON.stringify({ skin: "paper" })).skin).toBe("console");
+  });
+
+  it("follows the skin for Default theme and accent, like the Mac", () => {
+    expect(DEFAULT_UI_STYLE.skin).toBe("console");
+    expect(resolveTheme("skin", "dark", "desk")).toBe("light");
+    expect(resolveTheme("dark", "light", "desk")).toBe("dark");
+    expect(resolveAccent("skin", "desk")).toBe("graphite");
+    expect(resolveAccent("blue", "desk")).toBe("blue");
+  });
+});
+
+describe("desk skin", () => {
+  it("uses the Mac Desk tokens and larger reading type", () => {
+    const desk = buildPalette("light", "graphite", "desk");
+    expect([desk.bg, desk.surface, desk.chrome, desk.skin]).toEqual(["#ECECEE", "#FFFFFF", "#FFFFFF", "desk"]);
+    expect(buildPalette("dark", "graphite", "desk").bg).toBe("#08080A");
+    expect(buildPalette("light", "graphite", "desk")).not.toBe(buildPalette("light", "graphite"));
+    expect(buildFonts(desk).body.fontSize).toBeGreaterThan(buildFonts(buildPalette("light", "graphite")).body.fontSize);
   });
 });
 

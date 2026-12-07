@@ -109,7 +109,7 @@ Deno.test("audio capture: phase 1 transcribes, phase 2 triages", async () => {
   assertEquals(store.captures.get(CAPTURE_ID)!.status, "triaging");
   assertEquals(store.captures.get(CAPTURE_ID)!.transcript, "Привет, это мемо про Cortex");
   assertEquals(transcribed[0]!.mimeType, "audio/mp4");
-  assertEquals(transcribed[0]!.model, "gemini-2.5-flash");
+  assertEquals(transcribed[0]!.model, "gemini-3.5-flash");
   assertEquals(transcribed[0]!.vocabulary, ["Cortex", "supabase", "tandem"]);
   assertEquals(transcribed[0]!.multiSpeaker, false);
 

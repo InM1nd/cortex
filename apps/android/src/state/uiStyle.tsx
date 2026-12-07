@@ -59,9 +59,9 @@ export function UiStyleProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<UiStyleValue>(() => {
     const prefs = style ?? DEFAULT_UI_STYLE;
-    const resolvedTheme = resolveTheme(prefs.theme, system);
-    const accentName = resolveAccent(prefs.accent);
-    const colors = buildPalette(resolvedTheme, accentName);
+    const resolvedTheme = resolveTheme(prefs.theme, system, prefs.skin);
+    const accentName = resolveAccent(prefs.accent, prefs.skin);
+    const colors = buildPalette(resolvedTheme, accentName, prefs.skin);
     let font = fontCache.get(colors);
     if (!font) {
       font = buildFonts(colors);

@@ -31,8 +31,8 @@ interface WorkspaceValue {
 
 const WorkspaceContext = createContext<WorkspaceValue | null>(null);
 
-const OFFLINE_INBOX = "Offline: the Inbox will refresh when you're back online";
-const EXPIRED_INBOX = "Session expired: sign in to refresh the Inbox";
+const OFFLINE_INBOX = "Offline: Review will refresh when you're back online";
+const EXPIRED_INBOX = "Session expired: sign in to refresh Review";
 
 /**
  * Live state shared by the tabs and the note screen. One realtime channel while signed in;
