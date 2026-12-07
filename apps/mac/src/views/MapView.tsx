@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ForceGraph2D, { type ForceGraphMethods, type LinkObject, type NodeObject } from "react-force-graph-2d";
 import { Icon } from "../components/icons.tsx";
 import { Button } from "../components/ui.tsx";
-import { linkKindLabel, noteTypeLabel, plural, projectColor, projectLabel } from "../labels.ts";
+import { linkKindLabel, noteTypeLabel, plural, projectColor } from "../labels.ts";
 import { NO_PROJECT, TYPE_COLORS, buildGraphData, endId, neighbourhood, type GraphEdge, type GraphFilter, type GraphNode } from "../lib/graph.ts";
 import { navigate, noteHref } from "../state/route.ts";
 import { useProjectStyles } from "../lib/projectStyle.ts";
@@ -39,7 +39,7 @@ export function MapView() {
   const accent = useAccent(); // Re-read --accent when it changes.
   const projectStyles = useProjectStyles();
   const filtersMode = mapFilters.use();
-  const { index, links, projects } = useWorkspace();
+  const { index, links, projects, projectName } = useWorkspace();
   const [filter, setFilter] = useState<GraphFilter>({ project: null, types: [], includeArchived: false, hideOrphans: false });
   const [recency, setRecency] = useState<Recency>("any");
   const [colorBy, setColorBy] = useState<ColorBy>("project");
@@ -216,7 +216,7 @@ export function MapView() {
           {projectKeys.map((key) => (
             <button key={key ?? "none"} type="button" className={`map-filter${filter.project !== null && projectActive(key) ? " on" : ""}`} onClick={() => pickProject(key)}>
               <span className="dot" style={{ background: projectColor(key) }} />
-              <span className="grow truncate">{key === null ? "no project" : key === SHARED_PROJECT_KEY ? "shared" : key}</span>
+              <span className="grow truncate">{key === null ? "no project" : key === SHARED_PROJECT_KEY ? "shared" : projectName(key)}</span>
               <small>{countBy(key)}</small>
             </button>
           ))}
@@ -382,7 +382,7 @@ export function MapView() {
                   .map((key) => (
                     <button key={key ?? "none"} type="button" className={projectActive(key) ? "" : "off"} onClick={() => pickProject(key)}>
                       <span className="dot" style={{ background: projectColor(key) }} />
-                      {projectLabel(key)}
+                      {projectName(key)}
                     </button>
                   ))
               : NoteTypeSchema.options
@@ -399,7 +399,7 @@ export function MapView() {
             <div className="map-card">
               <span className="map-card-meta">
                 <span className="dot" style={{ background: colorOf(selected) }} />
-                {noteTypeLabel[selected.type]} · {projectLabel(selected.project_key)} · {plural(selected.degree, "link")}
+                {noteTypeLabel[selected.type]} · {projectName(selected.project_key)} · {plural(selected.degree, "link")}
               </span>
               <b>{selected.title}</b>
               {summaries.get(selected.id) && <p>{summaries.get(selected.id)}</p>}

@@ -132,12 +132,6 @@ export const RETENTION = [
   { days: 3650, label: "Forever" },
 ] as const;
 
-export function projectLabel(key: string | null): string {
-  if (key === null) return "No project";
-  if (key === "_shared") return "Shared";
-  return key.split("/").pop() ?? key;
-}
-
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;

@@ -28,7 +28,8 @@ export function seedTables(now = Date.now()): DemoTables {
     { key: "_shared", title: "Shared", aliases: [], summary: null, stack: [] },
     { key: CORTEX, title: "Cortex", aliases: ["cortex"], summary: "Second brain", stack: ["ts", "supabase"] },
     { key: TANDEM, title: "Tandem", aliases: ["tandem"], summary: "Agent board", stack: ["ts", "electron"] },
-    { key: JOBBER, title: "Jobber", aliases: ["jobber"], summary: "Job queue", stack: ["go"] },
+    // Harvest leaves the repo key as title; the UI shows "jobber".
+    { key: JOBBER, title: JOBBER, aliases: ["jobber"], summary: "Job queue", stack: ["go"] },
   ].map((p) => ({ ...p, owner_id, tabula_entry_path: null, created_at: ago(90 * day), updated_at: ago(90 * day) }));
 
   const note = (
@@ -116,6 +117,16 @@ export function seedTables(now = Date.now()): DemoTables {
       tags: ["privacy", "logging"],
       body_md: "Log `capture.id`, `kind`, byte length and status transitions.\n\n> If you need the text to debug, reproduce locally.",
       stale: true,
+      source: { repo_key: CORTEX, path: "apps/android/src/lib/outboxSync.ts" },
+    }),
+    note(109, 5 * day, {
+      project_key: "_shared",
+      type: "pattern",
+      title: "Exponential backoff with jitter",
+      summary: "Retry delay doubles up to a cap with ±20% jitter so many workers never retry in lockstep.",
+      tags: ["retry", "go"],
+      body_md: "```go\ndelay := min(base<<attempt, maxDelay)\ndelay += time.Duration(rand.Int63n(int64(delay) / 5))\n```",
+      source: { repo_key: JOBBER, path: "internal/queue/retry.go", symbol: "backoff" },
     }),
     note(105, 3 * day, {
       project_key: JOBBER,

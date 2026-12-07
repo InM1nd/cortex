@@ -13,6 +13,8 @@ const base = { owner_id: USER_ID };
 const CORTEX = "inm1nd/cortex";
 const T3 = "inm1nd/t3code-jcode";
 const TABULA = "inm1nd/tabula";
+/** Harvested project: title is the repo key, as Harvest leaves it; the UI shows "jobber". */
+const JOBBER = "github.com/inm1nd/jobber";
 
 interface NoteSeed {
   n: number;
@@ -45,7 +47,7 @@ const NOTES: NoteSeed[] = [
   {
     n: 3, title: "Supabase RLS per owner", type: "pattern", project: "_shared", hours: 72,
     summary: "Every table carries owner_id with a single `owner_id = auth.uid()` policy for all verbs.",
-    tags: ["supabase", "postgres", "security"],
+    tags: ["supabase", "postgres", "security"], source: { repo_key: CORTEX, path: "supabase/migrations/0001_init.sql" },
     body: "## Pattern\n```sql\ncreate policy owner_all on notes\n  using (owner_id = auth.uid())\n  with check (owner_id = auth.uid());\n```\n\n| Table | Policy |\n|---|---|\n| notes | owner_all |\n| captures | owner_all |\n| links | owner_all |",
   },
   {
@@ -69,7 +71,7 @@ const NOTES: NoteSeed[] = [
   {
     n: 7, title: "Graph view idles at zero GPU", type: "rule", project: "_shared", hours: 96,
     summary: "Pause the force-graph render loop when the simulation cools and nobody is interacting.",
-    tags: ["performance", "canvas"],
+    tags: ["performance", "canvas"], source: { repo_key: CORTEX, path: "apps/mac/src/views/MapView.tsx" },
     body: "Rule: no animation frame runs while idle. Resume on pointer/wheel, pause 1.2 s after last input.",
   },
   {
@@ -168,6 +170,18 @@ const NOTES: NoteSeed[] = [
     summary: "Map Tandem board columns to promotion card_status strings.",
     tags: ["board"], source: { repo_key: T3, path: "apps/server/src/board/status.ts" },
     body: "pending → Backlog, inProgress → In Progress, completed → Done.",
+  },
+  {
+    n: 40, title: "Lease-based job claiming", type: "decision", project: JOBBER, hours: 40, origin: "harvest",
+    summary: "Workers hold a 30 s lease and extend it; an expired lease returns the job without a reaper.",
+    tags: ["queue", "go"], source: { repo_key: JOBBER, path: "internal/queue/claim.go", symbol: "Claim" },
+    body: "No separate reaper: `claim` ignores live leases.",
+  },
+  {
+    n: 41, title: "Exponential backoff with jitter", type: "pattern", project: "_shared", hours: 60, origin: "harvest",
+    summary: "Delay doubles up to a cap with ±20% jitter so workers never retry in lockstep.",
+    tags: ["retry", "go"], source: { repo_key: JOBBER, path: "internal/queue/retry.go", symbol: "backoff" },
+    body: "```go\ndelay := min(base<<attempt, maxDelay)\n```",
   },
 ];
 
@@ -298,6 +312,7 @@ export function seedTables(): Record<string, Row[]> {
       { key: CORTEX, title: "Cortex", aliases: ["cortex"] },
       { key: T3, title: "T3 Code", aliases: ["t3code"] },
       { key: TABULA, title: "Tabula", aliases: [] },
+      { key: JOBBER, title: JOBBER, aliases: [] },
     ].map((p) => ({ ...base, summary: null, stack: [], tabula_entry_path: null, created_at: ago(1000), updated_at: ago(1000), ...p })),
     settings: [
       { ...base, triage_provider: "anthropic", triage_model: "claude-sonnet-5-5", triage_effort: "medium", transcribe_model: "whisper-1", embed_model: "gemini-embedding-001", audio_retention_days: 30, multi_speaker: false, updated_at: ago(100) },

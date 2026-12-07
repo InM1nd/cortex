@@ -9,7 +9,7 @@ import { ProjectGlyph } from "../../src/components/ProjectGlyph";
 import { AddProjectModal } from "../../src/components/ProjectPicker";
 import { ProjectFilter } from "../../src/components/ProjectFilter";
 import { Chip, Empty, ErrorText, Icon, IconButton, OptionRow, Sheet, type IconName } from "../../src/components/ui";
-import { groupNotes, noteTypeLabel, plural, projectLabel, promotionLabel, relativeTime, type NoteGroup } from "../../src/labels";
+import { groupNotes, noteTypeLabel, plural, promotionLabel, relativeTime, type NoteGroup } from "../../src/labels";
 import { cacheFeedNotes, searchCachedNotes } from "../../src/lib/db";
 import { createNote, fetchFeed, isOnBoard, NO_PROJECT_FILTER, type FeedFilter, type FeedNote, type ProjectRow } from "../../src/lib/notes";
 import { errorMessage } from "../../src/lib/outboxSync";
@@ -43,7 +43,7 @@ export default function FeedScreen() {
   const params = useLocalSearchParams<{ project?: string }>();
   const { colors, notesDensity: density, notesGrouping: grouping, setUiStyle } = useTheme();
   const styles = useStyles();
-  const { projects, notesVersion, bumpNotesVersion } = useWorkspace();
+  const { projects, projectName, notesVersion, bumpNotesVersion } = useWorkspace();
   const [query, setQuery] = useState("");
   const [project, setProject] = useState<string | null>(null);
   const [type, setType] = useState<NoteType | null>(null);
@@ -130,9 +130,14 @@ export default function FeedScreen() {
     (note) => (project !== NO_PROJECT_FILTER || note.project_key === null) && (!onBoard || isOnBoard(note)),
   );
   const sorted = sort === "title" ? [...visible].sort((a, b) => a.title.localeCompare(b.title)) : visible;
-  const sections: (NoteGroup<FeedNote> & { data: FeedNote[] })[] = (
-    searching ? [{ key: "results", title: "Results", notes: visible }] : groupNotes(sorted, grouping)
-  ).map((group) => ({ ...group, data: group.notes }));
+  // A project's Shared notes (harvested from its repo) get their own section after the project's notes.
+  const isFromShared = (note: FeedNote) => serverProject !== null && serverProject !== SHARED_PROJECT_KEY && note.project_key !== serverProject;
+  const own = sorted.filter((note) => !isFromShared(note));
+  const fromShared = sorted.filter(isFromShared);
+  const sections: (NoteGroup<FeedNote> & { data: FeedNote[] })[] = [
+    ...(searching ? [{ key: "results", title: "Results", notes: own }] : groupNotes(own, grouping, undefined, projectName)),
+    ...(fromShared.length > 0 ? [{ key: "from-shared", title: "From this project in Shared", projectKey: SHARED_PROJECT_KEY, notes: fromShared }] : []),
+  ].map((group) => ({ ...group, data: group.notes }));
   const selectedProject = projects.find((p) => p.key === project && p.key !== SHARED_PROJECT_KEY) ?? null;
   const sortLabel = SORTS.find((s) => s.value === sort)?.label ?? "";
   const viewLabel = `${sortLabel} · ${grouping === "none" ? "no groups" : `by ${grouping}`}`;
@@ -170,7 +175,7 @@ export default function FeedScreen() {
       <View style={styles.filterRow}>
         <ProjectFilter projects={projects} value={project} onChange={setProject} onAdd={() => setAdding(true)} />
         {selectedProject ? (
-          <IconButton icon="edit-2" accessibilityLabel={`Edit ${selectedProject.title || projectLabel(selectedProject.key)}`} onPress={() => setEditingProject(selectedProject)} />
+          <IconButton icon="edit-2" accessibilityLabel={`Edit ${projectName(selectedProject.key)}`} onPress={() => setEditingProject(selectedProject)} />
         ) : null}
       </View>
       <HorizontalScroll contentContainerStyle={styles.chips}>
@@ -215,7 +220,7 @@ export default function FeedScreen() {
         ListHeaderComponent={header}
         stickySectionHeadersEnabled
         renderSectionHeader={({ section }) =>
-          !searching && grouping === "none" ? null : (
+          !searching && grouping === "none" && section.key !== "from-shared" ? null : (
             <View style={styles.groupHeader}>
               {section.projectKey !== undefined ? <ProjectGlyph projectKey={section.projectKey} size={12} /> : null}
               <Text style={styles.groupTitle}>{section.title.toUpperCase()}</Text>
@@ -270,6 +275,7 @@ export default function FeedScreen() {
 function NoteRow({ note, density, onPress }: { note: FeedNote; density: NotesDensity; onPress: () => void }) {
   const { colors } = useTheme();
   const styles = useStyles();
+  const { projectName } = useWorkspace();
   const promotion = note.promotion ? promotionLabel[note.promotion.status] : null;
   const promotionColor = promotion ? toneColor(colors, promotion.tone) : colors.textFaint;
   const archived = note.status === "archived";
@@ -298,7 +304,8 @@ function NoteRow({ note, density, onPress }: { note: FeedNote; density: NotesDen
           ) : null}
           <View style={styles.metaRow}>
             <Text style={styles.meta}>
-              {note.type} · {projectLabel(note.project_key)} · ~{note.token_estimate} tok
+              {note.type} · {projectName(note.project_key)}
+              {note.project_key === SHARED_PROJECT_KEY && note.origin_repo ? ` · from ${projectName(note.origin_repo)}` : ""} · ~{note.token_estimate} tok
             </Text>
             {note.attachment_count > 0 ? (
               <View style={styles.metaItem}>

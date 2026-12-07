@@ -75,6 +75,9 @@ search and get fall back to the local mirror `~/brain/`, and the output says `(o
 
 Read; write nothing yet.
 
+If you create the repo's project yourself (instead of letting `brain` register it), its title is the
+repo name, the last segment of the repo key (`jobber` for `github.com/me/jobber`), never the full key.
+
 1. Look at the structure: `git ls-files | head -200`, the manifests (`package.json`,
    `Cargo.toml`, `pyproject.toml`, …), the README, CI config and the entry points.
 2. Find the key abstractions and anything reusable outside this repo:
@@ -157,6 +160,13 @@ Do not push or open a PR unless the user asks.
 1. When the same pattern shows up in two or more repos, save one generalized version with
    `project: "_shared"` and `dedupe_key: "harvest:_shared:<slug>"`. Keep the repo notes only if they
    add repo-specific detail; otherwise mention them in the shared note's body for later archiving.
+   Keep `source.repo_key` on the shared note pointing at the repo it came from: the apps list it
+   under that project ("From this project in Shared").
+   Then link it to that repo's project card (the note with `type: "project"` and that `project_key`)
+   with a `derived_from` link, shared note → card. Re-running
+   `supabase/migrations/0006_shared_origin_links.sql` does this for every Shared note and is
+   idempotent; without database access, insert the one row into `links` through the REST API:
+   `{ "from_id": "<shared note id>", "to_id": "<project card id>", "kind": "derived_from", "created_by": "agent" }`.
 2. Review the drafts in the Mac app under **«Ревью Harvest»**: accept (→ active), edit or discard,
    one batch per repo. Search only returns active notes, so nothing pollutes agents before review.
 3. Refresh the read-only mirror if no daemon runs it: `brain mirror` (or install
@@ -170,5 +180,5 @@ Do not push or open a PR unless the user asks.
 - [ ] No note body over 6000 bytes; no architecture dumps in Cortex
 - [ ] `.tabula/ENTRY.md` on `docs/tabula-guide`; `tabula check .` reports current
 - [ ] `tabula_entry_path` set on the project card
-- [ ] Cross-repo patterns promoted to `_shared`
+- [ ] Cross-repo patterns promoted to `_shared`, each with `source.repo_key` and a `derived_from` link to the origin project card
 - [ ] Drafts reviewed in «Ревью Harvest»

@@ -1,5 +1,6 @@
+import { projectDisplayName } from "@cortex/core";
 import { useState } from "react";
-import { projectColor, projectLabel } from "../labels.ts";
+import { projectColor } from "../labels.ts";
 import { Dropdown, type DropdownOption } from "./Dropdown.tsx";
 import type { ProjectRow } from "../lib/notes.ts";
 import { Button, ErrorText, Modal } from "./ui.tsx";
@@ -30,8 +31,8 @@ export function ProjectSelect({
         value={value ?? NONE}
         options={[
           ...(allowNone ? [{ value: NONE, label: "No project", dot: projectColor(null) }] : []),
-          ...(!known && value !== null ? [{ value, label: projectLabel(value), dot: projectColor(value) }] : []),
-          ...projects.map((project): DropdownOption<string> => ({ value: project.key, label: project.title || projectLabel(project.key), dot: projectColor(project.key) })),
+          ...(!known && value !== null ? [{ value, label: projectDisplayName(value), dot: projectColor(value) }] : []),
+          ...projects.map((project): DropdownOption<string> => ({ value: project.key, label: projectDisplayName(project.key, project.title), dot: projectColor(project.key) })),
         ]}
         onChange={(next) => onChange(next === NONE ? null : next)}
         footer={{ label: "Add project…", onSelect: () => setAdding(true) }}

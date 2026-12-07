@@ -174,11 +174,21 @@ function splitColumns(columns: string): string[] {
   return parts;
 }
 
+/** `source->>repo_key` (PostgREST JSON text path) or a plain column. */
+function columnValue(row: Row, column: string): unknown {
+  const path = /^(\w+)->>(\w+)$/.exec(column);
+  if (!path) return row[column];
+  const value = (row[path[1] ?? ""] as Row | null | undefined)?.[path[2] ?? ""];
+  return value === undefined || value === null ? null : String(value);
+}
+
 function project(backend: MockBackend, row: Row, columns: string): Row {
   const out: Row = {};
   for (const column of splitColumns(columns)) {
     const embed = /^(\w+)\((.*)\)$/.exec(column);
+    const alias = /^(\w+):(.+)$/.exec(column);
     if (column === "*") Object.assign(out, row);
+    else if (alias) out[alias[1] ?? ""] = structuredClone(columnValue(row, alias[2] ?? "") ?? null);
     else if (embed) {
       const [, relation = "", inner = ""] = embed;
       const related = backend.rows(relation).filter((r) => r.note_id === row.id);
@@ -236,7 +246,7 @@ class MockQuery implements PromiseLike<{ data: unknown; error: DbError | null }>
     return this;
   }
   eq(column: string, value: unknown) {
-    this.filters.push((row) => row[column] === value);
+    this.filters.push((row) => columnValue(row, column) === value);
     return this;
   }
   in(column: string, values: readonly unknown[]) {

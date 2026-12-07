@@ -1,11 +1,12 @@
 import { SHARED_PROJECT_KEY } from "@cortex/core";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { Icon, type IconName } from "./components/icons.tsx";
-import { projectLabel } from "./labels.ts";
 import { ProjectGlyph, ProjectTile } from "./components/ProjectGlyph.tsx";
 import appIcon from "../src-tauri/icons/128x128@2x.png";
 import { ProjectEditor } from "./components/ProjectEditor.tsx";
+import { AddProjectModal } from "./components/ProjectSelect.tsx";
+import { Resizer, savedWidth } from "./components/Resizer.tsx";
 import { useProjectStyles } from "./lib/projectStyle.ts";
 import { lastShortcut } from "./lib/shortcut.ts";
 import { showCaptureWindow, updateGlobalShortcut } from "./lib/tauriBridge.ts";
@@ -27,6 +28,11 @@ const VIEWS: { view: Route["view"]; label: string; icon: IconName }[] = [
   { view: "map", label: "Map", icon: "map" },
   { view: "settings", label: "Settings", icon: "settings" },
 ];
+
+/** Expanded sidebar width per skin (icons-only mode stays fixed); mirrored by the clamp() in styles.css. */
+const SIDEBAR_WIDTH = { console: { key: "cortex.sidebar.width.console", fallback: 208 }, desk: { key: "cortex.sidebar.width.desk", fallback: 236 } } as const;
+const SIDEBAR_MIN = 180;
+const SIDEBAR_MAX = 420;
 
 export function App() {
   const { ready, config, session } = useApp();
@@ -53,6 +59,8 @@ function Workspace() {
   const { outboxError } = useApp();
   const { captures, harvestCount, error } = useWorkspace();
   const [palette, setPalette] = useState(false);
+  const shell = useRef<HTMLDivElement>(null);
+  const sidebarWidth = savedWidth(SIDEBAR_WIDTH[style].key, SIDEBAR_WIDTH[style].fallback, SIDEBAR_MIN);
   useProjectStyles(); // Project icon/color edits repaint every view.
   const waiting = captures.filter((c) => c.status === "proposed").length + harvestCount;
 
@@ -91,8 +99,12 @@ function Workspace() {
   }, []);
 
   return (
-    <div className={`shell shell-${style} sidebar-${sidebar}`}>
-      {style === "desk" ? <DeskChrome route={route} waiting={waiting} onSearch={() => setPalette(true)} /> : <ConsoleChrome route={route} waiting={waiting} onSearch={() => setPalette(true)} />}
+    <div ref={shell} className={`shell shell-${style} sidebar-${sidebar}`} style={{ "--sidebar-w": `${sidebarWidth}px` } as CSSProperties}>
+      {style === "desk" ? (
+        <DeskChrome route={route} waiting={waiting} onSearch={() => setPalette(true)} shell={shell} />
+      ) : (
+        <ConsoleChrome route={route} waiting={waiting} onSearch={() => setPalette(true)} shell={shell} />
+      )}
       <main className="content">
         {outboxError && <div className="banner warn">{outboxError}</div>}
         {error && <div className="banner warn">{error}</div>}
@@ -105,21 +117,59 @@ function Workspace() {
 
 /** Projects for the sidebar (Shared last: it's the catch-all) with their live note counts. */
 function useSidebarProjects() {
-  const { projects, index } = useWorkspace();
+  const { projects, projectName, index } = useWorkspace();
   const counts = useMemo(() => {
     const map = new Map<string | null, number>();
     for (const note of index) if (note.status !== "archived") map.set(note.project_key, (map.get(note.project_key) ?? 0) + 1);
     return map;
   }, [index]);
-  const ordered = [...projects.filter((p) => p.key !== SHARED_PROJECT_KEY), ...projects.filter((p) => p.key === SHARED_PROJECT_KEY)];
-  return { ordered, counts };
+  const byName = (a: { key: string }, b: { key: string }) => projectName(a.key).localeCompare(projectName(b.key));
+  const ordered = [...projects.filter((p) => p.key !== SHARED_PROJECT_KEY).sort(byName), ...projects.filter((p) => p.key === SHARED_PROJECT_KEY)];
+  return { ordered, counts, projectName };
 }
 
 /** Desk: a light title row (search, sync) over a floating sidebar card and the view's cards. */
-function DeskChrome({ route, waiting, onSearch }: { route: Route; waiting: number; onSearch: () => void }) {
+/** Drag handle on the sidebar's right edge; must follow the sidebar element directly (it measures its previous sibling). */
+function SidebarResizer({ shell, skin }: { shell: RefObject<HTMLDivElement | null>; skin: keyof typeof SIDEBAR_WIDTH }) {
+  const { key, fallback } = SIDEBAR_WIDTH[skin];
+  return <Resizer target={shell} storageKey={key} fallback={fallback} variable="--sidebar-w" min={SIDEBAR_MIN} max={SIDEBAR_MAX} label="Resize sidebar" className="resizer sidebar-resizer" />;
+}
+
+/** "+ New project" in the sidebar's Projects header; opens the new project's notes. */
+function NewProjectModal({ onClose }: { onClose: () => void }) {
+  const { addProject } = useWorkspace();
+  return (
+    <AddProjectModal
+      onClose={onClose}
+      onAdd={async (key, title) => {
+        const created = await addProject(key, title);
+        onClose();
+        navigate(projectHref(created.key));
+      }}
+    />
+  );
+}
+
+function AddProjectButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button type="button" className="group-add" title="New project" aria-label="New project" onClick={onClick}>
+      <Icon name="plus" />
+    </button>
+  );
+}
+
+interface ChromeProps {
+  route: Route;
+  waiting: number;
+  onSearch: () => void;
+  shell: RefObject<HTMLDivElement | null>;
+}
+
+function DeskChrome({ route, waiting, onSearch, shell }: ChromeProps) {
   const mode = useSidebarMode();
-  const { ordered, counts } = useSidebarProjects();
+  const { ordered, counts, projectName } = useSidebarProjects();
   const [editing, setEditing] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
   const activeProject = route.view === "notes" ? route.project : undefined;
   const total = [...counts.values()].reduce((sum, n) => sum + n, 0);
   const icons = mode === "icons";
@@ -158,13 +208,12 @@ function DeskChrome({ route, waiting, onSearch }: { route: Route; waiting: numbe
           {VIEWS.slice(0, 3).map(({ view, label, icon }, i) => (
             <NavItem key={view} route={route} view={view} label={label} icon={icon} hint={`⌘${i + 1}`} badge={view === "review" ? waiting : 0} total={view === "notes" ? total : undefined} />
           ))}
-          {ordered.length > 0 && (
-            <div className="sidebar-group">
-              <span className="sidebar-label">Projects</span>
-            </div>
-          )}
+          <div className="sidebar-group">
+            <span className="sidebar-label">Projects</span>
+            <AddProjectButton onClick={() => setAdding(true)} />
+          </div>
           {ordered.map((project) => {
-            const name = project.title || projectLabel(project.key);
+            const name = projectName(project.key);
             return (
               <div key={project.key} className={`sidebar-project${activeProject === project.key ? " active" : ""}`}>
                 <a href={projectHref(project.key)} title={icons ? name : undefined}>
@@ -195,7 +244,9 @@ function DeskChrome({ route, waiting, onSearch }: { route: Route; waiting: numbe
           </div>
         </nav>
       )}
+      {mode === "expanded" && <SidebarResizer shell={shell} skin="desk" />}
       {editing && <ProjectEditor projectKey={editing} onClose={() => setEditing(null)} />}
+      {adding && <NewProjectModal onClose={() => setAdding(false)} />}
     </>
   );
 }
@@ -210,12 +261,13 @@ function Brand() {
   );
 }
 
-function ConsoleChrome({ route, waiting, onSearch }: { route: Route; waiting: number; onSearch: () => void }) {
+function ConsoleChrome({ route, waiting, onSearch, shell }: ChromeProps) {
   const mode = useSidebarMode();
-  const { ordered, counts } = useSidebarProjects();
+  const { ordered, counts, projectName } = useSidebarProjects();
   const [editing, setEditing] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
   const current = VIEWS.find((v) => v.view === route.view);
-  const crumb = route.view === "notes" && route.project ? projectLabel(route.project) : route.view === "review" ? "all" : null;
+  const crumb = route.view === "notes" && route.project ? projectName(route.project) : route.view === "review" ? "all" : null;
   const activeProject = route.view === "notes" ? route.project : undefined;
   const railItem = ({ view, label, icon }: (typeof VIEWS)[number], i: number) => {
     const active = route.view === view;
@@ -263,10 +315,15 @@ function ConsoleChrome({ route, waiting, onSearch }: { route: Route; waiting: nu
         <nav className={`rail rail-${mode}`} aria-label="Sections">
           <Brand />
           {VIEWS.slice(0, 3).map(railItem)}
-          {mode === "expanded" && ordered.length > 0 && <div className="rail-group">Projects</div>}
+          {mode === "expanded" && (
+            <div className="rail-group">
+              Projects
+              <AddProjectButton onClick={() => setAdding(true)} />
+            </div>
+          )}
           {mode === "expanded" &&
             ordered.map((project) => {
-              const name = project.title || projectLabel(project.key);
+              const name = projectName(project.key);
               return (
                 <div key={project.key} className={`rail-project${activeProject === project.key ? " active" : ""}`}>
                   <a href={projectHref(project.key)}>
@@ -295,7 +352,9 @@ function ConsoleChrome({ route, waiting, onSearch }: { route: Route; waiting: nu
           </div>
         </nav>
       )}
+      {mode === "expanded" && <SidebarResizer shell={shell} skin="console" />}
       {editing && <ProjectEditor projectKey={editing} onClose={() => setEditing(null)} />}
+      {adding && <NewProjectModal onClose={() => setAdding(false)} />}
     </>
   );
 }

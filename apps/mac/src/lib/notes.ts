@@ -37,7 +37,10 @@ export type LinkRow = GraphLinkInput;
 export type NoteIndexRow = Pick<
   Tables<"notes">,
   "id" | "slug" | "title" | "summary" | "project_key" | "type" | "status" | "origin" | "tags" | "stale" | "token_estimate" | "updated_at"
->;
+> & {
+  /** `source->>repo_key`: the repo a harvested note came from (a Shared note's home project). Absent in caches from older builds. */
+  origin_repo?: string | null;
+};
 
 export interface NoteDetail {
   note: NoteRow;
@@ -57,7 +60,7 @@ export interface NoteFilter {
 
 const NOTE_COLUMNS =
   "id, owner_id, project_key, slug, type, title, summary, body_md, tags, status, origin, capture_id, source, stale, dedupe_key, content_hash, token_estimate, version, created_at, updated_at";
-const INDEX_COLUMNS = "id, slug, title, summary, project_key, type, status, origin, tags, stale, token_estimate, updated_at";
+const INDEX_COLUMNS = "id, slug, title, summary, project_key, type, status, origin, tags, stale, token_estimate, updated_at, origin_repo:source->>repo_key";
 const CAPTURE_COLUMNS = "id, kind, source, raw_text, transcript, status, proposal, error, retry_count, created_at";
 export const OPEN_CAPTURE_STATUSES: CaptureStatus[] = ["queued", "transcribing", "triaging", "proposed", "failed"];
 const LIVE_STATUSES: NoteStatus[] = ["inbox", "proposed", "draft", "active"];

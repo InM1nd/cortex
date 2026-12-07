@@ -1,3 +1,4 @@
+import { projectDisplayName } from "@cortex/core";
 import type {
   AttachmentStatus,
   CaptureSource,
@@ -53,12 +54,6 @@ export const promotionLabel: Record<PromotionStatus, { text: string; tone: Tone 
   created: { text: "On board", tone: "success" },
   failed: { text: "Board: failed", tone: "danger" },
 };
-
-export function projectLabel(key: string | null): string {
-  if (key === null) return "No project";
-  if (key === "_shared") return "Shared";
-  return key.split("/").pop() ?? key;
-}
 
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -165,6 +160,7 @@ export function groupNotes<T extends { updated_at: string; project_key: string |
   notes: readonly T[],
   by: NotesGrouping,
   now = new Date(),
+  projectName: (key: string | null) => string = projectDisplayName,
 ): NoteGroup<T>[] {
   if (by === "none") return notes.length > 0 ? [{ key: "all", title: "All notes", notes: [...notes] }] : [];
   if (by === "date") return groupNotesByDay(notes, now).map((g) => ({ key: g.group, title: g.group, notes: g.notes }));
@@ -179,8 +175,8 @@ export function groupNotes<T extends { updated_at: string; project_key: string |
   for (const note of notes) buckets.set(note.project_key, [...(buckets.get(note.project_key) ?? []), note]);
   const rank = (key: string | null) => (key === null ? 2 : key === "_shared" ? 1 : 0);
   return [...buckets.entries()]
-    .sort(([a], [b]) => rank(a) - rank(b) || projectLabel(a).localeCompare(projectLabel(b)))
-    .map(([key, list]) => ({ key: key ?? "__none__", title: projectLabel(key), projectKey: key, notes: list }));
+    .sort(([a], [b]) => rank(a) - rank(b) || projectName(a).localeCompare(projectName(b)))
+    .map(([key, list]) => ({ key: key ?? "__none__", title: projectName(key), projectKey: key, notes: list }));
 }
 
 export const sourceLabel: Record<CaptureSource, string> = {

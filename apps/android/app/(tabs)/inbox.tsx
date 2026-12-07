@@ -22,7 +22,7 @@ import {
   TagList,
   type IconName,
 } from "../../src/components/ui";
-import { noteTypeLabel, plural, projectLabel, relativeTime, sourceLabel } from "../../src/labels";
+import { noteTypeLabel, plural, relativeTime, sourceLabel } from "../../src/labels";
 import {
   acceptProposal,
   draftCounters,
@@ -208,12 +208,13 @@ function ReviewList({
 }) {
   const { colors } = useTheme();
   const styles = useStyles();
+  const { projectName } = useWorkspace();
   const groups = new Map<string, { title: string; projectKey: string | null | undefined; items: CaptureRow[] }>();
   for (const capture of queue) {
     const drafts = draftsFor(capture);
     const projectKey = capture.status === "failed" ? undefined : (drafts?.[0]?.project_key ?? null);
     const key = projectKey === undefined ? "__attention__" : (projectKey ?? "__none__");
-    const group = groups.get(key) ?? { title: projectKey === undefined ? "Attention" : projectLabel(projectKey), projectKey, items: [] };
+    const group = groups.get(key) ?? { title: projectKey === undefined ? "Attention" : projectName(projectKey), projectKey, items: [] };
     group.items.push(capture);
     groups.set(key, group);
   }
@@ -295,6 +296,7 @@ function CaptureCard({
   const router = useRouter();
   const { colors } = useTheme();
   const styles = useStyles();
+  const { projectName } = useWorkspace();
   const [busy, setBusy] = useState<"accept" | "promote" | "discard" | "retry" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -389,7 +391,7 @@ function CaptureCard({
             <>
               <ProjectGlyph projectKey={lead.project_key} size={13} />
               <Text style={styles.metaProject} numberOfLines={1}>
-                {projectLabel(lead.project_key)}
+                {projectName(lead.project_key)}
               </Text>
               <Badge label={noteTypeLabel[lead.type]} />
             </>
@@ -538,6 +540,7 @@ function ActionIcon({
 /** Expanded details: properties and body; `heading` adds title/summary for split captures (one card, several notes). */
 function ItemPreview({ draft, heading }: { draft: ProposalDraft; heading: boolean }) {
   const styles = useStyles();
+  const { projectName } = useWorkspace();
   const links = draft.links.filter((link) => link.enabled).length;
   const problems = draft.include ? validateDraft(draft) : [];
   return (
@@ -546,7 +549,7 @@ function ItemPreview({ draft, heading }: { draft: ProposalDraft; heading: boolea
         <PropertyRow label="type">{noteTypeLabel[draft.type]}</PropertyRow>
         <PropertyRow label="project">
           <ProjectGlyph projectKey={draft.project_key} size={13} />
-          <Text style={styles.value}>{projectLabel(draft.project_key)}</Text>
+          <Text style={styles.value}>{projectName(draft.project_key)}</Text>
         </PropertyRow>
         <PropertyRow label="tags">
           <TagList tags={draft.tags} />

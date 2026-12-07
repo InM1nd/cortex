@@ -1,4 +1,5 @@
 import * as SQLite from "expo-sqlite";
+import { SHARED_PROJECT_KEY } from "@cortex/core";
 import { captureToRow, rowToCapture, type OutboxRow, type OutboxStore } from "./outboxSync";
 import type { AccountCache } from "./account";
 import type { FeedFilter, FeedNote, NoteDetail, ProjectRow } from "./notes";
@@ -191,6 +192,7 @@ export async function cacheNoteDetail(detail: NoteDetail): Promise<void> {
     updated_at: note.updated_at,
     attachment_count: detail.attachments.length,
     promotion: previous?.promotion ?? null,
+    origin_repo: previous?.origin_repo ?? null,
   };
   await db.runAsync(
     UPSERT_NOTE,
@@ -230,8 +232,9 @@ export async function searchCachedNotes(filter: FeedFilter): Promise<FeedNote[]>
   const args: (string | number | null)[] = [user];
   if (!filter.includeArchived) where.push("status <> 'archived'");
   if (filter.project !== null) {
-    where.push("project_key = ?");
-    args.push(filter.project);
+    // Like fetchFeed: a project also brings the Shared notes harvested from its repo.
+    where.push("(project_key = ? OR (project_key = ? AND json_extract(card, '$.origin_repo') = ?))");
+    args.push(filter.project, SHARED_PROJECT_KEY, filter.project);
   }
   if (filter.type !== null) {
     where.push("type = ?");

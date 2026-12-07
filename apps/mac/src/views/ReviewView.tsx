@@ -8,7 +8,7 @@ import { Resizer, savedWidth } from "../components/Resizer.tsx";
 import { Icon, type IconName } from "../components/icons.tsx";
 import { Markdown } from "../components/Markdown.tsx";
 import { Button, Empty, ErrorText } from "../components/ui.tsx";
-import { linkKindLabel, noteTypeLabel, plural, projectColor, projectLabel, relativeTime, sourceLabel, timeAgo } from "../labels.ts";
+import { linkKindLabel, noteTypeLabel, plural, projectColor, relativeTime, sourceLabel, timeAgo } from "../labels.ts";
 import { acceptProposal, draftFromProposal, validateDraft, type ProposalDraft } from "../lib/accept.ts";
 import { batchPayload, formatSource, type HarvestDecision, type HarvestDraft } from "../lib/harvest.ts";
 import { applyBatchStatus, fetchHarvestDrafts, supabaseAcceptApi, updateCapture, type CaptureRow } from "../lib/notes.ts";
@@ -67,7 +67,7 @@ function ignoreKey(event: KeyboardEvent): boolean {
 
 export function ReviewView() {
   const client = useClient();
-  const { captures, projects, addProject, index, notesVersion, reload } = useWorkspace();
+  const { captures, projects, projectName, addProject, index, notesVersion, reload } = useWorkspace();
   const [code, setCode] = useState<HarvestDraft[]>([]);
   const [filter, setFilter] = useState<Filter>("all");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -95,7 +95,6 @@ export function ReviewView() {
   // Real projects in workspace order, then Shared, then no project.
   const projectRank = useMemo(() => new Map(projects.map((p, i) => [p.key, p.key === SHARED_PROJECT_KEY ? 1000 : i])), [projects]);
   const groupRank = (group: string | null) => (group === ATTENTION ? -1 : group === null ? 2000 : (projectRank.get(group) ?? 999));
-  const projectName = (key: string | null) => projects.find((p) => p.key === key)?.title || projectLabel(key);
 
   const all = useMemo((): Item[] => {
     const fromCaptures = captures.flatMap((capture): Item[] => {
@@ -512,6 +511,7 @@ function CaptureSuggestion({
 }
 
 function CodeSuggestion({ draft }: { draft: HarvestDraft }) {
+  const { projectName } = useWorkspace();
   const source = formatSource(draft.source);
   return (
     <>
@@ -529,7 +529,7 @@ function CodeSuggestion({ draft }: { draft: HarvestDraft }) {
           <span className="prop">
             <i className="prop-key">project</i>
             <span className="dot" style={{ background: projectColor(draft.project_key) }} />
-            {projectLabel(draft.project_key)}
+            {projectName(draft.project_key)}
           </span>
         </div>
         <h2 className="suggestion-title">{draft.title}</h2>
