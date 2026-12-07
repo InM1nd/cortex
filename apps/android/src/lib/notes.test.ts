@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { aggregateProjectStats, isOnBoard, type FeedNote } from "./notes";
+import { createMockClient, MockBackend } from "../dev/mockClient";
+import { aggregateProjectStats, fetchFeed, isOnBoard, type FeedNote } from "./notes";
 
 const note = (
   project_key: string | null,
@@ -30,5 +31,26 @@ describe("project stats", () => {
   it("treats only live promotions as on board (the Notes filter rule)", () => {
     const notes = [note("a", "created"), note("a", "failed"), note("a"), note("b", "pending")];
     expect(notes.filter(isOnBoard).map((n) => n.promotion?.status)).toEqual(["created", "pending"]);
+  });
+});
+
+describe("fetchFeed", () => {
+  const filter = { query: "", type: null, includeArchived: false } as const;
+
+  it("adds the Shared notes harvested from the selected project's repo after its own notes", async () => {
+    const client = createMockClient(new MockBackend());
+    const rows = await fetchFeed(client, { ...filter, project: "github.com/inm1nd/jobber" });
+    const shared = rows.filter((n) => n.project_key === "_shared");
+    expect(rows[0]?.project_key).toBe("github.com/inm1nd/jobber");
+    expect(shared.map((n) => n.title)).toEqual(["Exponential backoff with jitter"]);
+    expect(shared[0]?.origin_repo).toBe("github.com/inm1nd/jobber");
+  });
+
+  it("keeps Shared and All views to their own rows", async () => {
+    const client = createMockClient(new MockBackend());
+    const shared = await fetchFeed(client, { ...filter, project: "_shared" });
+    expect(shared.every((n) => n.project_key === "_shared")).toBe(true);
+    const all = await fetchFeed(client, { ...filter, project: null });
+    expect(new Set(all.map((n) => n.id)).size).toBe(all.length);
   });
 });

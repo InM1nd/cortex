@@ -1,3 +1,4 @@
+import { SHARED_PROJECT_KEY } from "@cortex/core";
 import type { AccountCache } from "./account";
 import type { FeedFilter, FeedNote, NoteDetail, ProjectRow } from "./notes";
 import type { LocalCapture, OutboxStore } from "./outboxSync";
@@ -55,6 +56,7 @@ export async function cacheNoteDetail(detail: NoteDetail): Promise<void> {
       updated_at: note.updated_at,
       attachment_count: detail.attachments.length,
       promotion: previous?.promotion ?? null,
+      origin_repo: previous?.origin_repo ?? null,
     },
   });
 }
@@ -69,7 +71,7 @@ export async function searchCachedNotes(filter: FeedFilter): Promise<FeedNote[]>
   return [...notes.values()]
     .map((entry) => entry.card)
     .filter((card) => filter.includeArchived || card.status !== "archived")
-    .filter((card) => filter.project === null || card.project_key === filter.project)
+    .filter((card) => filter.project === null || card.project_key === filter.project || (card.project_key === SHARED_PROJECT_KEY && card.origin_repo === filter.project))
     .filter((card) => filter.type === null || card.type === filter.type)
     .filter((card) => {
       const text = `${card.title} ${card.summary} ${card.tags.join(" ")}`.toLowerCase();

@@ -1,5 +1,5 @@
 import { NoteTypeSchema, SHARED_PROJECT_KEY, type NoteType } from "@cortex/core";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
 import { Icon } from "../components/icons.tsx";
 import { Popover } from "../components/Popover.tsx";
 import { ProjectGlyph } from "../components/ProjectGlyph.tsx";
@@ -86,6 +86,16 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
     return map;
   }, [links]);
 
+  // Search keeps its relevance order; the index already arrives newest first.
+  const sorted = useCallback(
+    (list: NoteIndexRow[]) => {
+      if (sort === "title") return [...list].sort((a, b) => a.title.localeCompare(b.title));
+      if (sort === "links") return [...list].sort((a, b) => (linkCount.get(b.id) ?? 0) - (linkCount.get(a.id) ?? 0));
+      return list;
+    },
+    [sort, linkCount],
+  );
+
   const notes = useMemo((): NoteIndexRow[] => {
     let list: NoteIndexRow[];
     if (!filter.query.trim()) list = index.filter((note) => matchesNoteFilter(note, filter));
@@ -94,11 +104,15 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
       list = searchIds.flatMap((id) => byId.get(id) ?? []);
     } else list = offlineSearch ? localSearch(index, filter) : [];
     if (tag) list = list.filter((note) => note.tags.includes(tag));
-    // Search keeps its relevance order; the index already arrives newest first.
-    if (!filter.query.trim() && sort === "title") list = [...list].sort((a, b) => a.title.localeCompare(b.title));
-    if (!filter.query.trim() && sort === "links") list = [...list].sort((a, b) => (linkCount.get(b.id) ?? 0) - (linkCount.get(a.id) ?? 0));
-    return list;
-  }, [index, filter, searchIds, offlineSearch, tag, sort, linkCount]);
+    return filter.query.trim() ? list : sorted(list);
+  }, [index, filter, searchIds, offlineSearch, tag, sorted]);
+
+  // A project also lists the Shared notes harvested from its repo (not while searching: search is per project).
+  const fromShared = useMemo((): NoteIndexRow[] => {
+    if (!project || project === SHARED_PROJECT_KEY || filter.query.trim()) return [];
+    const sharedFilter = { ...filter, project: SHARED_PROJECT_KEY };
+    return sorted(index.filter((note) => note.origin_repo === project && matchesNoteFilter(note, sharedFilter) && (!tag || note.tags.includes(tag))));
+  }, [index, project, filter, tag, sorted]);
 
   const typeCounts = useMemo(() => {
     const map = new Map<NoteType, number>();
@@ -148,7 +162,7 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
 
   // Search results keep rank order; a plain list is grouped as chosen.
   // Pinned notes sit in their own group on top (not while searching: rank order wins there).
-  const groups = useMemo((): { key: string; pinned?: boolean; project?: string | null; type?: NoteType; notes: NoteIndexRow[] }[] => {
+  const groups = useMemo((): { key: string; title?: string; pinned?: boolean; project?: string | null; type?: NoteType; notes: NoteIndexRow[] }[] => {
     const searching = Boolean(query.trim());
     const pinnedSet = new Set(searching ? [] : pins);
     const byId = new Map(notes.map((n) => [n.id, n]));
@@ -158,9 +172,11 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
       searching ? "none" : grouping,
       { projectOrder: [...otherProjects.map((p) => p.key), SHARED_PROJECT_KEY], typeOrder: NoteTypeSchema.options },
     );
-    if (pinned.length === 0) return rest;
-    return [{ key: "Pinned", pinned: true, notes: pinned }, ...rest.map((g) => (g.key === "all" ? { ...g, key: "Notes" } : g))];
-  }, [notes, query, grouping, projects, pins]);
+    const shared = fromShared.length > 0 ? [{ key: "from-shared", title: "From this project in Shared", project: SHARED_PROJECT_KEY, notes: fromShared }] : [];
+    // With a second group the plain "all" list needs a heading too.
+    const named = pinned.length > 0 || shared.length > 0 ? rest.map((g) => (g.key === "all" ? { ...g, key: "Notes" } : g)) : rest;
+    return [...(pinned.length > 0 ? [{ key: "Pinned", pinned: true, notes: pinned }] : []), ...named, ...shared];
+  }, [notes, fromShared, query, grouping, projects, pins]);
   const order = useMemo(() => groups.flatMap((g) => g.notes.map((n) => n.id)), [groups]);
 
   // ⌘-click toggles a note in the selection, ⇧-click selects a range; a plain click just opens it.
@@ -182,7 +198,7 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
       setAnchor(id);
     }
   };
-  const selectedNotes = notes.filter((n) => selection.has(n.id));
+  const selectedNotes = [...notes, ...fromShared].filter((n) => selection.has(n.id));
   const bulk = async (action: () => Promise<void>) => {
     setBulkBusy(true);
     setError(null);
@@ -216,7 +232,7 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
             <ErrorText>{error}</ErrorText>
           </div>
           <div className="notes-view">
-            <span className="grow truncate">{plural(notes.length, "note")}</span>
+            <span className="grow truncate">{plural(notes.length + fromShared.length, "note")}</span>
             <Popover
               title="Filter notes"
               align="start"
@@ -301,7 +317,7 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
               {query.trim() && <p className="popover-hint">Search results are sorted by relevance.</p>}
             </Popover>
           </div>
-          {notes.length === 0 ? (
+          {notes.length + fromShared.length === 0 ? (
             <Empty>{query ? `No notes match “${query}”.` : "No notes here yet. Press ⌘N to write one."}</Empty>
           ) : (
             <div className="note-items">
@@ -311,7 +327,7 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
                     <div className="list-group">
                         {group.pinned && <Icon name="pin" />}
                         {group.project !== undefined && <ProjectGlyph projectKey={group.project} />}
-                        <span className="grow truncate">{group.type ? noteTypeLabel[group.type] : group.project !== undefined ? projectName(group.project) : group.key}</span>
+                        <span className="grow truncate">{group.title ?? (group.type ? noteTypeLabel[group.type] : group.project !== undefined ? projectName(group.project) : group.key)}</span>
                         <small>{group.notes.length}</small>
                       </div>
                   )}
@@ -344,6 +360,9 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
                       <span className="note-item-meta">
                         <span>{noteTypeLabel[note.type]}</span>
                         {grouping !== "project" && <span>{projectName(note.project_key)}</span>}
+                        {note.project_key === SHARED_PROJECT_KEY && note.origin_repo && note.origin_repo !== project && (
+                          <span className="note-item-from">from {projectName(note.origin_repo)}</span>
+                        )}
                         {note.tags.slice(0, 3).map((tag) => (
                           <span key={tag} className="note-item-tag">
                             #{tag}

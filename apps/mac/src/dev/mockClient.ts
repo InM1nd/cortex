@@ -129,6 +129,15 @@ function proposalFor(text: string) {
   };
 }
 
+/** Rows come back whole; only PostgREST JSON aliases like `origin_repo:source->>repo_key` need adding. */
+function withAliases(row: Row, columns: string): Row {
+  for (const [, alias = "", column = "", key = ""] of columns.matchAll(/(\w+):(\w+)->>(\w+)/g)) {
+    const value = (row[column] as Row | null | undefined)?.[key];
+    row[alias] = value === undefined || value === null ? null : String(value);
+  }
+  return row;
+}
+
 class Query implements PromiseLike<Result> {
   private filters: ((row: Row) => boolean)[] = [];
   private op: "select" | "insert" | "update" | "upsert" | "delete" = "select";
@@ -141,13 +150,15 @@ class Query implements PromiseLike<Result> {
   private mode: "many" | "single" | "maybe" = "many";
   private head = false;
   private counted = false;
+  private columns = "";
 
   constructor(
     private db: MockDb,
     private table: string,
   ) {}
 
-  select(_columns?: string, options?: { count?: string; head?: boolean }) {
+  select(columns = "", options?: { count?: string; head?: boolean }) {
+    this.columns = columns;
     this.head = options?.head === true;
     this.counted = options?.count !== undefined;
     return this;
@@ -251,7 +262,7 @@ class Query implements PromiseLike<Result> {
       const { col, asc } = this.sort;
       rows = [...rows].sort((a, b) => String(a[col] ?? "").localeCompare(String(b[col] ?? "")) * (asc ? 1 : -1));
     }
-    rows = rows.slice(0, this.max).map(clone);
+    rows = rows.slice(0, this.max).map((row) => withAliases(clone(row), this.columns));
     const count = this.counted ? rows.length : null;
     if (this.mode === "many") return { data: rows, error: null, count };
     if (rows.length === 1) return { data: rows[0], error: null, count };

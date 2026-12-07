@@ -38,6 +38,8 @@ export interface FeedNote {
   updated_at: string;
   attachment_count: number;
   promotion: { status: PromotionStatus; card_status: string | null } | null;
+  /** `source->>repo_key`: the repo a harvested note came from (a Shared note's home project). Absent in older caches. */
+  origin_repo?: string | null;
 }
 
 export type NoteRow = Omit<Tables<"notes">, "fts" | "embedding">;
@@ -73,7 +75,7 @@ export type CaptureRow = Pick<
 const NOTE_COLUMNS =
   "id, owner_id, project_key, slug, type, title, summary, body_md, tags, status, origin, capture_id, source, stale, dedupe_key, content_hash, token_estimate, version, created_at, updated_at";
 const FEED_COLUMNS =
-  "id, project_key, slug, type, title, summary, status, stale, token_estimate, tags, updated_at, attachments(count), promotions(status, card_status, created_at)";
+  "id, project_key, slug, type, title, summary, status, stale, token_estimate, tags, updated_at, origin_repo:source->>repo_key, attachments(count), promotions(status, card_status, created_at)";
 
 const ACTIVE_STATUSES: NoteStatus[] = ["inbox", "proposed", "draft", "active"];
 
@@ -95,6 +97,7 @@ interface FeedRowRaw {
   token_estimate: number;
   tags: string[];
   updated_at: string;
+  origin_repo: string | null;
   attachments: { count: number }[];
   promotions: { status: PromotionStatus; card_status: string | null; created_at: string }[];
 }
@@ -139,11 +142,17 @@ export async function fetchFeed(client: CortexClient, filter: FeedFilter): Promi
     return ids.flatMap((id) => byId.get(id) ?? []);
   }
 
-  let request = client.from("notes").select(FEED_COLUMNS).in("status", statuses);
-  if (filter.project !== null) request = request.eq("project_key", filter.project);
-  if (filter.type !== null) request = request.eq("type", filter.type);
-  const rows = check(await request.order("updated_at", { ascending: false }).limit(100));
-  return rows.map(toFeedNote);
+  const list = async (projectKey: string | null, originRepo?: string) => {
+    let request = client.from("notes").select(FEED_COLUMNS).in("status", statuses);
+    if (projectKey !== null) request = request.eq("project_key", projectKey);
+    if (originRepo !== undefined) request = request.eq("source->>repo_key", originRepo);
+    if (filter.type !== null) request = request.eq("type", filter.type);
+    return check(await request.order("updated_at", { ascending: false }).limit(100)).map(toFeedNote);
+  };
+  // A real project also brings the Shared notes harvested from its repo; the screen shows them in their own section.
+  const fromShared = filter.project !== null && filter.project !== SHARED_PROJECT_KEY;
+  const [own, shared] = await Promise.all([list(filter.project), fromShared ? list(SHARED_PROJECT_KEY, filter.project ?? "") : []]);
+  return [...own, ...shared];
 }
 
 /** Board statuses: a failed promotion never reached the Tandem board. */
