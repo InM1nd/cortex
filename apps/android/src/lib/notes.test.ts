@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createMockClient, MockBackend } from "../dev/mockClient";
-import { aggregateProjectStats, fetchFeed, isOnBoard, type FeedNote } from "./notes";
+import { aggregateProjectStats, FEED_LIMIT, fetchFeed, fetchPages, isOnBoard, type FeedNote } from "./notes";
 
 const note = (
   project_key: string | null,
@@ -52,5 +52,28 @@ describe("fetchFeed", () => {
     expect(shared.every((n) => n.project_key === "_shared")).toBe(true);
     const all = await fetchFeed(client, { ...filter, project: null });
     expect(new Set(all.map((n) => n.id)).size).toBe(all.length);
+  });
+});
+
+describe("fetchPages", () => {
+  const source = Array.from({ length: 141 }, (_, i) => i);
+  const pager = (calls: [number, number][]) => (from: number, to: number) => {
+    calls.push([from, to]);
+    return Promise.resolve({ data: source.slice(from, to + 1), error: null });
+  };
+
+  it("loads every row past one server page (141 notes, not 100)", async () => {
+    const calls: [number, number][] = [];
+    expect(await fetchPages(pager(calls), 100)).toEqual(source);
+    expect(calls).toEqual([
+      [0, 99],
+      [100, 199],
+    ]);
+  });
+
+  it("stops at FEED_LIMIT and surfaces errors", async () => {
+    const endless = (from: number, to: number) => Promise.resolve({ data: Array.from({ length: to - from + 1 }, () => 0), error: null });
+    expect(await fetchPages(endless)).toHaveLength(FEED_LIMIT);
+    await expect(fetchPages(() => Promise.resolve({ data: null, error: { message: "boom" } }))).rejects.toThrow("boom");
   });
 });

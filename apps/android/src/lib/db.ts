@@ -2,7 +2,7 @@ import * as SQLite from "expo-sqlite";
 import { SHARED_PROJECT_KEY } from "@cortex/core";
 import { captureToRow, rowToCapture, type OutboxRow, type OutboxStore } from "./outboxSync";
 import type { AccountCache } from "./account";
-import type { FeedFilter, FeedNote, NoteDetail, ProjectRow } from "./notes";
+import { FEED_LIMIT, type FeedFilter, type FeedNote, type NoteDetail, type ProjectRow } from "./notes";
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -56,7 +56,7 @@ DROP TABLE IF EXISTS cached_notes;
 DROP TABLE IF EXISTS cached_projects;
 `;
 
-const CACHE_LIMIT = 500;
+const CACHE_LIMIT = FEED_LIMIT;
 
 let opened: Promise<SQLite.SQLiteDatabase> | null = null;
 
@@ -246,7 +246,7 @@ export async function searchCachedNotes(filter: FeedFilter): Promise<FeedNote[]>
     args.push(like, like, like, like);
   }
   const sql = `SELECT card FROM cached_notes WHERE ${where.join(" AND ")}
-    ORDER BY updated_at DESC LIMIT 100`;
+    ORDER BY updated_at DESC LIMIT ${FEED_LIMIT}`;
   const rows = await db.getAllAsync<{ card: string }>(sql, args);
   return rows.map((row) => JSON.parse(row.card) as FeedNote);
 }

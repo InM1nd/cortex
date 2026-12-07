@@ -201,6 +201,10 @@ export function seedTables(now = Date.now()): DemoTables {
     { from_id: id(103), to_id: id(101), kind: "implements" as const },
     { from_id: id(106), to_id: id(101), kind: "relates" as const },
     { from_id: id(102), to_id: id(105), kind: "derived_from" as const },
+    { from_id: id(101), to_id: id(104), kind: "supersedes" as const },
+    { from_id: id(107), to_id: id(101), kind: "derived_from" as const },
+    { from_id: id(101), to_id: id(108), kind: "relates" as const },
+    { from_id: id(109), to_id: id(101), kind: "duplicates" as const },
   ].map((l) => ({ ...l, owner_id, created_by: "llm" as const, confirmed: true, reason: null, created_at: ago(60) }));
 
   const promotions: Tables<"promotions">[] = [

@@ -393,12 +393,14 @@ export function OptionRow({
   selected,
   onPress,
   leading,
+  count,
 }: {
   label: string;
   icon?: IconName;
   selected: boolean;
   onPress: () => void;
   leading?: ReactNode;
+  count?: number;
 }) {
   const { colors } = useTheme();
   const styles = useStyles();
@@ -411,6 +413,7 @@ export function OptionRow({
     >
       {leading ?? (icon ? <Feather name={icon} size={15} color={selected ? colors.text : colors.textMuted} /> : null)}
       <Text style={[styles.optionText, selected && { color: colors.text, fontWeight: "600" }]}>{label}</Text>
+      {count !== undefined ? <Text style={styles.optionCount}>{count}</Text> : null}
       {selected ? <Feather name="check" size={16} color={colors.accent} /> : null}
     </Pressable>
   );
@@ -522,8 +525,8 @@ const useStyles = makeStyles((colors, font) => ({
   propertyRow: { flexDirection: "row", alignItems: "flex-start", minHeight: 19 },
   propertyKey: { ...font.monoSm, width: 74, lineHeight: 19 },
   propertyValue: { flex: 1, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, minHeight: 19 },
-  propertyText: { fontSize: 13, lineHeight: 19, color: colors.textSoft },
-  tags: { fontFamily: monoFamily, fontSize: 12, lineHeight: 19, color: colors.warning },
+  propertyText: { flexShrink: 1, fontSize: 13, lineHeight: 19, color: colors.textSoft },
+  tags: { flexShrink: 1, fontFamily: monoFamily, fontSize: 12, lineHeight: 19, color: colors.warning },
   settingsGroup: { gap: space.sm },
   settingsHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 2 },
   settingsCard: {
@@ -560,4 +563,5 @@ const useStyles = makeStyles((colors, font) => ({
   },
   option: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 44, paddingHorizontal: 4, borderRadius: radius.sm },
   optionText: { flex: 1, fontSize: 14.5, color: colors.textSoft },
+  optionCount: { fontFamily: monoFamily, fontSize: 12, color: colors.textFaint, fontVariant: ["tabular-nums"] },
 }));

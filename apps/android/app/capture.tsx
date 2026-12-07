@@ -3,7 +3,8 @@ import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
 import { Redirect, Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
-import { ActivityIndicator, BackHandler, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, BackHandler, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BrandMark } from "../src/components/BrandMark";
 import { OutboxBanner } from "../src/components/OutboxBanner";
 import { Button, Dot, Icon, IconButton } from "../src/components/ui";
@@ -70,6 +71,16 @@ function CaptureScreen() {
   const [dictation, setDictation] = useState<Dictation | null>(null);
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const recorder = useVoiceRecorder();
+  const insets = useSafeAreaInsets();
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  useEffect(() => {
+    const shown = Keyboard.addListener("keyboardDidShow", () => setKeyboardOpen(true));
+    const hidden = Keyboard.addListener("keyboardDidHide", () => setKeyboardOpen(false));
+    return () => {
+      shown.remove();
+      hidden.remove();
+    };
+  }, []);
 
   // Leaving with an untranscribed recording queues it as a voice note instead of dropping it.
   const dictationRef = useRef<Dictation | null>(null);
@@ -322,24 +333,32 @@ function CaptureScreen() {
             </View>
           ) : null}
           {notice || error ? (
-            <View style={styles.status}>
+            <View style={styles.status} accessibilityLiveRegion="polite">
               {notice && !error ? (
                 <>
-                  <Dot color={noticeColor} />
+                  <View style={styles.statusDot}>
+                    <Dot color={noticeColor} />
+                  </View>
                   <Text style={[styles.statusText, { color: notice.tone === "success" ? colors.textSoft : noticeColor }]}>{notice.text}</Text>
                 </>
               ) : null}
-              {error ? <Text style={[styles.statusText, { color: colors.danger }]}>{error}</Text> : null}
+              {error ? (
+                <>
+                  <Icon name="alert-circle" size={15} color={colors.danger} />
+                  <Text style={[styles.statusText, { color: colors.danger }]}>{error}</Text>
+                </>
+              ) : null}
             </View>
           ) : null}
         </View>
       </ScrollView>
 
-      <View style={styles.dock}>
+      {/* Above the gesture handle (bottom inset); the keyboard already covers it while open. */}
+      <View style={[styles.dock, { paddingBottom: space.md + (keyboardOpen ? 0 : insets.bottom) }]}>
         {dictation ? (
           <View style={[styles.dictation, dictation.status === "failed" && { borderColor: colors.danger }]} accessibilityLiveRegion="polite">
             {dictation.status === "transcribing" ? (
-              <View style={styles.dictationHead}>
+              <View style={[styles.dictationHead, { alignItems: "center" }]}>
                 <ActivityIndicator size="small" color={colors.accent} />
                 <Text style={styles.dictationText}>Transcribing…</Text>
                 <Text style={styles.hudFormat}>m4a</Text>
@@ -348,14 +367,12 @@ function CaptureScreen() {
               <>
                 <View style={styles.dictationHead}>
                   <Icon name="alert-circle" size={15} color={colors.danger} />
-                  <Text style={[styles.dictationText, { color: colors.textSoft }]} numberOfLines={2}>
-                    {dictation.error}
-                  </Text>
+                  <Text style={[styles.dictationText, { color: colors.textSoft }]}>{dictation.error}</Text>
                 </View>
                 <Text style={styles.dictationHint}>The recording is kept on this phone.</Text>
-                <View style={styles.row}>
+                <View style={styles.wrapRow}>
                   <Button label="Retry" icon="refresh-cw" size="sm" onPress={() => void transcribe(dictation.uri)} />
-                  <Button label="Send as voice note" icon="mic" size="sm" busy={sending} style={styles.flex} onPress={() => void sendVoiceNote(dictation.uri)} />
+                  <Button label="Send as voice note" icon="mic" size="sm" busy={sending} style={styles.grow} onPress={() => void sendVoiceNote(dictation.uri)} />
                   <IconButton icon="trash-2" accessibilityLabel="Discard recording" onPress={discardDictation} />
                 </View>
               </>
@@ -386,8 +403,22 @@ function CaptureScreen() {
         ) : (
           <>
             <View style={styles.row}>
-              <Button label="File" icon="paperclip" onPress={() => void pickDocument()} accessibilityLabel="Attach file" />
-              <Button label="Photo" icon="image" onPress={() => void pickImage()} accessibilityLabel="Attach photo" />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Attach file"
+                onPress={() => void pickDocument()}
+                style={({ pressed }) => [styles.tool, pressed && { backgroundColor: colors.overlay }]}
+              >
+                <Icon name="paperclip" size={19} color={colors.textSoft} />
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Attach photo"
+                onPress={() => void pickImage()}
+                style={({ pressed }) => [styles.tool, pressed && { backgroundColor: colors.overlay }]}
+              >
+                <Icon name="image" size={19} color={colors.textSoft} />
+              </Pressable>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Record voice and transcribe into the note"
@@ -400,19 +431,19 @@ function CaptureScreen() {
                   <Dot color={colors.record} size={10} />
                 </View>
                 <Text style={styles.voiceLabel} numberOfLines={1}>
-                  Record voice
+                  Record
                 </Text>
               </Pressable>
+              <Button
+                label="Send"
+                variant="primary"
+                icon="arrow-up-right"
+                style={[styles.flex, styles.large]}
+                busy={sending}
+                disabled={dictation?.status === "transcribing" || (!text.trim() && files.length === 0)}
+                onPress={() => void sendText()}
+              />
             </View>
-            <Button
-              label="Send"
-              variant="primary"
-              icon="arrow-up-right"
-              style={styles.send}
-              busy={sending}
-              disabled={dictation?.status === "transcribing" || (!text.trim() && files.length === 0)}
-              onPress={() => void sendText()}
-            />
           </>
         )}
       </View>
@@ -469,14 +500,15 @@ const useStyles = makeStyles((colors, font) => ({
   fileSize: { ...font.monoSm },
   status: {
     flexDirection: "row",
-    alignItems: "center",
+    alignItems: "flex-start",
     gap: 8,
     paddingHorizontal: 14,
     paddingVertical: 10,
     borderTopWidth: 1,
     borderTopColor: colors.border,
   },
-  statusText: { flex: 1, fontSize: 12.5 },
+  statusDot: { height: 19, justifyContent: "center" },
+  statusText: { flex: 1, flexShrink: 1, fontSize: 13.5, lineHeight: 19 },
   dock: {
     paddingHorizontal: space.lg,
     paddingTop: space.md,
@@ -486,10 +518,11 @@ const useStyles = makeStyles((colors, font) => ({
     borderTopColor: colors.border,
     backgroundColor: colors.chrome,
   },
-  row: { flexDirection: "row", gap: space.sm },
+  row: { flexDirection: "row", alignItems: "center", gap: space.sm },
+  wrapRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm },
+  grow: { flexGrow: 1 },
   flex: { flex: 1 },
   large: { minHeight: touchLarge },
-  send: { minHeight: 52 },
   dictation: {
     gap: space.sm,
     padding: space.md,
@@ -498,14 +531,25 @@ const useStyles = makeStyles((colors, font) => ({
     borderColor: colors.accentSurface,
     backgroundColor: colors.surface,
   },
-  dictationHead: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 24 },
-  dictationText: { flex: 1, fontSize: 14, fontWeight: "500", color: colors.text },
+  dictationHead: { flexDirection: "row", alignItems: "flex-start", gap: 10, minHeight: 24 },
+  dictationText: { flex: 1, flexShrink: 1, fontSize: 14, lineHeight: 20, fontWeight: "500", color: colors.text },
   dictationHint: { ...font.small },
+  tool: {
+    width: touchLarge,
+    height: touchLarge,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: colors.skin === "desk" ? radius.pill : radius.md,
+    borderWidth: 1,
+    borderColor: colors.input,
+    backgroundColor: colors.surfaceRaised,
+  },
   voice: {
     flex: 1,
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
+    justifyContent: "center",
+    gap: 8,
     minHeight: touchLarge,
     paddingHorizontal: 12,
     borderRadius: colors.skin === "desk" ? radius.pill : radius.md,
@@ -522,7 +566,7 @@ const useStyles = makeStyles((colors, font) => ({
     alignItems: "center",
     justifyContent: "center",
   },
-  voiceLabel: { flex: 1, fontSize: 14.5, fontWeight: "500", color: colors.text },
+  voiceLabel: { fontSize: 14.5, fontWeight: "600", color: colors.text },
   hud: {
     flexDirection: "row",
     alignItems: "center",

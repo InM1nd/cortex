@@ -1,6 +1,6 @@
 import { SHARED_PROJECT_KEY } from "@cortex/core";
 import type { AccountCache } from "./account";
-import type { FeedFilter, FeedNote, NoteDetail, ProjectRow } from "./notes";
+import { FEED_LIMIT, type FeedFilter, type FeedNote, type NoteDetail, type ProjectRow } from "./notes";
 import type { LocalCapture, OutboxStore } from "./outboxSync";
 
 /** Browser preview stand-in for the SQLite outbox + read cache in `db.ts`; lives for the page session. */
@@ -78,7 +78,7 @@ export async function searchCachedNotes(filter: FeedFilter): Promise<FeedNote[]>
       return words.every((word) => text.includes(word));
     })
     .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-    .slice(0, 100);
+    .slice(0, FEED_LIMIT);
 }
 
 export async function cacheProjects(rows: readonly ProjectRow[]): Promise<void> {

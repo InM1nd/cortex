@@ -9,7 +9,8 @@ import { clientRef, getOutboxEngine } from "../lib/outboxRuntime.ts";
 import { micErrorMessage, startRecording, type Recording } from "../lib/recorder.ts";
 import { currentShortcut, prettyShortcut } from "../lib/shortcut.ts";
 import { defaultStore } from "../lib/storage.ts";
-import { createCortexClient } from "../lib/supabase.ts";
+import { createCortexClient, type CortexClient } from "../lib/supabase.ts";
+import { appendDictation, transcribeRecording } from "../lib/transcribe.ts";
 import {
   CAPTURE_OPENED_EVENT,
   OUTBOX_CHANGED_EVENT,
@@ -21,6 +22,9 @@ import {
 } from "../lib/tauriBridge.ts";
 
 const ENTER_SENDS_KEY = "cortex.capture.enterSends";
+
+/** A stopped recording on its way to text; kept until it is text, a voice note, or discarded. */
+type Dictation = { audio: NewFile; status: "transcribing" } | { audio: NewFile; status: "failed"; error: string };
 
 /**
  * Spotlight panel (`capture` window). Needs no network and no live session: it queues into the
@@ -37,8 +41,12 @@ export function CaptureApp() {
   const [recording, setRecording] = useState<Recording | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [enterSends, setEnterSends] = useState(() => defaultStore().getItem(ENTER_SENDS_KEY) !== "0");
+  const [dictation, setDictation] = useState<Dictation | null>(null);
+  const dictationRef = useRef<Dictation | null>(null);
+  dictationRef.current = dictation;
   const textarea = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const ownClient = useRef<CortexClient | null>(null);
 
   useEffect(() => {
     getOutboxEngine().then(setEngine, (e: unknown) => setError(`Local queue unavailable: ${errorMessage(e)}`));
@@ -80,11 +88,22 @@ export function CaptureApp() {
     return () => clearInterval(timer);
   }, [recording]);
 
+  // Leaving with an untranscribed recording queues it as a voice note instead of dropping it.
   const close = useCallback(() => {
     recording?.cancel();
     setRecording(null);
+    const pending = dictationRef.current;
+    const access = captureAccess(null, lastSignedInUserId());
+    if (pending && engine && access.allowed) {
+      dictationRef.current = null;
+      setDictation(null);
+      void engine.enqueue({ kind: "audio", audio: pending.audio, owner_id: access.ownerId }).then(async () => {
+        if (isTauri()) await emitTauriEvent(OUTBOX_CHANGED_EVENT);
+        else void engine.flush();
+      });
+    }
     void hideCaptureWindow();
-  }, [recording]);
+  }, [recording, engine]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -131,19 +150,68 @@ export function CaptureApp() {
     }
   };
 
+  /** The main window owns the shared client; this window (its own JS context in Tauri) reads the same stored session. */
+  const transcribeClient = (): CortexClient | null => {
+    if (clientRef.current) return clientRef.current;
+    if (!ownClient.current) {
+      const config = loadConnection();
+      ownClient.current = config ? createCortexClient(config) : null;
+    }
+    return ownClient.current;
+  };
+
+  const transcribe = async (audio: NewFile) => {
+    const pending: Dictation = { audio, status: "transcribing" };
+    dictationRef.current = pending;
+    setDictation(pending);
+    setError(null);
+    try {
+      const client = transcribeClient();
+      if (!client) throw new Error("Not connected to a server");
+      const transcript = await transcribeRecording(client, audio.bytes, audio.mime);
+      if (dictationRef.current !== pending) return; // closed, sent or discarded meanwhile
+      dictationRef.current = null;
+      setDictation(null);
+      if (transcript) setText((current) => appendDictation(current, transcript));
+      else setError("Nothing to transcribe: no speech heard");
+      setTimeout(() => textarea.current?.focus(), 0);
+    } catch (e) {
+      if (dictationRef.current !== pending) return;
+      setDictation({ audio, status: "failed", error: errorMessage(e) });
+    }
+  };
+
+  /** The previous path: the recording itself becomes an audio capture (transcribed on the server). */
+  const sendVoiceNote = async (audio: NewFile) => {
+    dictationRef.current = null;
+    setDictation(null);
+    await submit(audio);
+  };
+
+  const discardDictation = () => {
+    dictationRef.current = null;
+    setDictation(null);
+    textarea.current?.focus();
+  };
+
+  /** Stop: "text" transcribes into the field, "voice" sends a voice note. */
+  const stopRecording = async (then: "text" | "voice") => {
+    if (!recording) return;
+    const current = recording;
+    setRecording(null);
+    setError(null);
+    try {
+      const audio: NewFile = { name: "voice", mime: current.mime, bytes: await current.stop() };
+      if (then === "voice") await submit(audio);
+      else await transcribe(audio);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
+
   const toggleRecording = async () => {
     setError(null);
-    if (recording) {
-      const current = recording;
-      setRecording(null);
-      try {
-        const bytes = await current.stop();
-        await submit({ name: "voice", mime: current.mime, bytes });
-      } catch (e) {
-        setError(errorMessage(e));
-      }
-      return;
-    }
+    if (recording) return stopRecording("text");
     try {
       setRecording(await startRecording());
     } catch (e) {
@@ -241,6 +309,26 @@ export function CaptureApp() {
         </div>
       )}
 
+      {dictation?.status === "transcribing" && (
+        <p className="capture-dictation" role="status">
+          <span className="dictation-dot" aria-hidden />
+          Transcribing…
+        </p>
+      )}
+      {dictation?.status === "failed" && (
+        <div className="capture-dictation failed" role="alert">
+          <span className="error grow">{dictation.error.replace(/\.?$/, ".")} The recording is kept.</span>
+          <button type="button" className="btn" onClick={() => void transcribe(dictation.audio)}>
+            Retry
+          </button>
+          <button type="button" className="btn" disabled={busy} onClick={() => void sendVoiceNote(dictation.audio)}>
+            Send as voice note
+          </button>
+          <button type="button" className="btn btn-ghost" onClick={discardDictation}>
+            Discard
+          </button>
+        </div>
+      )}
       {error && (
         <p className="error capture-error" role="alert">
           {error}
@@ -251,16 +339,22 @@ export function CaptureApp() {
         <button
           type="button"
           className={`icon-btn mic${recording ? " on" : ""}`}
-          aria-label={recording ? "Stop and send" : "Record a voice note"}
-          title={recording ? "Stop and send" : "Record a voice note"}
+          aria-label={recording ? "Stop and transcribe" : "Dictate"}
+          title={recording ? "Stop and transcribe" : "Dictate: record, then edit the text before sending"}
+          disabled={dictation !== null}
           onClick={() => void toggleRecording()}
         >
           <Icon name={recording ? "stop" : "mic"} />
         </button>
         {recording ? (
-          <button type="button" className="btn btn-ghost" onClick={() => (recording.cancel(), setRecording(null))}>
-            Cancel
-          </button>
+          <>
+            <button type="button" className="btn btn-ghost" onClick={() => (recording.cancel(), setRecording(null))}>
+              Cancel
+            </button>
+            <button type="button" className="btn btn-ghost" title="Skip transcription: send the recording itself" onClick={() => void stopRecording("voice")}>
+              Voice note
+            </button>
+          </>
         ) : (
           <button type="button" className="icon-btn" aria-label="Attach files" title="Attach files (up to 25 MB each)" onClick={() => fileInput.current?.click()}>
             <Icon name="attach" />
@@ -291,10 +385,10 @@ export function CaptureApp() {
         <button
           type="button"
           className="btn btn-primary"
-          disabled={busy || (!recording && !text.trim() && files.length === 0)}
-          onClick={() => void (recording ? toggleRecording() : submit())}
+          disabled={busy || dictation?.status === "transcribing" || (!recording && !text.trim() && files.length === 0)}
+          onClick={() => void (recording ? stopRecording("text") : submit())}
         >
-          {recording ? "Stop & Send" : "Send ⌘↵"}
+          {recording ? "Stop" : "Send ⌘↵"}
         </button>
       </div>
     </div>

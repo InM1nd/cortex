@@ -47,7 +47,7 @@ export default function ProjectsScreen() {
       if (!online) throw new Error("offline");
       next = await fetchProjectStats(client);
     } catch {
-      // shortcut: the cache holds at most the last ~100 synced cards, so offline counts can undercount.
+      // shortcut: the cache holds at most FEED_LIMIT synced cards, so offline counts can undercount past that.
       next = aggregateProjectStats(await searchCachedNotes({ query: "", project: null, type: null, includeArchived: false }));
     }
     if (id === requestId.current) setStats(next);
