@@ -2,6 +2,7 @@ import { NoteTypeSchema, SHARED_PROJECT_KEY, type NoteType } from "@cortex/core"
 import { useFocusEffect, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Pressable, RefreshControl, ScrollView, SectionList, Text, TextInput, View } from "react-native";
+import { CaptureFab, FAB_CLEARANCE } from "../../src/components/CaptureFab";
 import { OutboxBanner } from "../../src/components/OutboxBanner";
 import { ProjectEditor } from "../../src/components/ProjectEditor";
 import { ProjectGlyph } from "../../src/components/ProjectGlyph";
@@ -15,6 +16,7 @@ import { useApp, useClient } from "../../src/state/app";
 import { makeStyles, useTheme } from "../../src/state/uiStyle";
 import { useWorkspace } from "../../src/state/workspace";
 import { monoFamily, radius, space, toneColor, type NotesDensity, type NotesGrouping } from "../../src/theme";
+import { HorizontalScroll } from "../../src/components/HorizontalScroll";
 
 type Sort = "edited" | "title";
 
@@ -142,13 +144,14 @@ export default function FeedScreen() {
           accessibilityLabel="New note"
           disabled={creating}
           onPress={() => void newNote()}
-          style={({ pressed }) => [styles.newButton, pressed && { backgroundColor: colors.accentHover }, creating && { opacity: 0.5 }]}
+          style={({ pressed }) => [styles.newButton, pressed && { backgroundColor: colors.overlay }, creating && { opacity: 0.5 }]}
         >
-          <Icon name="plus" size={18} color={colors.accentText} />
+          {/* Neutral: the accent `+` (CaptureFab) is the one primary action on this screen. */}
+          <Icon name="file-plus" size={17} color={colors.textSoft} />
         </Pressable>
       </View>
       {error ? <ErrorText>{error}</ErrorText> : null}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips} keyboardShouldPersistTaps="handled">
+      <HorizontalScroll contentContainerStyle={styles.chips}>
         <Chip label="All" selected={project === null} onPress={() => setProject(null)} />
         <Chip
           label="Shared"
@@ -172,14 +175,14 @@ export default function FeedScreen() {
           <Chip label="Edit" icon="edit-2" color={colors.textSoft} onPress={() => setEditingProject(selectedProject)} />
         ) : null}
         <Chip label="Project" icon="plus" color={colors.textSoft} onPress={() => setAdding(true)} />
-      </ScrollView>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips} keyboardShouldPersistTaps="handled">
+      </HorizontalScroll>
+      <HorizontalScroll contentContainerStyle={styles.chips}>
         <Chip label="Archive" icon="archive" selected={includeArchived} onPress={() => setIncludeArchived((v) => !v)} />
         <Chip label="Any type" selected={type === null} onPress={() => setType(null)} />
         {NoteTypeSchema.options.map((t) => (
           <Chip key={t} label={noteTypeLabel[t]} selected={type === t} onPress={() => setType(type === t ? null : t)} />
         ))}
-      </ScrollView>
+      </HorizontalScroll>
       {offline ? (
         <View style={styles.offline}>
           <Icon name="cloud-off" size={12} color={colors.warning} />
@@ -208,7 +211,7 @@ export default function FeedScreen() {
     <>
       <SectionList
         style={{ backgroundColor: colors.bg }}
-        contentContainerStyle={{ paddingBottom: space.xxl }}
+        contentContainerStyle={{ paddingBottom: FAB_CLEARANCE }}
         sections={sections}
         keyExtractor={(item) => item.id}
         ListHeaderComponent={header}
@@ -231,6 +234,7 @@ export default function FeedScreen() {
           <NoteRow note={item} density={density} onPress={() => router.push({ pathname: "/note/[id]", params: { id: item.id } })} />
         )}
       />
+      <CaptureFab />
       <AddProjectModal visible={adding} onClose={() => setAdding(false)} />
       <ProjectEditor project={editingProject} onClose={() => setEditingProject(null)} />
       <Sheet visible={menu} onClose={() => setMenu(false)}>
@@ -319,7 +323,16 @@ function NoteRow({ note, density, onPress }: { note: FeedNote; density: NotesDen
 }
 
 const useStyles = makeStyles((colors, font) => ({
-  newButton: { width: 40, height: 40, borderRadius: radius.sm, backgroundColor: colors.accent, alignItems: "center", justifyContent: "center" },
+  newButton: {
+    width: 40,
+    height: 40,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.input,
+    backgroundColor: colors.surfaceRaised,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   viewBar: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.sm, marginTop: 2 },
   count: { ...font.mono, color: colors.textMuted },
   viewPill: {

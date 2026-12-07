@@ -24,6 +24,21 @@ const VIEWS: { value: View_; label: string }[] = [
 
 const noop = () => () => undefined;
 
+const PHONE_ID = "cortex-phone";
+/** Touch phones show no scrollbar chrome; hide desktop (Windows) scrollbars inside the frame and its sheets (modal portals) only. */
+const PHONE_SCOPE = `#${PHONE_ID}, #${PHONE_ID} *, [aria-modal="true"], [aria-modal="true"] *`;
+const PHONE_CSS = `:is(${PHONE_SCOPE}) { scrollbar-width: none; -ms-overflow-style: none; }
+:is(${PHONE_SCOPE})::-webkit-scrollbar { display: none; width: 0; height: 0; }`;
+
+function usePhoneScrollbarCss() {
+  useEffect(() => {
+    const style = document.createElement("style");
+    style.textContent = PHONE_CSS;
+    document.head.appendChild(style);
+    return () => style.remove();
+  }, []);
+}
+
 /**
  * Browser preview shell: on desktop widths the app runs inside a 390×844 phone frame with a
  * Console dev bar (network scenarios, quick views, reset). On phone-width browsers it is invisible.
@@ -34,6 +49,7 @@ export function WebPreviewFrame({ children }: { children: ReactNode }) {
   const phoneRef = useRef<ComponentRef<typeof View>>(null);
   const styles = useStyles();
   const phoneHeight = Math.min(PHONE.height, Math.max(560, height - 48));
+  usePhoneScrollbarCss();
 
   useEffect(() => {
     if (!framed) {
@@ -51,7 +67,7 @@ export function WebPreviewFrame({ children }: { children: ReactNode }) {
     <View style={styles.backdrop}>
       <View style={styles.stage}>
         <DevBar />
-        <View ref={phoneRef} style={[styles.phone, { height: phoneHeight }]}>
+        <View ref={phoneRef} nativeID={PHONE_ID} style={[styles.phone, { height: phoneHeight }]}>
           {children}
           <WidgetOverlay />
         </View>
@@ -199,7 +215,7 @@ function WidgetOverlay() {
 
   const open = (mode: "voice" | "text") => {
     setView("app");
-    router.navigate({ pathname: "/", params: { mode } });
+    router.navigate({ pathname: "/capture", params: { mode } });
   };
 
   return (

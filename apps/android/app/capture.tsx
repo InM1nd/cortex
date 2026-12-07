@@ -1,20 +1,21 @@
 import { MAX_ATTACHMENT_BYTES } from "@cortex/core";
 import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { Redirect, Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
-import { KeyboardAvoidingView, Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import { OutboxBanner } from "../../src/components/OutboxBanner";
-import { Button, Dot, Icon } from "../../src/components/ui";
-import { formatBytes, plural } from "../../src/labels";
-import { useVoiceRecorder } from "../../src/lib/audioRecorder";
-import { shareToDraft } from "../../src/lib/deepLinks";
-import { fileSize, persistToOutbox } from "../../src/lib/files";
-import { useShareIntentContext } from "../../src/lib/nativeShell";
-import { errorMessage, type NewAttachment } from "../../src/lib/outboxSync";
-import { useApp } from "../../src/state/app";
-import { makeStyles, useTheme } from "../../src/state/uiStyle";
-import { monoFamily, radius, space, touchLarge } from "../../src/theme";
+import { BackHandler, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { BrandMark } from "../src/components/BrandMark";
+import { OutboxBanner } from "../src/components/OutboxBanner";
+import { Button, Dot, Icon, IconButton } from "../src/components/ui";
+import { formatBytes, plural } from "../src/labels";
+import { useVoiceRecorder } from "../src/lib/audioRecorder";
+import { shareToDraft } from "../src/lib/deepLinks";
+import { fileSize, persistToOutbox } from "../src/lib/files";
+import { useShareIntentContext } from "../src/lib/nativeShell";
+import { errorMessage, type NewAttachment } from "../src/lib/outboxSync";
+import { useApp } from "../src/state/app";
+import { makeStyles, useTheme } from "../src/state/uiStyle";
+import { monoFamily, radius, space, touchLarge } from "../src/theme";
 
 async function persistFiles(files: readonly NewAttachment[]): Promise<NewAttachment[]> {
   const stored: NewAttachment[] = [];
@@ -35,7 +36,17 @@ function timer(ms: number): string {
 
 type Notice = { text: string; tone: "success" | "muted" | "warning" };
 
-export default function CaptureScreen() {
+/** Root stack screen (not a tab): opened by the `+` button, widgets, the tile, shortcuts and share intents. */
+export default function CaptureRoute() {
+  const { ready, access } = useApp();
+  const { colors } = useTheme();
+  if (!ready) return <View style={{ flex: 1, backgroundColor: colors.bg }} />;
+  // Same gate as the tabs: an expired session while offline keeps the last user in.
+  if (!access.allowed) return <Redirect href="/login" />;
+  return <CaptureScreen />;
+}
+
+function CaptureScreen() {
   const { colors } = useTheme();
   const styles = useStyles();
   const params = useLocalSearchParams<{ mode?: string; share?: string }>();
@@ -53,6 +64,25 @@ export default function CaptureScreen() {
   const [focused, setFocused] = useState(false);
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const recorder = useVoiceRecorder();
+
+  const close = useCallback(() => {
+    if (recording) void recorder.stop().catch(() => undefined);
+    if (router.canGoBack()) router.back();
+    else router.replace("/inbox");
+  }, [recording, recorder, router]);
+
+  // Opened cold from a widget or shortcut there is nothing underneath: back goes to Inbox, not out of the app.
+  // Subscribed once; the ref sees the latest `close` (the recorder object changes every timer tick).
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useEffect(() => {
+    if (Platform.OS !== "android") return;
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      closeRef.current();
+      return true;
+    });
+    return () => sub.remove();
+  }, []);
 
   const afterSave = useCallback(() => {
     setNotice(online ? { text: "Saved, sending…", tone: "muted" } : { text: "Saved. It will send when you're back online", tone: "warning" });
@@ -176,6 +206,17 @@ export default function CaptureScreen() {
 
   return (
     <KeyboardAvoidingView style={styles.root} behavior="height">
+      <Stack.Screen
+        options={{
+          headerShown: true,
+          headerTitleAlign: "left",
+          headerBackVisible: false,
+          // `×` is the only way out; the web stack header ignores headerBackVisible.
+          headerLeft: () => null,
+          headerTitle: () => <BrandMark section="Capture" />,
+          headerRight: () => <IconButton icon="x" size={36} color={colors.chromeText} accessibilityLabel="Close capture" onPress={close} />,
+        }}
+      />
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <OutboxBanner />
         <View style={[styles.panel, (focused || recording) && { borderColor: colors.accent }]}>

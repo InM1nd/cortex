@@ -11,15 +11,33 @@ import { useWorkspace } from "../../src/state/workspace";
 import { useTheme } from "../../src/state/uiStyle";
 import { monoFamily, type Palette } from "../../src/theme";
 
+/** Inbox is the tab history root, so Android back from Notes/Settings returns to Inbox and back from Inbox exits. */
+export const unstable_settings = { initialRouteName: "inbox" };
+
 type IconName = ComponentProps<typeof Feather>["name"];
 
-/** Feather glyph with a 2px accent indicator above the active tab. */
-function icon(name: IconName, colors: Palette) {
+/** Feather glyph with a 2px accent indicator above the active tab and an optional status dot. */
+function icon(name: IconName, colors: Palette, dot?: string) {
   return function TabIcon({ color, focused }: { color: ColorValue; focused: boolean }) {
     return (
       <View style={{ alignItems: "center" }}>
         <View style={{ position: "absolute", top: -9, width: 20, height: 2, backgroundColor: focused ? colors.accent : "transparent" }} />
         <Feather name={name} color={typeof color === "string" ? color : colors.textMuted} size={19} />
+        {dot ? (
+          <View
+            style={{
+              position: "absolute",
+              top: -2,
+              right: -5,
+              width: 8,
+              height: 8,
+              borderRadius: 4,
+              backgroundColor: dot,
+              borderWidth: 1.5,
+              borderColor: colors.chrome,
+            }}
+          />
+        ) : null}
       </View>
     );
   };
@@ -45,8 +63,10 @@ export default function TabsLayout() {
   const chromeHeader = useChromeHeader();
   useQuickActionRouting();
 
+  const failedOutboxCount = outbox.filter((item) => item.state === "failed").length;
+
   useEffect(() => {
-    if (hasShareIntent) router.navigate("/");
+    if (hasShareIntent) router.navigate("/capture?share=1");
   }, [hasShareIntent, router]);
 
   if (!ready) return <View style={{ flex: 1, backgroundColor: colors.bg }} />;
@@ -70,14 +90,6 @@ export default function TabsLayout() {
       }}
     >
       <Tabs.Screen
-        name="index"
-        options={{
-          title: "Capture",
-          tabBarIcon: icon("mic", colors),
-          ...(outbox.length > 0 ? { tabBarBadge: outbox.length } : {}),
-        }}
-      />
-      <Tabs.Screen
         name="inbox"
         options={{
           title: "Inbox",
@@ -86,7 +98,12 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen name="feed" options={{ title: "Notes", tabBarIcon: icon("file-text", colors) }} />
-      <Tabs.Screen name="settings" options={{ title: "Settings", tabBarIcon: icon("settings", colors) }} />
+      <Tabs.Screen
+        name="settings"
+        options={{ title: "Settings", tabBarIcon: icon("settings", colors, failedOutboxCount > 0 ? colors.danger : undefined) }}
+      />
+      {/* `/` only redirects to Inbox (or Capture for legacy `?mode=` links); Capture itself is a root stack screen. */}
+      <Tabs.Screen name="index" options={{ href: null }} />
     </Tabs>
   );
 }

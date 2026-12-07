@@ -2,11 +2,13 @@ import { MAX_NOTE_BYTES, MAX_SUMMARY_CHARS, NoteTypeSchema, TriageResultSchema, 
 import { useFocusEffect, useRouter } from "expo-router";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Pressable, RefreshControl, ScrollView, Text, View } from "react-native";
+import { CaptureFab, FAB_CLEARANCE } from "../../src/components/CaptureFab";
 import { Markdown } from "../../src/components/Markdown";
 import { OutboxBanner } from "../../src/components/OutboxBanner";
 import { ProjectGlyph } from "../../src/components/ProjectGlyph";
 import { ProjectPicker } from "../../src/components/ProjectPicker";
 import {
+  Badge,
   Button,
   Chip,
   Dot,
@@ -14,7 +16,6 @@ import {
   ErrorText,
   Field,
   Icon,
-  IconButton,
   PropertyRow,
   PropertyTable,
   Segmented,
@@ -37,6 +38,7 @@ import { useClient } from "../../src/state/app";
 import { makeStyles, useTheme } from "../../src/state/uiStyle";
 import { useWorkspace } from "../../src/state/workspace";
 import { monoFamily, radius, space } from "../../src/theme";
+import { HorizontalScroll } from "../../src/components/HorizontalScroll";
 
 const PROCESSING = new Set(["queued", "transcribing", "triaging"]);
 
@@ -66,8 +68,7 @@ export default function InboxScreen() {
   const [handled, setHandled] = useState<ReadonlySet<string>>(new Set());
   const [editing, setEditing] = useState<ReadonlySet<string>>(new Set());
   const [refreshing, setRefreshing] = useState(false);
-  /** Cards mode: position in the queue. List mode: the capture opened from the list. */
-  const [index, setIndex] = useState(0);
+  /** List mode: the capture opened from the list. */
   const [openId, setOpenId] = useState<string | null>(null);
 
   useFocusEffect(
@@ -101,7 +102,6 @@ export default function InboxScreen() {
   const processing = visible.filter((c) => PROCESSING.has(c.status));
   // Failed first (they need a decision), then ready-for-review, newest first within each.
   const queue = [...visible.filter((c) => c.status === "failed"), ...visible.filter((c) => c.status === "proposed")];
-  const position = Math.min(index, Math.max(0, queue.length - 1));
   const opened = reviewLayout === "list" && openId ? queue.find((c) => c.id === openId) : undefined;
 
   const toggleEditing = (id: string) =>
@@ -112,9 +112,10 @@ export default function InboxScreen() {
       return next;
     });
 
-  const card = (item: CaptureRow) => (
+  const card = (item: CaptureRow, defaultExpanded = false) => (
     <CaptureCard
       key={item.id}
+      defaultExpanded={defaultExpanded}
       capture={item}
       drafts={draftsFor(item)}
       projects={projects}
@@ -135,51 +136,8 @@ export default function InboxScreen() {
   if (queue.length === 0) {
     body = processing.length === 0 ? <Empty icon="inbox" title="Inbox zero" hint="New captures show up here once they're sorted" /> : null;
   } else if (reviewLayout === "cards") {
-    const current = queue[position]!;
-    const next = queue[position + 1];
-    const remaining = queue.length - position;
-    body = (
-      <View>
-        <View style={[styles.stack, { paddingBottom: remaining > 2 ? 12 : remaining > 1 ? 6 : 0 }]}>
-          {remaining > 2 ? <View style={[styles.ghost, styles.ghostBack]} /> : null}
-          {remaining > 1 ? <View style={[styles.ghost, styles.ghostMid]} /> : null}
-          <View style={styles.front}>{card(current)}</View>
-        </View>
-        <View style={styles.pager}>
-          <IconButton
-            icon="chevron-left"
-            size={40}
-            color={position > 0 ? colors.text : colors.textFaint}
-            accessibilityLabel="Previous capture"
-            onPress={() => setIndex(Math.max(0, position - 1))}
-          />
-          <Pressable
-            accessibilityRole="button"
-            disabled={!next}
-            onPress={() => setIndex(position + 1)}
-            style={({ pressed }) => [styles.nextPreview, pressed && { backgroundColor: colors.rowHover }]}
-          >
-            {next ? (
-              <>
-                <Text style={styles.nextLabel}>NEXT</Text>
-                <Text style={styles.nextTitle} numberOfLines={1}>
-                  {captureTitle(next, draftsFor(next))}
-                </Text>
-              </>
-            ) : (
-              <Text style={styles.nextLabel}>LAST IN QUEUE</Text>
-            )}
-          </Pressable>
-          <IconButton
-            icon="chevron-right"
-            size={40}
-            color={next ? colors.text : colors.textFaint}
-            accessibilityLabel="Next capture"
-            onPress={() => setIndex(Math.min(queue.length - 1, position + 1))}
-          />
-        </View>
-      </View>
-    );
+    // Every pending capture stays visible: scan the stream, expand one for details, act in one tap.
+    body = <View style={{ gap: 10 }}>{queue.map((item) => card(item))}</View>;
   } else if (opened) {
     const at = queue.indexOf(opened);
     body = (
@@ -191,7 +149,7 @@ export default function InboxScreen() {
             {at + 1} / {queue.length}
           </Text>
         </Pressable>
-        {card(opened)}
+        {card(opened, true)}
       </View>
     );
   } else {
@@ -211,7 +169,7 @@ export default function InboxScreen() {
           onChange={(value) => setUiStyle({ reviewLayout: value })}
         />
         <Text style={styles.counter} accessibilityLabel="Review progress">
-          {queue.length === 0 ? "0" : reviewLayout === "cards" ? `${position + 1} / ${queue.length}` : plural(queue.length, "item")}
+          {queue.length === 0 ? "0" : plural(queue.length, "item")}
         </Text>
       </View>
       <ScrollView
@@ -233,6 +191,7 @@ export default function InboxScreen() {
           </Text>
         </View>
       ) : null}
+      <CaptureFab bottom={processing.length > 0 ? 52 : 16} />
     </View>
   );
 }
@@ -315,6 +274,7 @@ function ReviewList({
 
 function CaptureCard({
   capture,
+  defaultExpanded,
   drafts,
   projects,
   editing,
@@ -323,6 +283,7 @@ function CaptureCard({
   onDone,
 }: {
   capture: CaptureRow;
+  defaultExpanded: boolean;
   drafts: ProposalDraft[] | null;
   projects: readonly ProjectRow[];
   editing: boolean;
@@ -336,6 +297,7 @@ function CaptureCard({
   const styles = useStyles();
   const [busy, setBusy] = useState<"accept" | "promote" | "discard" | "retry" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const source = capture.transcript ?? capture.raw_text ?? "";
   const origin = `${sourceLabel[capture.source]}${capture.kind === "audio" ? " · voice" : ""}`;
 
@@ -407,72 +369,174 @@ function CaptureCard({
     );
   }
 
+  const lead = drafts?.[0];
+  const multiple = drafts !== null && drafts.length > 1;
+  const summary = lead ? lead.summary.trim() : source.trim();
+  const tags = lead?.tags ?? [];
+  const open = expanded || editing;
+
   return (
     <View style={styles.card}>
-      <View style={styles.origin}>
-        <Icon name={capture.kind === "audio" ? "mic" : SOURCE_ICON[capture.source]} size={13} color={colors.textMuted} />
-        <Text style={styles.originText}>{origin}</Text>
-        <Text style={styles.time}>{relativeTime(capture.created_at)}</Text>
-      </View>
-      {source ? (
-        <View style={styles.quote}>
-          <Text style={styles.quoteText} numberOfLines={3}>
-            {source}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        accessibilityHint={open ? "Collapse details" : "Show details"}
+        onPress={() => setExpanded(!expanded)}
+        style={({ pressed }) => [styles.cardBody, pressed && { backgroundColor: colors.rowHover }]}
+      >
+        <View style={styles.meta}>
+          {lead ? (
+            <>
+              <ProjectGlyph projectKey={lead.project_key} size={13} />
+              <Text style={styles.metaProject} numberOfLines={1}>
+                {projectLabel(lead.project_key)}
+              </Text>
+              <Badge label={noteTypeLabel[lead.type]} />
+            </>
+          ) : (
+            <Text style={styles.metaProject}>Unsorted</Text>
+          )}
+          <View style={styles.flex} />
+          {multiple ? <Text style={styles.splitPill}>{plural(drafts.length, "note")}</Text> : null}
+          <Icon name={capture.kind === "audio" ? "mic" : SOURCE_ICON[capture.source]} size={12} color={colors.textFaint} />
+          <Text style={styles.time} accessibilityLabel={origin}>
+            {relativeTime(capture.created_at)}
           </Text>
+        </View>
+        <View style={styles.headline}>
+          <View style={{ flex: 1, gap: 4 }}>
+            <Text style={styles.cardTitle} numberOfLines={2}>
+              {captureTitle(capture, drafts)}
+            </Text>
+            {summary ? (
+              <Text style={styles.cardSummary} numberOfLines={open ? undefined : 2}>
+                {summary}
+              </Text>
+            ) : null}
+            {tags.length > 0 ? (
+              <Text style={styles.cardTags} numberOfLines={1}>
+                {tags.map((tag) => `#${tag}`).join(" ")}
+              </Text>
+            ) : null}
+          </View>
+          <Icon name={open ? "chevron-up" : "chevron-down"} size={16} color={colors.textFaint} />
+        </View>
+      </Pressable>
+
+      {open ? (
+        <View style={styles.details}>
+          {source ? (
+            <View style={styles.quote}>
+              <Text style={styles.quoteText}>{source}</Text>
+            </View>
+          ) : null}
+          {drafts ? (
+            drafts.map((draft, index) => {
+              const content = editing ? (
+                <DraftEditor draft={draft} projects={projects} onChange={(patch) => updateDraft(index, patch)} />
+              ) : (
+                <ItemPreview draft={draft} heading={multiple} />
+              );
+              if (!multiple) return <View key={index}>{content}</View>;
+              return (
+                <View key={index} style={[styles.boxed, !draft.include && { opacity: 0.5 }]}>
+                  <Pressable
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: draft.include }}
+                    onPress={() => updateDraft(index, { include: !draft.include })}
+                    style={styles.boxedHeader}
+                  >
+                    <Text style={styles.boxedLabel}>
+                      NOTE {index + 1}/{drafts.length}
+                    </Text>
+                    <Icon name={draft.include ? "check-square" : "square"} size={14} color={draft.include ? colors.text : colors.textFaint} />
+                    <Text style={[styles.boxedLabel, draft.include && { color: colors.textSoft }]}>{draft.include ? "include" : "skip"}</Text>
+                  </Pressable>
+                  {content}
+                </View>
+              );
+            })
+          ) : (
+            <ErrorText>Could not read the LLM proposal</ErrorText>
+          )}
+          {editing ? <Button label="Done editing" variant="ghost" size="sm" icon="check" onPress={onToggleEditing} /> : null}
         </View>
       ) : null}
 
-      {drafts ? (
-        drafts.map((draft, index) => {
-          const multiple = drafts.length > 1;
-          const body = editing ? (
-            <DraftEditor draft={draft} projects={projects} onChange={(patch) => updateDraft(index, patch)} />
-          ) : (
-            <ItemPreview draft={draft} />
-          );
-          if (!multiple) return <View key={index}>{body}</View>;
-          return (
-            <View key={index} style={[styles.boxed, !draft.include && { opacity: 0.5 }]}>
-              <Pressable
-                accessibilityRole="checkbox"
-                accessibilityState={{ checked: draft.include }}
-                onPress={() => updateDraft(index, { include: !draft.include })}
-                style={styles.boxedHeader}
-              >
-                <Text style={styles.boxedLabel}>
-                  ITEM {index + 1}/{drafts.length}
-                </Text>
-                <Icon name={draft.include ? "check-square" : "square"} size={14} color={draft.include ? colors.text : colors.textFaint} />
-                <Text style={[styles.boxedLabel, draft.include && { color: colors.textSoft }]}>{draft.include ? "include" : "skip"}</Text>
-              </Pressable>
-              {body}
-            </View>
-          );
-        })
-      ) : (
-        <ErrorText>Could not read the LLM proposal</ErrorText>
-      )}
-
-      {editing ? <Button label="Done editing" variant="ghost" size="sm" icon="check" onPress={onToggleEditing} /> : null}
-      {error ? <ErrorText>{error}</ErrorText> : null}
+      {error ? (
+        <View style={styles.cardError}>
+          <ErrorText>{error}</ErrorText>
+        </View>
+      ) : null}
 
       <View style={styles.actions}>
-        <Button label="Dismiss" variant="danger" busy={busy === "discard"} onPress={() => void discard()} />
-        <Button label={editing ? "Done" : "Edit"} disabled={!drafts} onPress={onToggleEditing} />
-        <Button
-          label="Board"
+        <ActionIcon icon="x" label="Dismiss" tone="danger" busy={busy === "discard"} onPress={() => void discard()} />
+        <ActionIcon
+          icon={editing ? "check" : "edit-2"}
+          label={editing ? "Done editing" : "Edit"}
+          active={editing}
           disabled={!drafts}
-          busy={busy === "promote"}
-          accessibilityLabel="Keep and add to board"
-          onPress={() => void accept(true)}
+          onPress={() => {
+            if (!editing) setExpanded(true);
+            onToggleEditing();
+          }}
         />
-        <Button label="Keep" variant="primary" style={styles.flex} disabled={!drafts} busy={busy === "accept"} onPress={() => void accept(false)} />
+        <ActionIcon icon="columns" label="Keep and add to board" disabled={!drafts} busy={busy === "promote"} onPress={() => void accept(true)} />
+        <View style={styles.flex} />
+        <Button
+          label="Keep"
+          icon="check"
+          variant="primary"
+          size="sm"
+          style={styles.keep}
+          disabled={!drafts}
+          busy={busy === "accept"}
+          onPress={() => void accept(false)}
+        />
       </View>
     </View>
   );
 }
 
-function ItemPreview({ draft }: { draft: ProposalDraft }) {
+/** Compact icon action for the card bar; the label is for screen readers. */
+function ActionIcon({
+  icon,
+  label,
+  onPress,
+  tone,
+  active = false,
+  disabled = false,
+  busy = false,
+}: {
+  icon: IconName;
+  label: string;
+  onPress: () => void;
+  tone?: "danger";
+  active?: boolean;
+  disabled?: boolean;
+  busy?: boolean;
+}) {
+  const { colors } = useTheme();
+  const styles = useStyles();
+  const inactive = disabled || busy;
+  const color = tone === "danger" ? colors.danger : active ? colors.accent : colors.textSoft;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled: inactive, busy }}
+      disabled={inactive}
+      onPress={onPress}
+      hitSlop={4}
+      style={({ pressed }) => [styles.actionIcon, pressed && { backgroundColor: colors.overlay }, inactive && { opacity: 0.45 }]}
+    >
+      {busy ? <Text style={styles.time}>…</Text> : <Icon name={icon} size={15} color={color} />}
+    </Pressable>
+  );
+}
+
+/** Expanded details: properties and body; `heading` adds title/summary for split captures (one card, several notes). */
+function ItemPreview({ draft, heading }: { draft: ProposalDraft; heading: boolean }) {
   const styles = useStyles();
   const links = draft.links.filter((link) => link.enabled).length;
   const problems = draft.include ? validateDraft(draft) : [];
@@ -491,8 +555,8 @@ function ItemPreview({ draft }: { draft: ProposalDraft }) {
           <Text style={[styles.value, { fontFamily: monoFamily, fontSize: 12 }]}>{links > 0 ? plural(links, "link") : "—"}</Text>
         </PropertyRow>
       </PropertyTable>
-      <Text style={styles.itemTitle}>{draft.title}</Text>
-      {draft.summary ? <Text style={styles.itemSummary}>{draft.summary}</Text> : null}
+      {heading ? <Text style={styles.itemTitle}>{draft.title}</Text> : null}
+      {heading && draft.summary ? <Text style={styles.itemSummary}>{draft.summary}</Text> : null}
       {draft.body_md.trim() ? (
         <View style={styles.bodyPreview}>
           <Markdown source={draft.body_md} />
@@ -530,11 +594,11 @@ function DraftEditor({
         style={{ minHeight: 64 }}
       />
       <Text style={styles.fieldLabel}>Type</Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips} keyboardShouldPersistTaps="handled">
+      <HorizontalScroll contentContainerStyle={styles.chips}>
         {NoteTypeSchema.options.map((type) => (
           <Chip key={type} label={noteTypeLabel[type]} selected={draft.type === type} onPress={() => onChange({ type })} />
         ))}
-      </ScrollView>
+      </HorizontalScroll>
       <Text style={styles.fieldLabel}>Project</Text>
       <ProjectPicker projects={projects} value={draft.project_key} onChange={(project_key) => onChange({ project_key })} />
       <Field
@@ -580,7 +644,7 @@ function DraftEditor({
 
 const useStyles = makeStyles((colors, font) => ({
   root: { flex: 1, backgroundColor: colors.bg },
-  content: { padding: space.lg, gap: space.md, paddingBottom: space.xxl },
+  content: { padding: space.lg, gap: space.md, paddingBottom: FAB_CLEARANCE },
   bar: {
     flexDirection: "row",
     alignItems: "center",
@@ -593,33 +657,6 @@ const useStyles = makeStyles((colors, font) => ({
     backgroundColor: colors.bg,
   },
   counter: { ...font.mono, color: colors.textMuted },
-  stack: { position: "relative" },
-  front: { zIndex: 2 },
-  ghost: {
-    position: "absolute",
-    bottom: 0,
-    height: 40,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
-  },
-  ghostMid: { left: 8, right: 8, bottom: 6, zIndex: 1 },
-  ghostBack: { left: 16, right: 16, zIndex: 0, opacity: 0.7 },
-  pager: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: space.md },
-  nextPreview: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    minHeight: 40,
-    paddingHorizontal: space.md,
-    borderRadius: radius.sm,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  nextLabel: { ...font.monoSm, letterSpacing: 1 },
-  nextTitle: { flex: 1, fontSize: 13, color: colors.textSoft },
   backBar: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 36 },
   backText: { flex: 1, fontSize: 13.5, fontWeight: "500", color: colors.textSoft },
   group: { gap: 6 },
@@ -648,11 +685,30 @@ const useStyles = makeStyles((colors, font) => ({
     borderRadius: radius.md,
     borderWidth: 1,
     borderColor: colors.border,
-    padding: 14,
-    gap: space.md,
+    overflow: "hidden",
   },
-  origin: { flexDirection: "row", alignItems: "center", gap: 7 },
-  originText: { flex: 1, fontSize: 12.5, color: colors.textMuted },
+  cardBody: { paddingHorizontal: 14, paddingTop: 12, paddingBottom: 10, gap: 8 },
+  meta: { flexDirection: "row", alignItems: "center", gap: 7, minHeight: 20 },
+  metaProject: { flexShrink: 1, fontFamily: monoFamily, fontSize: 11.5, color: colors.textMuted },
+  splitPill: {
+    fontFamily: monoFamily,
+    fontSize: 10.5,
+    color: colors.textSoft,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: colors.border,
+    overflow: "hidden",
+  },
+  headline: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
+  cardTitle: { fontSize: 15.5, fontWeight: "600", lineHeight: 21, color: colors.text, letterSpacing: -0.1 },
+  cardSummary: { fontSize: 13.5, lineHeight: 19, color: colors.textSoft },
+  cardTags: { fontFamily: monoFamily, fontSize: 11.5, color: colors.warning },
+  details: { paddingHorizontal: 14, paddingBottom: 12, gap: space.md },
+  cardError: { paddingHorizontal: 14, paddingBottom: 10 },
+  actionIcon: { width: 36, height: 34, borderRadius: radius.sm, alignItems: "center", justifyContent: "center" },
+  keep: { minWidth: 92 },
   time: { ...font.monoSm },
   quote: {
     backgroundColor: colors.quoteBg,
@@ -679,8 +735,10 @@ const useStyles = makeStyles((colors, font) => ({
   boxedLabel: { ...font.monoSm, letterSpacing: 0.6 },
   actions: {
     flexDirection: "row",
-    gap: 6,
-    paddingTop: space.md,
+    alignItems: "center",
+    gap: 2,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
     borderTopWidth: 1,
     borderTopColor: colors.border,
   },

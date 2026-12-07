@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ScrollView, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import { projectLabel } from "../labels";
 import type { ProjectRow } from "../lib/notes";
 import { errorMessage } from "../lib/outboxSync";
@@ -8,6 +8,7 @@ import { useTheme } from "../state/uiStyle";
 import { space } from "../theme";
 import { ProjectGlyph } from "./ProjectGlyph";
 import { Button, Chip, ErrorText, Field, Sheet } from "./ui";
+import { HorizontalScroll } from "./HorizontalScroll";
 
 /** Sheet to create a project; `key` is usually a repo key like `github.com/me/repo`. New projects appear app-wide. */
 export function AddProjectModal({
@@ -79,7 +80,7 @@ export function ProjectPicker({
   const { colors } = useTheme();
   return (
     <>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips} keyboardShouldPersistTaps="handled">
+      <HorizontalScroll contentContainerStyle={styles.chips}>
         <Chip label="No project" leading={<ProjectGlyph projectKey={null} size={12} />} selected={value === null} onPress={() => onChange(null)} />
         {projects.map((project) => (
           <Chip
@@ -94,7 +95,7 @@ export function ProjectPicker({
           <Chip label={`${projectLabel(value)} ?`} leading={<ProjectGlyph projectKey={value} size={13} />} selected />
         ) : null}
         <Chip label="Project" icon="plus" color={colors.textSoft} onPress={() => setAdding(true)} />
-      </ScrollView>
+      </HorizontalScroll>
       <AddProjectModal visible={adding} onClose={() => setAdding(false)} onCreated={(project) => onChange(project.key)} />
     </>
   );
