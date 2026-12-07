@@ -1,14 +1,11 @@
 import { TriageEffortSchema, TriageProviderSchema, type Tables, type TablesUpdate } from "@cortex/core";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { ScrollView, Text, View } from "react-native";
 import { useRouter } from "expo-router";
 import { ConnectionForm } from "../../src/components/ConnectionForm";
-import { ProjectEditor, Swatch } from "../../src/components/ProjectEditor";
-import { ProjectTile } from "../../src/components/ProjectGlyph";
-import { AddProjectModal } from "../../src/components/ProjectPicker";
+import { Swatch } from "../../src/components/ProjectEditor";
 import { Button, Chip, Dot, ErrorText, Field, Icon, Segmented, SettingsGroup, SettingsRow, Sheet } from "../../src/components/ui";
-import { effortLabel, projectLabel, providerLabel, RETENTION } from "../../src/labels";
-import type { ProjectRow } from "../../src/lib/notes";
+import { effortLabel, providerLabel, RETENTION } from "../../src/labels";
 import { errorMessage } from "../../src/lib/outboxSync";
 import { checkForUpdate, downloadAndInstall, type UpdateCheck } from "../../src/lib/updater";
 import { nativeUpdaterDeps } from "../../src/lib/updaterNative";
@@ -16,7 +13,7 @@ import { ensureUserDefaults } from "../../src/lib/supabase";
 import { useApp, useClient } from "../../src/state/app";
 import { useWorkspace } from "../../src/state/workspace";
 import { makeStyles, useTheme } from "../../src/state/uiStyle";
-import { ACCENT_NAMES, ACCENTS, monoFamily, radius, resolveAccent, SKINS, space, THEME_PREFS, type Accent } from "../../src/theme";
+import { ACCENT_NAMES, ACCENTS, monoFamily, resolveAccent, SKINS, space, THEME_PREFS, type Accent } from "../../src/theme";
 
 type SettingsRow = Tables<"settings">;
 
@@ -265,20 +262,6 @@ const useStyles = makeStyles((colors, font) => ({
   previewStrip: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, paddingVertical: 10 },
   previewDot: { width: 8, height: 8, borderRadius: 4 },
   previewText: { flex: 1, fontSize: 12.5 },
-  projectRow: { flexDirection: "row", alignItems: "center", gap: space.md, paddingHorizontal: 14, minHeight: 56, paddingVertical: 10 },
-  divider: { borderTopWidth: 1, borderTopColor: colors.border },
-  projectTitle: { fontSize: 14, fontWeight: "500", color: colors.text },
-  projectKey: { fontFamily: monoFamily, fontSize: 11, color: colors.textMuted, marginTop: 2 },
-  addTile: {
-    width: 32,
-    height: 32,
-    borderRadius: radius.sm,
-    borderWidth: 1,
-    borderStyle: "dashed",
-    borderColor: colors.border,
-    alignItems: "center",
-    justifyContent: "center",
-  },
   root: { flex: 1, backgroundColor: colors.bg },
   content: { padding: space.lg, gap: space.xl, paddingBottom: space.xxl },
   chips: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: space.sm },
@@ -421,48 +404,15 @@ function AppearanceSection() {
   );
 }
 
+/** Count + Open: the list itself (add, edit, stats) lives on the Projects screen. */
 function ProjectsSection() {
   const { projects } = useWorkspace();
-  const { colors } = useTheme();
-  const styles = useStyles();
-  const [editing, setEditing] = useState<ProjectRow | null>(null);
-  const [adding, setAdding] = useState(false);
-  // Shared last: it is the cross-project bucket, not a repository.
-  const ordered = [...projects.filter((p) => p.key !== "_shared"), ...projects.filter((p) => p.key === "_shared")];
+  const router = useRouter();
   return (
-    <SettingsGroup title="Projects" aside={<Text style={styles.stat}>{projects.length}</Text>}>
-      {ordered.map((project, index) => (
-        <Pressable
-          key={project.key}
-          accessibilityRole="button"
-          accessibilityLabel={`Edit ${project.title || projectLabel(project.key)}`}
-          onPress={() => setEditing(project)}
-          style={({ pressed }) => [styles.projectRow, index > 0 && styles.divider, pressed && { backgroundColor: colors.rowHover }]}
-        >
-          <ProjectTile projectKey={project.key} size={32} />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.projectTitle} numberOfLines={1}>
-              {project.title || projectLabel(project.key)}
-            </Text>
-            <Text style={styles.projectKey} numberOfLines={1}>
-              {project.key}
-            </Text>
-          </View>
-          <Icon name="chevron-right" size={15} color={colors.textFaint} />
-        </Pressable>
-      ))}
-      <Pressable
-        accessibilityRole="button"
-        onPress={() => setAdding(true)}
-        style={({ pressed }) => [styles.projectRow, ordered.length > 0 && styles.divider, pressed && { backgroundColor: colors.rowHover }]}
-      >
-        <View style={styles.addTile}>
-          <Icon name="plus" size={15} color={colors.textSoft} />
-        </View>
-        <Text style={[styles.projectTitle, { color: colors.textSoft, flex: 1 }]}>Add project</Text>
-      </Pressable>
-      <ProjectEditor project={editing} onClose={() => setEditing(null)} />
-      <AddProjectModal visible={adding} onClose={() => setAdding(false)} />
+    <SettingsGroup title="Projects">
+      <SettingsRow first label={`Projects · ${projects.length}`} hint="Add, rename and recolor projects">
+        <Button label="Open" icon="chevron-right" size="sm" onPress={() => router.navigate("/projects")} />
+      </SettingsRow>
     </SettingsGroup>
   );
 }
