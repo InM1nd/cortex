@@ -63,7 +63,7 @@ Deno.test("PDFs and images go to Gemini extraction", async () => {
     const outcome = await processFile(ATTACHMENT_ID, { store, extractor: extractor(seen), embedder });
     assertEquals(outcome, { status: "ready", method: "gemini", embedded: true });
     assertEquals(seen[0]!.mimeType, mime);
-    assertEquals(seen[0]!.model, "gemini-2.5-flash");
+    assertEquals(seen[0]!.model, "gemini-3.5-flash");
     assertEquals(store.attachments.get(ATTACHMENT_ID)!.summary, "A scanned invoice");
   }
 });

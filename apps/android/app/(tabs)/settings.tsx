@@ -20,7 +20,7 @@ import { ACCENT_NAMES, ACCENTS, monoFamily, radius, space, THEME_PREFS, type Acc
 
 type SettingsRow = Tables<"settings">;
 
-const MODEL_PRESETS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gemini-2.5-flash", "gpt-5-mini"] as const;
+const MODEL_PRESETS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gemini-3.5-flash", "gpt-5-mini"] as const;
 
 export default function SettingsScreen() {
   const { colors, font } = useTheme();

@@ -230,7 +230,7 @@ export const DEFAULT_SETTINGS = {
   triage_provider: "anthropic",
   triage_model: "claude-opus-5-5",
   triage_effort: "low",
-  transcribe_model: "gemini-2.5-flash",
+  transcribe_model: "gemini-3.5-flash",
   embed_model: "gemini-embedding-001",
   audio_retention_days: 30,
   multi_speaker: false,
