@@ -30,6 +30,7 @@
         }
       ]
     },
+    "core:app:allow-version",
     "updater:default",
     "process:allow-restart"
   ]
