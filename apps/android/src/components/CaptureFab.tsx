@@ -8,7 +8,7 @@ import { monoFamily } from "../theme";
 /** List padding so the last card's buttons clear the `+` button. */
 export const FAB_CLEARANCE = 84;
 
-/** Floating `+` on Inbox and Notes: tap opens Capture, long press starts a voice note. `bottom` lifts it over a pinned strip. */
+/** Floating `+` on Inbox, Notes and Projects: tap opens Capture, long press starts a voice note. `bottom` lifts it over a pinned strip. */
 export function CaptureFab({ bottom = 16 }: { bottom?: number }) {
   const router = useRouter();
   const { outbox } = useApp();

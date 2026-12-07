@@ -10,6 +10,7 @@ export type CortexLink =
   | { screen: "share" }
   | { screen: "inbox" }
   | { screen: "feed" }
+  | { screen: "projects" }
   | { screen: "settings" }
   | { screen: "note"; id: string };
 
@@ -45,6 +46,8 @@ export function parseCortexLink(input: string): CortexLink | null {
       return { screen: "inbox" };
     case "feed":
       return { screen: "feed" };
+    case "projects":
+      return { screen: "projects" };
     case "settings":
       return { screen: "settings" };
     case "note":

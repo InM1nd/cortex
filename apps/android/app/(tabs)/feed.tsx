@@ -1,5 +1,5 @@
 import { NoteTypeSchema, SHARED_PROJECT_KEY, type NoteType } from "@cortex/core";
-import { useFocusEffect, useRouter } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Pressable, RefreshControl, ScrollView, SectionList, Text, TextInput, View } from "react-native";
 import { CaptureFab, FAB_CLEARANCE } from "../../src/components/CaptureFab";
@@ -10,7 +10,7 @@ import { AddProjectModal } from "../../src/components/ProjectPicker";
 import { Chip, Empty, ErrorText, Icon, IconButton, OptionRow, Sheet, type IconName } from "../../src/components/ui";
 import { groupNotes, noteTypeLabel, plural, projectLabel, promotionLabel, relativeTime, type NoteGroup } from "../../src/labels";
 import { cacheFeedNotes, searchCachedNotes } from "../../src/lib/db";
-import { createNote, fetchFeed, type FeedFilter, type FeedNote, type ProjectRow } from "../../src/lib/notes";
+import { createNote, fetchFeed, isOnBoard, NO_PROJECT_FILTER, type FeedFilter, type FeedNote, type ProjectRow } from "../../src/lib/notes";
 import { errorMessage } from "../../src/lib/outboxSync";
 import { useApp, useClient } from "../../src/state/app";
 import { makeStyles, useTheme } from "../../src/state/uiStyle";
@@ -39,6 +39,7 @@ export default function FeedScreen() {
   const client = useClient();
   const { online } = useApp();
   const router = useRouter();
+  const params = useLocalSearchParams<{ project?: string }>();
   const { colors, notesDensity: density, notesGrouping: grouping, setUiStyle } = useTheme();
   const styles = useStyles();
   const { projects, notesVersion, bumpNotesVersion } = useWorkspace();
@@ -46,6 +47,7 @@ export default function FeedScreen() {
   const [project, setProject] = useState<string | null>(null);
   const [type, setType] = useState<NoteType | null>(null);
   const [includeArchived, setIncludeArchived] = useState(false);
+  const [onBoard, setOnBoard] = useState(false);
   const [sort, setSort] = useState<Sort>("edited");
   const [menu, setMenu] = useState(false);
   const [notes, setNotes] = useState<FeedNote[]>([]);
@@ -56,6 +58,16 @@ export default function FeedScreen() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const requestId = useRef(0);
+  // "No project" asks the server for everything and narrows below.
+  const serverProject = project === NO_PROJECT_FILTER ? null : project;
+
+  // A project tapped on the Projects tab arrives as `?project=`; consume it so picking "All" later sticks.
+  useEffect(() => {
+    if (!params.project) return;
+    setProject(params.project);
+    router.setParams({ project: undefined });
+  }, [params.project, router]);
+
   const load = useCallback(
     async (filter: FeedFilter) => {
       const id = ++requestId.current;
@@ -79,12 +91,12 @@ export default function FeedScreen() {
   // Debounced so typing does not fire a request per keystroke. Also re-runs when `online` flips (via `load`)
   // and on realtime/local note changes (`notesVersion`); old rows stay visible until new ones arrive.
   useEffect(() => {
-    const timer = setTimeout(() => void load({ query, project, type, includeArchived }), query ? 300 : 0);
+    const timer = setTimeout(() => void load({ query, project: serverProject, type, includeArchived }), query ? 300 : 0);
     return () => clearTimeout(timer);
-  }, [load, notesVersion, query, project, type, includeArchived]);
+  }, [load, notesVersion, query, serverProject, type, includeArchived]);
 
-  const filterRef = useRef<FeedFilter>({ query, project, type, includeArchived });
-  filterRef.current = { query, project, type, includeArchived };
+  const filterRef = useRef<FeedFilter>({ query, project: serverProject, type, includeArchived });
+  filterRef.current = { query, project: serverProject, type, includeArchived };
   useFocusEffect(
     useCallback(() => {
       void load(filterRef.current);
@@ -93,15 +105,15 @@ export default function FeedScreen() {
 
   const refresh = useCallback(async () => {
     setRefreshing(true);
-    await load({ query, project, type, includeArchived });
+    await load({ query, project: serverProject, type, includeArchived });
     setRefreshing(false);
-  }, [load, query, project, type, includeArchived]);
+  }, [load, query, serverProject, type, includeArchived]);
 
   const newNote = async () => {
     setCreating(true);
     setError(null);
     try {
-      const created = await createNote(client, project);
+      const created = await createNote(client, serverProject);
       bumpNotesVersion();
       router.push({ pathname: "/note/[id]", params: { id: created.id, edit: "1" } });
     } catch (e) {
@@ -113,9 +125,12 @@ export default function FeedScreen() {
 
   // Search results keep their relevance order; browsing sorts and groups like the Mac Notes view.
   const searching = query.trim().length > 0;
-  const sorted = sort === "title" ? [...notes].sort((a, b) => a.title.localeCompare(b.title)) : notes;
+  const visible = notes.filter(
+    (note) => (project !== NO_PROJECT_FILTER || note.project_key === null) && (!onBoard || isOnBoard(note)),
+  );
+  const sorted = sort === "title" ? [...visible].sort((a, b) => a.title.localeCompare(b.title)) : visible;
   const sections: (NoteGroup<FeedNote> & { data: FeedNote[] })[] = (
-    searching ? [{ key: "results", title: "Results", notes }] : groupNotes(sorted, grouping)
+    searching ? [{ key: "results", title: "Results", notes: visible }] : groupNotes(sorted, grouping)
   ).map((group) => ({ ...group, data: group.notes }));
   const selectedProject = projects.find((p) => p.key === project && p.key !== SHARED_PROJECT_KEY) ?? null;
   const sortLabel = SORTS.find((s) => s.value === sort)?.label ?? "";
@@ -171,6 +186,9 @@ export default function FeedScreen() {
               onLongPress={() => setEditingProject(p)}
             />
           ))}
+        {project === NO_PROJECT_FILTER ? (
+          <Chip label="No project" leading={<ProjectGlyph projectKey={null} size={13} />} selected onPress={() => setProject(null)} />
+        ) : null}
         {selectedProject ? (
           <Chip label="Edit" icon="edit-2" color={colors.textSoft} onPress={() => setEditingProject(selectedProject)} />
         ) : null}
@@ -178,6 +196,7 @@ export default function FeedScreen() {
       </HorizontalScroll>
       <HorizontalScroll contentContainerStyle={styles.chips}>
         <Chip label="Archive" icon="archive" selected={includeArchived} onPress={() => setIncludeArchived((v) => !v)} />
+        <Chip label="On board" icon="layers" selected={onBoard} onPress={() => setOnBoard((v) => !v)} />
         <Chip label="Any type" selected={type === null} onPress={() => setType(null)} />
         {NoteTypeSchema.options.map((t) => (
           <Chip key={t} label={noteTypeLabel[t]} selected={type === t} onPress={() => setType(type === t ? null : t)} />
@@ -190,7 +209,7 @@ export default function FeedScreen() {
         </View>
       ) : null}
       <View style={styles.viewBar}>
-        <Text style={styles.count}>{plural(notes.length, "note")}</Text>
+        <Text style={styles.count}>{plural(visible.length, "note")}</Text>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`View options: ${viewLabel}`}
@@ -226,7 +245,7 @@ export default function FeedScreen() {
           )
         }
         ListEmptyComponent={
-          <Empty icon="file-text" title="Nothing found" hint={query ? "Try a different search or filters" : "Kept notes show up here"} />
+          <Empty icon="file-text" title="Nothing found" hint={query || onBoard ? "Try a different search or filters" : "Kept notes show up here"} />
         }
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} tintColor={colors.accent} />}
         keyboardShouldPersistTaps="handled"

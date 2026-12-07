@@ -37,6 +37,8 @@ describe("deep links", () => {
     expect(redirectSystemPathFor("cortex://capture?mode=text")).toBe("/capture?mode=text");
     expect(redirectSystemPathFor("cortex://capture?share=1")).toBe("/capture?share=1");
     expect(redirectSystemPathFor("cortex://feed")).toBe("/feed");
+    expect(parseCortexLink("cortex://projects")).toEqual({ screen: "projects" });
+    expect(redirectSystemPathFor("cortex://projects")).toBe("/projects");
     expect(linkToHref({ screen: "capture", mode: null })).toBe("/capture");
   });
 });

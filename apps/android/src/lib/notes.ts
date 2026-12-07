@@ -13,6 +13,9 @@ import type { AcceptApi } from "./accept";
 import { promotionTargets, type PromotionTargets } from "./promotion";
 import { OPEN_CAPTURE_STATUSES } from "./workspace";
 
+/** Notes-screen project filter for unassigned notes; applied client-side (server filter is "all"). */
+export const NO_PROJECT_FILTER = "_none";
+
 export interface FeedFilter {
   query: string;
   /** null = all projects */
@@ -96,8 +99,12 @@ interface FeedRowRaw {
   promotions: { status: PromotionStatus; card_status: string | null; created_at: string }[];
 }
 
+function latestPromotion<T extends { created_at: string }>(promotions: readonly T[]): T | undefined {
+  return [...promotions].sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+}
+
 function toFeedNote(row: FeedRowRaw): FeedNote {
-  const latest = [...row.promotions].sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+  const latest = latestPromotion(row.promotions);
   const { attachments, promotions: _promotions, ...rest } = row;
   return {
     ...rest,
@@ -137,6 +144,48 @@ export async function fetchFeed(client: CortexClient, filter: FeedFilter): Promi
   if (filter.type !== null) request = request.eq("type", filter.type);
   const rows = check(await request.order("updated_at", { ascending: false }).limit(100));
   return rows.map(toFeedNote);
+}
+
+/** Board statuses: a failed promotion never reached the Tandem board. */
+const ON_BOARD: readonly PromotionStatus[] = ["pending", "claimed", "created"];
+
+/** The Notes `On board` filter and the Projects `on board` count share this rule. */
+export function isOnBoard(note: Pick<FeedNote, "promotion">): boolean {
+  return note.promotion !== null && ON_BOARD.includes(note.promotion.status);
+}
+
+export interface ProjectStats {
+  noteCount: number;
+  boardCount: number;
+  staleCount: number;
+}
+
+/** Per-project counts keyed by `project_key` (`null` = no project). Pass active notes only. */
+export function aggregateProjectStats(
+  notes: readonly Pick<FeedNote, "project_key" | "stale" | "promotion">[],
+): Map<string | null, ProjectStats> {
+  const stats = new Map<string | null, ProjectStats>();
+  for (const note of notes) {
+    const entry = stats.get(note.project_key) ?? { noteCount: 0, boardCount: 0, staleCount: 0 };
+    entry.noteCount += 1;
+    if (isOnBoard(note)) entry.boardCount += 1;
+    if (note.stale) entry.staleCount += 1;
+    stats.set(note.project_key, entry);
+  }
+  return stats;
+}
+
+/** Active-note counts for the Projects tab; one light query, no bodies. */
+export async function fetchProjectStats(client: CortexClient): Promise<Map<string | null, ProjectStats>> {
+  const rows = check(
+    await client.from("notes").select("id, project_key, stale, promotions(status, created_at)").in("status", ACTIVE_STATUSES),
+  );
+  return aggregateProjectStats(
+    rows.map((row) => {
+      const latest = latestPromotion(row.promotions);
+      return { project_key: row.project_key, stale: row.stale, promotion: latest ? { status: latest.status, card_status: null } : null };
+    }),
+  );
 }
 
 export async function fetchNoteDetail(client: CortexClient, id: string): Promise<NoteDetail> {
