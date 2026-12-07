@@ -4,7 +4,7 @@ Personal Second Brain & reusable solutions library across Android, Mac, CLI/MCP 
 
 ## Layout
 
-- `apps/android` — `@cortex/android`: Expo app (capture, Inbox triage, Feed, widget, Quick Settings tile, share target). See its README.
+- `apps/android` — `@cortex/android`: Expo app (capture with dictation, Review triage, Notes, Console / Desk styles, widget, Quick Settings tile, share target). See its README.
 - `apps/mac` — `@cortex/mac`: Tauri v2 menu bar app (⌥⇧Space capture spotlight, offline SQLite outbox, Inbox, Harvest review, CodeMirror notes, graph). See its README.
 - `packages/brain` — `@cortex/brain`: `brain` CLI, MCP server (`brain_search`/`brain_get`/`brain_save`), read-only `~/brain` mirror, `brain check` freshness. See its README.
 - `harvest/HARVEST.md` — playbook for harvesting repos into Cortex with an agent.
