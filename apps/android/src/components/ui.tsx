@@ -522,8 +522,8 @@ const useStyles = makeStyles((colors, font) => ({
   propertyRow: { flexDirection: "row", alignItems: "flex-start", minHeight: 19 },
   propertyKey: { ...font.monoSm, width: 74, lineHeight: 19 },
   propertyValue: { flex: 1, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, minHeight: 19 },
-  propertyText: { fontSize: 13, lineHeight: 19, color: colors.textSoft },
-  tags: { fontFamily: monoFamily, fontSize: 12, lineHeight: 19, color: colors.warning },
+  propertyText: { flexShrink: 1, fontSize: 13, lineHeight: 19, color: colors.textSoft },
+  tags: { flexShrink: 1, fontFamily: monoFamily, fontSize: 12, lineHeight: 19, color: colors.warning },
   settingsGroup: { gap: space.sm },
   settingsHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 2 },
   settingsCard: {

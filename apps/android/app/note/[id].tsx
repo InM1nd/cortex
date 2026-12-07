@@ -5,7 +5,7 @@ import { Linking, Pressable, RefreshControl, ScrollView, Text, View } from "reac
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Markdown } from "../../src/components/Markdown";
 import { ProjectGlyph } from "../../src/components/ProjectGlyph";
-import { Button, Empty, ErrorText, Field, Icon, PropertyRow, PropertyTable, Sheet, TagList } from "../../src/components/ui";
+import { Badge, Button, Card, Empty, ErrorText, Field, Icon, PropertyRow, PropertyTable, Sheet, TagList } from "../../src/components/ui";
 import {
   attachmentStatusLabel,
   formatBytes,
@@ -160,27 +160,27 @@ export default function NoteScreen() {
               <PropertyRow label="type">{noteTypeLabel[note.type]}</PropertyRow>
               <PropertyRow label="project">
                 <ProjectGlyph projectKey={note.project_key} size={13} />
-                <Text style={styles.value}>{projectName(note.project_key)}</Text>
+                <Text style={[styles.value, styles.shrink]}>{projectName(note.project_key)}</Text>
               </PropertyRow>
               <PropertyRow label="tags">
                 <TagList tags={note.tags} />
               </PropertyRow>
               <PropertyRow label="meta">
-                <Text style={styles.mono}>
+                <Text style={[styles.mono, styles.shrink]}>
                   ~{note.token_estimate} tok · v{note.version} · {relativeTime(note.updated_at)}
                 </Text>
               </PropertyRow>
               {archived || note.stale ? (
                 <PropertyRow label="status">
                   {note.stale ? <Icon name="alert-triangle" size={12} color={colors.warning} /> : null}
-                  <Text style={[styles.mono, { color: note.stale ? colors.warning : colors.textMuted }]}>
+                  <Text style={[styles.mono, styles.shrink, { color: note.stale ? colors.warning : colors.textMuted }]}>
                     {[archived ? "archived" : null, note.stale ? "stale" : null].filter(Boolean).join(" · ")}
                   </Text>
                 </PropertyRow>
               ) : null}
               {latestPromotion ? (
                 <PropertyRow label="board">
-                  <Text style={[styles.mono, { color: toneColor(colors, promotionLabel[latestPromotion.status].tone) }]}>
+                  <Text style={[styles.mono, styles.shrink, { color: toneColor(colors, promotionLabel[latestPromotion.status].tone) }]}>
                     {promotionLabel[latestPromotion.status].text}
                     {latestPromotion.card_status ? ` · ${latestPromotion.card_status}` : ""}
                   </Text>
@@ -188,7 +188,7 @@ export default function NoteScreen() {
               ) : null}
               {source.length > 0 ? (
                 <PropertyRow label="source">
-                  <Text style={styles.mono} selectable>
+                  <Text style={[styles.mono, styles.shrink]} selectable>
                     {source.join("\n")}
                   </Text>
                 </PropertyRow>
@@ -247,10 +247,12 @@ export default function NoteScreen() {
               >
                 <View style={styles.itemHead}>
                   <Text style={styles.arrow}>{link.direction === "out" ? "→" : "←"}</Text>
-                  <Text style={styles.itemTitle} numberOfLines={1}>
+                  <Text style={styles.itemTitle} numberOfLines={2}>
                     {link.title}
                   </Text>
-                  <Text style={styles.itemMeta}>{linkGroupLabel(link.kind, link.direction)}</Text>
+                  <Text style={[styles.itemMeta, styles.linkKind]} numberOfLines={1}>
+                    {linkGroupLabel(link.kind, link.direction)}
+                  </Text>
                 </View>
               </Pressable>
             ))}
@@ -263,17 +265,19 @@ export default function NoteScreen() {
               const label = promotionLabel[promotion.status];
               const labelColor = toneColor(colors, label.tone);
               return (
-                <View key={promotion.id} style={styles.item}>
+                <Card key={promotion.id} style={styles.boardCard}>
                   <View style={styles.itemHead}>
-                    <Icon name="layers" size={13} color={labelColor} />
-                    <Text style={[styles.itemTitle, { color: labelColor }]}>{label.text}</Text>
-                    <Text style={styles.itemMeta}>
-                      {promotion.environment_key}
-                      {promotion.card_status ? ` · ${promotion.card_status}` : ""}
+                    <Icon name="layers" size={14} color={labelColor} />
+                    <Text style={styles.itemTitle} numberOfLines={1}>
+                      {promotion.card_status ? `Card · ${promotion.card_status}` : "Tandem card"}
                     </Text>
+                    <Badge label={label.text} color={labelColor} />
                   </View>
+                  <Text style={styles.boardMeta} numberOfLines={1} ellipsizeMode="middle">
+                    {promotion.environment_key} · {relativeTime(promotion.created_at)}
+                  </Text>
                   {promotion.error ? <ErrorText>{promotion.error}</ErrorText> : null}
-                </View>
+                </Card>
               );
             })}
           </Section>
@@ -490,8 +494,13 @@ const useStyles = makeStyles((colors, font) => ({
   sectionTitle: { fontFamily: monoFamily, fontSize: 10.5, letterSpacing: 1, color: colors.textMuted },
   item: { paddingVertical: 9, paddingHorizontal: 2, borderBottomWidth: 1, borderBottomColor: colors.hairline, gap: 3 },
   itemHead: { flexDirection: "row", alignItems: "center", gap: 8 },
-  itemTitle: { flex: 1, fontSize: 14, fontWeight: "500", color: colors.text },
+  itemTitle: { flex: 1, minWidth: 0, fontSize: 14, fontWeight: "500", color: colors.text },
   itemMeta: { fontFamily: monoFamily, fontSize: 11, color: colors.textFaint },
+  // RN rows don't shrink children by default (flexShrink 0): long values must, or they push past the screen edge.
+  shrink: { flexShrink: 1 },
+  linkKind: { flexShrink: 1, maxWidth: "40%", textAlign: "right" },
+  boardCard: { padding: space.md, gap: 4, marginTop: 4 },
+  boardMeta: { fontFamily: monoFamily, fontSize: 11, color: colors.textMuted, paddingLeft: 22 },
   itemDetail: { fontSize: 12.5, lineHeight: 17, color: colors.textMuted, paddingLeft: 21 },
   arrow: { fontFamily: monoFamily, fontSize: 13, color: colors.textMuted, width: 13 },
   dock: {
