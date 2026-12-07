@@ -2,7 +2,20 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { createPortal } from "react-dom";
 
 /** Button that opens a small panel under it (portal, so scroll containers never clip it). Esc or a click outside closes. */
-export function Popover({ label, title, className = "select-chip", children }: { label: ReactNode; title?: string; className?: string; children: ReactNode }) {
+export function Popover({
+  label,
+  title,
+  className = "select-chip",
+  align = "end",
+  children,
+}: {
+  label: ReactNode;
+  title?: string;
+  className?: string;
+  /** Which button edge the panel lines up with. */
+  align?: "start" | "end";
+  children: ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<CSSProperties>({});
   const button = useRef<HTMLButtonElement>(null);
@@ -12,14 +25,17 @@ export function Popover({ label, title, className = "select-chip", children }: {
     if (!open || !button.current) return;
     const rect = button.current.getBoundingClientRect();
     const width = 260;
-    setPosition({ top: rect.bottom + 6, left: Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)), width });
-  }, [open]);
+    const left = align === "start" ? rect.left : rect.right - width;
+    setPosition({ top: rect.bottom + 6, left: Math.max(8, Math.min(left, window.innerWidth - width - 8)), width });
+  }, [open, align]);
 
   useEffect(() => {
     if (!open) return;
     const onDown = (event: MouseEvent) => {
       const target = event.target as Node;
-      if (!panel.current?.contains(target) && !button.current?.contains(target)) setOpen(false);
+      // A Dropdown inside the panel portals its menu to <body>; picking from it must not close the panel.
+      const inMenu = target instanceof Element && target.closest(".dd-menu") !== null;
+      if (!inMenu && !panel.current?.contains(target) && !button.current?.contains(target)) setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;

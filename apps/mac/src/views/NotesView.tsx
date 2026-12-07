@@ -4,7 +4,6 @@ import { Icon } from "../components/icons.tsx";
 import { Popover } from "../components/Popover.tsx";
 import { ProjectGlyph } from "../components/ProjectGlyph.tsx";
 import { Dropdown } from "../components/Dropdown.tsx";
-import { AddProjectModal } from "../components/ProjectSelect.tsx";
 import { Resizer, savedWidth } from "../components/Resizer.tsx";
 import { Button, Empty, ErrorText } from "../components/ui.tsx";
 import { groupNotes, noteStatusLabel, noteTypeLabel, plural, projectColor, relativeTime, type NoteGrouping } from "../labels.ts";
@@ -15,7 +14,7 @@ import { notesDensity, notesGrouping, notesList } from "../state/uiStyle.ts";
 import { addTagToNotes, bulkUpdateNotes, createNote, localSearch, matchesNoteFilter, searchNoteIds, type NoteFilter, type NoteIndexRow } from "../lib/notes.ts";
 import { errorMessage } from "../lib/outbox.ts";
 import { useClient } from "../state/app.tsx";
-import { navigate, noteHref, projectHref } from "../state/route.ts";
+import { navigate, noteHref } from "../state/route.ts";
 import { useWorkspace } from "../state/workspace.tsx";
 import { NoteEditor } from "./NoteEditor.tsx";
 
@@ -28,7 +27,7 @@ const SORT_LABEL: Record<Sort, string> = { edited: "Last edited", title: "Title 
 
 export function NotesView({ noteId, promote, project }: { noteId: string | null; promote: boolean; project: string | null }) {
   const client = useClient();
-  const { index, links, projects, projectName, addProject, reload } = useWorkspace();
+  const { index, links, projects, projectName, reload } = useWorkspace();
   const [query, setQuery] = useState("");
   const [type, setType] = useState<NoteType | null>(null);
   const [includeArchived, setIncludeArchived] = useState(false);
@@ -36,7 +35,6 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
   const [sort, setSort] = useState<Sort>("edited");
   const [searchIds, setSearchIds] = useState<string[] | null>(null);
   const [offlineSearch, setOfflineSearch] = useState(false);
-  const [addingProject, setAddingProject] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const section = useRef<HTMLElement>(null);
@@ -116,6 +114,7 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
   }, [index]);
 
   const otherProjects = projects.filter((p) => p.key !== SHARED_PROJECT_KEY);
+  const activeFilters = [type, tag, includeArchived].filter(Boolean).length;
 
   const newNote = async () => {
     setError(null);
@@ -213,41 +212,48 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
                 <Icon name="plus" />
               </Button>
             </div>
-            <div className="notes-filters">
-              <Dropdown
-                className={`select-chip${project ? " on" : ""}`}
-                title="Project"
-                value={project ?? ""}
-                options={[
-                  { value: "", label: "All projects" },
-                  ...otherProjects.map((p) => ({ value: p.key, label: projectName(p.key), dot: projectColor(p.key) })),
-                  { value: SHARED_PROJECT_KEY, label: projectName(SHARED_PROJECT_KEY), dot: projectColor(SHARED_PROJECT_KEY) },
-                ]}
-                onChange={(next) => navigate(projectHref(next || null))}
-                footer={{ label: "New project…", onSelect: () => setAddingProject(true) }}
-              />
-              <Dropdown
-                className={`select-chip${type ? " on" : ""}`}
-                title="Type"
-                value={type ?? ""}
-                options={[
-                  { value: "", label: "All types" },
-                  ...NoteTypeSchema.options.map((t: NoteType) => ({ value: t, label: noteTypeLabel[t], hint: String(typeCounts.get(t) ?? 0) })),
-                ]}
-                onChange={(next) => setType(next ? NoteTypeSchema.parse(next) : null)}
-              />
-              <Dropdown
-                className={`select-chip${tag ? " on" : ""}`}
-                title="Tag"
-                value={tag ?? ""}
-                label={tag ? `#${tag}` : "All tags"}
-                options={[{ value: "", label: "All tags" }, ...topTags.map(([t, count]) => ({ value: t, label: `#${t}`, hint: String(count) }))]}
-                onChange={(next) => setTag(next || null)}
-              />
-              <button type="button" className={`toggle-chip${includeArchived ? " on" : ""}`} aria-pressed={includeArchived} onClick={() => setIncludeArchived(!includeArchived)}>
-                Archived
-              </button>
-              {(project || type || tag || includeArchived) && (
+            {offlineSearch && <p className="muted small">Offline — searching the local cache</p>}
+            <ErrorText>{error}</ErrorText>
+          </div>
+          <div className="notes-view">
+            <span className="grow truncate">{plural(notes.length, "note")}</span>
+            <Popover
+              title="Filter notes"
+              align="start"
+              label={<>Filter{activeFilters > 0 && <span className="filter-count">{activeFilters}</span>}</>}
+              className={`select-chip view-chip filter-chip${activeFilters > 0 ? " on" : ""}`}
+            >
+              <div className="popover-section">
+                <h4>Type</h4>
+                <Dropdown
+                  className={`select-chip${type ? " on" : ""}`}
+                  title="Type"
+                  value={type ?? ""}
+                  options={[
+                    { value: "", label: "All types" },
+                    ...NoteTypeSchema.options.map((t: NoteType) => ({ value: t, label: noteTypeLabel[t], hint: String(typeCounts.get(t) ?? 0) })),
+                  ]}
+                  onChange={(next) => setType(next ? NoteTypeSchema.parse(next) : null)}
+                />
+              </div>
+              <div className="popover-section">
+                <h4>Tag</h4>
+                <Dropdown
+                  className={`select-chip${tag ? " on" : ""}`}
+                  title="Tag"
+                  value={tag ?? ""}
+                  label={tag ? `#${tag}` : "All tags"}
+                  options={[{ value: "", label: "All tags" }, ...topTags.map(([t, count]) => ({ value: t, label: `#${t}`, hint: String(count) }))]}
+                  onChange={(next) => setTag(next || null)}
+                />
+              </div>
+              <div className="popover-section">
+                <button type="button" className={`popover-option${includeArchived ? " on" : ""}`} aria-pressed={includeArchived} onClick={() => setIncludeArchived(!includeArchived)}>
+                  Show archived
+                  {includeArchived && <span aria-hidden>✓</span>}
+                </button>
+              </div>
+              {activeFilters > 0 && (
                 <button
                   type="button"
                   className="link-btn notes-clear"
@@ -255,18 +261,12 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
                     setType(null);
                     setTag(null);
                     setIncludeArchived(false);
-                    if (project) navigate(projectHref(null));
                   }}
                 >
-                  Clear
+                  Clear filters
                 </button>
               )}
-            </div>
-            {offlineSearch && <p className="muted small">Offline — searching the local cache</p>}
-            <ErrorText>{error}</ErrorText>
-          </div>
-          <div className="notes-view">
-            <span className="grow truncate">{plural(notes.length, "note")}</span>
+            </Popover>
             <Popover title="Sort, group and density" label={<><Icon name="rows" /><span className="truncate">{SORT_LABEL[sort]}{grouping !== "none" && ` · by ${GROUP_LABEL[grouping].toLowerCase()}`}</span></>} className="select-chip view-chip">
               <div className="popover-section">
                 <h4>Sort by</h4>
@@ -433,17 +433,6 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
           </Empty>
         )}
       </div>
-
-      {addingProject && (
-        <AddProjectModal
-          onClose={() => setAddingProject(false)}
-          onAdd={async (key, title) => {
-            const created = await addProject(key, title);
-            setAddingProject(false);
-            navigate(projectHref(created.key));
-          }}
-        />
-      )}
     </section>
   );
 }
