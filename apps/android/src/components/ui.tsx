@@ -393,12 +393,14 @@ export function OptionRow({
   selected,
   onPress,
   leading,
+  count,
 }: {
   label: string;
   icon?: IconName;
   selected: boolean;
   onPress: () => void;
   leading?: ReactNode;
+  count?: number;
 }) {
   const { colors } = useTheme();
   const styles = useStyles();
@@ -411,6 +413,7 @@ export function OptionRow({
     >
       {leading ?? (icon ? <Feather name={icon} size={15} color={selected ? colors.text : colors.textMuted} /> : null)}
       <Text style={[styles.optionText, selected && { color: colors.text, fontWeight: "600" }]}>{label}</Text>
+      {count !== undefined ? <Text style={styles.optionCount}>{count}</Text> : null}
       {selected ? <Feather name="check" size={16} color={colors.accent} /> : null}
     </Pressable>
   );
@@ -560,4 +563,5 @@ const useStyles = makeStyles((colors, font) => ({
   },
   option: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 44, paddingHorizontal: 4, borderRadius: radius.sm },
   optionText: { flex: 1, fontSize: 14.5, color: colors.textSoft },
+  optionCount: { fontFamily: monoFamily, fontSize: 12, color: colors.textFaint, fontVariant: ["tabular-nums"] },
 }));

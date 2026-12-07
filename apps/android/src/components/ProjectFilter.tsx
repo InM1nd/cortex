@@ -1,6 +1,7 @@
-import { projectDisplayName, SHARED_PROJECT_KEY } from "@cortex/core";
+import { NoteTypeSchema, projectDisplayName, SHARED_PROJECT_KEY, type NoteType } from "@cortex/core";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
+import { noteTypeLabel } from "../labels";
 import { NO_PROJECT_FILTER, type ProjectRow } from "../lib/notes";
 import { makeStyles, useTheme } from "../state/uiStyle";
 import { monoFamily, radius, space } from "../theme";
@@ -95,6 +96,53 @@ export function ProjectFilter({
             />
           </View>
         ) : null}
+      </Sheet>
+    </>
+  );
+}
+
+/** Note type filter, same pill + sheet as the project filter; `counts` per type in the current list. */
+export function TypeFilter({
+  value,
+  onChange,
+  counts,
+}: {
+  value: NoteType | null;
+  onChange: (value: NoteType | null) => void;
+  counts: ReadonlyMap<NoteType, number>;
+}) {
+  const { colors } = useTheme();
+  const styles = useStyles();
+  const [open, setOpen] = useState(false);
+  const label = value === null ? "Any type" : noteTypeLabel[value];
+  const total = [...counts.values()].reduce((sum, n) => sum + n, 0);
+  const pick = (next: NoteType | null) => {
+    onChange(next);
+    setOpen(false);
+  };
+
+  return (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Type filter: ${label}`}
+        onPress={() => setOpen(true)}
+        style={({ pressed }) => [styles.pill, value !== null && styles.pillActive, pressed && { backgroundColor: colors.rowHover }]}
+      >
+        <Icon name="tag" size={13} color={colors.textMuted} />
+        <Text style={styles.pillText} numberOfLines={1}>
+          {label}
+        </Text>
+        <Icon name="chevron-down" size={14} color={colors.textMuted} />
+      </Pressable>
+      <Sheet visible={open} onClose={() => setOpen(false)}>
+        <Text style={styles.sheetTitle}>TYPE</Text>
+        <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={{ gap: 2 }}>
+          <OptionRow label="Any type" count={total} selected={value === null} onPress={() => pick(null)} />
+          {NoteTypeSchema.options.map((t) => (
+            <OptionRow key={t} label={noteTypeLabel[t]} count={counts.get(t) ?? 0} selected={value === t} onPress={() => pick(t)} />
+          ))}
+        </ScrollView>
       </Sheet>
     </>
   );
