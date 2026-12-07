@@ -1,39 +1,19 @@
-import { Text, View } from "react-native";
+import { Image, Text, View } from "react-native";
 import { useTheme } from "../state/uiStyle";
 import { monoFamily } from "../theme";
 
-/** Geometric Cortex monogram: an open accent ring (C) around a core dot, on a chrome tile. */
+// Metro asset module (a number on native, a URI on web); TS has no .png module types here.
+const appIcon = require("../../assets/icon.png") as number;
+
+/** The app icon itself (same artwork as the launcher and the Mac app's brand mark), clipped to a rounded tile. */
 export function CortexMonogram({ size = 22 }: { size?: number }) {
-  const { colors } = useTheme();
-  const ring = Math.round(size * 0.62);
-  const stroke = Math.max(2, Math.round(size * 0.11));
-  const core = Math.max(3, Math.round(size * 0.18));
   return (
-    <View
+    <Image
+      source={appIcon}
       accessibilityElementsHidden
-      style={{
-        width: size,
-        height: size,
-        borderRadius: Math.round(size * 0.27),
-        backgroundColor: colors.text,
-        alignItems: "center",
-        justifyContent: "center",
-      }}
-    >
-      <View
-        style={{
-          width: ring,
-          height: ring,
-          borderRadius: ring / 2,
-          borderWidth: stroke,
-          borderColor: colors.bg,
-          borderRightColor: "transparent",
-          transform: [{ rotate: "-45deg" }],
-          position: "absolute",
-        }}
-      />
-      <View style={{ width: core, height: core, borderRadius: core / 2, backgroundColor: colors.accent }} />
-    </View>
+      importantForAccessibility="no"
+      style={{ width: size, height: size, borderRadius: Math.round(size * 0.24) }}
+    />
   );
 }
 
