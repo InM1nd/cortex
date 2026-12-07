@@ -142,7 +142,7 @@ export function createSupabaseStore(db: SupabaseClient): CortexStore {
     async getSettings(ownerId) {
       const data = check(
         await db.from("settings").select(
-          "triage_provider, triage_model, triage_effort, transcribe_model, embed_model, audio_retention_days",
+          "triage_provider, triage_model, triage_effort, transcribe_model, embed_model, audio_retention_days, multi_speaker",
         ).eq("owner_id", ownerId).maybeSingle(),
         "load settings",
       );

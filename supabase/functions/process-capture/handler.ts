@@ -84,6 +84,7 @@ export async function processCapture(
         mimeType: audioMimeType(capture.audio_path),
         model: settings.transcribe_model,
         vocabulary: buildVocabulary(projects, tags),
+        multiSpeaker: settings.multi_speaker,
       });
       await store.updateCapture(capture.id, { transcript, status: "triaging", error: null });
       return { status: "triaging", next: "triage" };

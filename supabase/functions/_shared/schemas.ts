@@ -127,6 +127,7 @@ export const SettingsSchema = z.object({
   transcribe_model: z.string().min(1),
   embed_model: z.string().min(1),
   audio_retention_days: z.number().int(),
+  multi_speaker: z.boolean(),
 });
 export type Settings = z.infer<typeof SettingsSchema>;
 
@@ -137,6 +138,7 @@ export const DEFAULT_SETTINGS: Settings = {
   transcribe_model: "gemini-2.5-flash",
   embed_model: "gemini-embedding-001",
   audio_retention_days: 30,
+  multi_speaker: false,
 };
 
 export const CaptureRowSchema = z.object({

@@ -19,6 +19,8 @@ export interface TranscribeInput {
   model: string;
   /** Project titles and frequent tags, so names and jargon are spelled the user's way. */
   vocabulary: readonly string[];
+  /** Label turns as `Speaker 1:` …; off means one person dictating. */
+  multiSpeaker: boolean;
 }
 
 export interface ExtractFileInput {

@@ -43,6 +43,7 @@ Deno.test("system prompt states the limits and language rule", () => {
   assertStringIncludes(TRIAGE_SYSTEM_PROMPT, "6000 UTF-8 bytes");
   assertStringIncludes(TRIAGE_SYSTEM_PROMPT, "160 characters");
   assertStringIncludes(TRIAGE_SYSTEM_PROMPT, "Never translate");
+  assertStringIncludes(TRIAGE_SYSTEM_PROMPT, "make the FIRST item an overview");
 });
 
 Deno.test("sanitize: keeps candidate links, drops unknown ones, resolves project aliases", () => {

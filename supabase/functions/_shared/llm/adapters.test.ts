@@ -243,12 +243,14 @@ Deno.test("gemini: transcribes inline audio with the custom vocabulary", async (
     mimeType: "audio/mp4",
     model: "gemini-2.5-flash",
     vocabulary: ["Cortex", "Tandem"],
+    multiSpeaker: false,
   });
   assertEquals(transcript, "Привет, Cortex и Supabase");
   assertEquals(calls.uploads.length, 0);
   const contents = JSON.stringify(calls.generate[0]!.contents);
   assert(contents.includes("AQID"), "audio is sent inline as base64");
   assert(contents.includes("Cortex, Tandem"));
+  assert(contents.includes("no speaker labels"), "single speaker is the default");
 
   const empty = createGeminiAdapter({ client: geminiClient({ text: "   " }) });
   await assertRejects(
@@ -258,6 +260,7 @@ Deno.test("gemini: transcribes inline audio with the custom vocabulary", async (
         mimeType: "audio/mp4",
         model: "m",
         vocabulary: [],
+        multiSpeaker: false,
       }),
     LlmOutputError,
     "empty transcript",
@@ -272,10 +275,12 @@ Deno.test("gemini: large audio goes through the Files API and is deleted afterwa
     mimeType: "audio/mp4",
     model: "gemini-2.5-flash",
     vocabulary: [],
+    multiSpeaker: true,
   });
   assertEquals(calls.uploads.length, 1);
   assertEquals(calls.deleted, ["files/abc"]);
   assert(JSON.stringify(calls.generate[0]!.contents).includes("https://files/abc"));
+  assert(JSON.stringify(calls.generate[0]!.contents).includes("Speaker 1:"), "multi-speaker asks for labels");
 });
 
 Deno.test("gemini: embeds to 768 dimensions and rejects other sizes", async () => {

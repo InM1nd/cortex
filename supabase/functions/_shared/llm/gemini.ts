@@ -117,6 +117,10 @@ export function createGeminiAdapter(options: GeminiAdapterOptions): GeminiAdapte
           input.vocabulary.join(", ")
         }.`
         : "";
+      const speakers = input.multiSpeaker
+        ? "When more than one person speaks, start each turn on a new line with a label like `Speaker 1:` " +
+          "(use a name instead once the speakers say it). "
+        : "It is one person dictating: no speaker labels. ";
       try {
         const response = await client.models.generateContent({
           model: input.model,
@@ -127,9 +131,9 @@ export function createGeminiAdapter(options: GeminiAdapterOptions): GeminiAdapte
                 part,
                 {
                   text:
-                    "Transcribe this voice memo verbatim. The speaker may mix Russian and English: keep every " +
+                    "Transcribe this recording verbatim. The speaker may mix Russian and English: keep every " +
                     "word in the language it was spoken, do not translate, summarize or add commentary. " +
-                    "Use punctuation and paragraphs. Output only the transcript." + vocabulary,
+                    "Use punctuation and paragraphs. " + speakers + "Output only the transcript." + vocabulary,
                 },
               ],
             },

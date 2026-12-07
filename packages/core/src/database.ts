@@ -147,6 +147,7 @@ type SettingsRow = {
   transcribe_model: string;
   embed_model: string;
   audio_retention_days: number;
+  multi_speaker: boolean;
   updated_at: Timestamp;
 };
 
@@ -334,6 +335,7 @@ export type Database = {
           | "transcribe_model"
           | "embed_model"
           | "audio_retention_days"
+          | "multi_speaker"
           | "updated_at"
         >,
         Updates<SettingsRow>

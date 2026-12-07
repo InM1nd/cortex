@@ -13,6 +13,7 @@ Personal Second Brain & reusable solutions library across Android, Mac, CLI/MCP 
 - `supabase/migrations/0002_user_defaults.sql` — `settings` row + `_shared` project per user (`on_auth_user_created` trigger, `ensure_user_defaults()` RPC).
 - `supabase/functions` — Edge Functions (`process-capture`, `process-file`, `embed`, `search`, and `main` router for self-hosted edge-runtime).
 - `supabase/migrations/0003_security_hardening.sql` — FORCE RLS on internal tables, `search_notes` owner-spoofing guard, owned-path checks on `audio_path`/`storage_path` and Storage policies, pinned `search_path` on SECURITY DEFINER functions.
+- `supabase/migrations/0004_multi_speaker.sql` — `settings.multi_speaker` (default off): speaker labels in transcripts and meeting overviews.
 - `supabase/tests/verify_schema.sql` — schema contract checks (rolled back after running).
 - `supabase/tests/verify_security.sql` — adversarial RLS, FK, storage-traversal, injection and constraint checks (rolled back after running).
 - `scripts/security-scan.mjs` — public-repo hygiene gate (keys, tokens, JWTs, tailnet hosts, home paths, personal emails, secret files).
@@ -32,7 +33,7 @@ A fake secret in a test fixture needs the marker `security-scan: allow` on the s
 
 ## Database setup
 
-After applying the migrations (`0001`–`0003`, in order), point triggers and pg_cron at the functions (values in `.env.example`):
+After applying the migrations (`0001`–`0004`, in order), point triggers and pg_cron at the functions (values in `.env.example`):
 
 ```sql
 INSERT INTO public.cortex_internal_config (key, value) VALUES

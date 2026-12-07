@@ -111,6 +111,7 @@ Deno.test("audio capture: phase 1 transcribes, phase 2 triages", async () => {
   assertEquals(transcribed[0]!.mimeType, "audio/mp4");
   assertEquals(transcribed[0]!.model, "gemini-2.5-flash");
   assertEquals(transcribed[0]!.vocabulary, ["Cortex", "supabase", "tandem"]);
+  assertEquals(transcribed[0]!.multiSpeaker, false);
 
   const second = await processCapture(CAPTURE_ID, d);
   assertEquals(second, { status: "proposed", items: 1 });
