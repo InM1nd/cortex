@@ -5,16 +5,34 @@ const MIN = 240;
 /** The pane right of the divider keeps at least this much room. */
 const KEEP = 480;
 
-export function savedWidth(key: string, fallback: number): number {
+export function savedWidth(key: string, fallback: number, min = MIN): number {
   const value = Number(defaultStore().getItem(key));
-  return Number.isFinite(value) && value >= MIN ? value : fallback;
+  return Number.isFinite(value) && value >= min ? value : fallback;
 }
 
 /**
- * Vertical divider that resizes the first column of `target` through its `--list-w` variable.
+ * Vertical divider that resizes the pane before it through a CSS variable on `target` (`--list-w` by default).
  * Writes CSS directly while dragging (no re-render per pixel), saves once on release; double-click resets.
  */
-export function Resizer({ target, storageKey, fallback }: { target: RefObject<HTMLElement | null>; storageKey: string; fallback: number }) {
+export function Resizer({
+  target,
+  storageKey,
+  fallback,
+  variable = "--list-w",
+  min = MIN,
+  max = Infinity,
+  label = "Resize list",
+  className = "resizer",
+}: {
+  target: RefObject<HTMLElement | null>;
+  storageKey: string;
+  fallback: number;
+  variable?: string;
+  min?: number;
+  max?: number;
+  label?: string;
+  className?: string;
+}) {
   const start = (event: ReactPointerEvent<HTMLDivElement>) => {
     const host = target.current;
     const pane = event.currentTarget.previousElementSibling;
@@ -22,12 +40,12 @@ export function Resizer({ target, storageKey, fallback }: { target: RefObject<HT
     event.preventDefault();
     const handle = event.currentTarget;
     handle.setPointerCapture(event.pointerId);
-    const left = host.getBoundingClientRect().left;
-    const max = Math.max(MIN, host.clientWidth - KEEP);
+    const left = pane.getBoundingClientRect().left;
+    const limit = Math.min(max, Math.max(min, host.clientWidth - KEEP));
     let next = Math.round(pane.getBoundingClientRect().width);
     const move = (e: PointerEvent) => {
-      next = Math.round(Math.min(Math.max(e.clientX - left, MIN), max));
-      host.style.setProperty("--list-w", `${next}px`);
+      next = Math.round(Math.min(Math.max(e.clientX - left, min), limit));
+      host.style.setProperty(variable, `${next}px`);
     };
     const up = () => {
       handle.removeEventListener("pointermove", move);
@@ -40,8 +58,8 @@ export function Resizer({ target, storageKey, fallback }: { target: RefObject<HT
     handle.addEventListener("pointercancel", up);
   };
   const reset = () => {
-    target.current?.style.setProperty("--list-w", `${fallback}px`);
+    target.current?.style.setProperty(variable, `${fallback}px`);
     defaultStore().setItem(storageKey, String(fallback));
   };
-  return <div className="resizer" role="separator" aria-orientation="vertical" aria-label="Resize list" onPointerDown={start} onDoubleClick={reset} />;
+  return <div className={className} role="separator" aria-orientation="vertical" aria-label={label} onPointerDown={start} onDoubleClick={reset} />;
 }

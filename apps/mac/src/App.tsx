@@ -1,10 +1,11 @@
 import { SHARED_PROJECT_KEY } from "@cortex/core";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { Icon, type IconName } from "./components/icons.tsx";
 import { ProjectGlyph, ProjectTile } from "./components/ProjectGlyph.tsx";
 import appIcon from "../src-tauri/icons/128x128@2x.png";
 import { ProjectEditor } from "./components/ProjectEditor.tsx";
+import { Resizer, savedWidth } from "./components/Resizer.tsx";
 import { useProjectStyles } from "./lib/projectStyle.ts";
 import { lastShortcut } from "./lib/shortcut.ts";
 import { showCaptureWindow, updateGlobalShortcut } from "./lib/tauriBridge.ts";
@@ -26,6 +27,11 @@ const VIEWS: { view: Route["view"]; label: string; icon: IconName }[] = [
   { view: "map", label: "Map", icon: "map" },
   { view: "settings", label: "Settings", icon: "settings" },
 ];
+
+/** Expanded sidebar width per skin (icons-only mode stays fixed); mirrored by the clamp() in styles.css. */
+const SIDEBAR_WIDTH = { console: { key: "cortex.sidebar.width.console", fallback: 208 }, desk: { key: "cortex.sidebar.width.desk", fallback: 236 } } as const;
+const SIDEBAR_MIN = 180;
+const SIDEBAR_MAX = 420;
 
 export function App() {
   const { ready, config, session } = useApp();
@@ -52,6 +58,8 @@ function Workspace() {
   const { outboxError } = useApp();
   const { captures, harvestCount, error } = useWorkspace();
   const [palette, setPalette] = useState(false);
+  const shell = useRef<HTMLDivElement>(null);
+  const sidebarWidth = savedWidth(SIDEBAR_WIDTH[style].key, SIDEBAR_WIDTH[style].fallback, SIDEBAR_MIN);
   useProjectStyles(); // Project icon/color edits repaint every view.
   const waiting = captures.filter((c) => c.status === "proposed").length + harvestCount;
 
@@ -90,8 +98,12 @@ function Workspace() {
   }, []);
 
   return (
-    <div className={`shell shell-${style} sidebar-${sidebar}`}>
-      {style === "desk" ? <DeskChrome route={route} waiting={waiting} onSearch={() => setPalette(true)} /> : <ConsoleChrome route={route} waiting={waiting} onSearch={() => setPalette(true)} />}
+    <div ref={shell} className={`shell shell-${style} sidebar-${sidebar}`} style={{ "--sidebar-w": `${sidebarWidth}px` } as CSSProperties}>
+      {style === "desk" ? (
+        <DeskChrome route={route} waiting={waiting} onSearch={() => setPalette(true)} shell={shell} />
+      ) : (
+        <ConsoleChrome route={route} waiting={waiting} onSearch={() => setPalette(true)} shell={shell} />
+      )}
       <main className="content">
         {outboxError && <div className="banner warn">{outboxError}</div>}
         {error && <div className="banner warn">{error}</div>}
@@ -116,7 +128,20 @@ function useSidebarProjects() {
 }
 
 /** Desk: a light title row (search, sync) over a floating sidebar card and the view's cards. */
-function DeskChrome({ route, waiting, onSearch }: { route: Route; waiting: number; onSearch: () => void }) {
+/** Drag handle on the sidebar's right edge; must follow the sidebar element directly (it measures its previous sibling). */
+function SidebarResizer({ shell, skin }: { shell: RefObject<HTMLDivElement | null>; skin: keyof typeof SIDEBAR_WIDTH }) {
+  const { key, fallback } = SIDEBAR_WIDTH[skin];
+  return <Resizer target={shell} storageKey={key} fallback={fallback} variable="--sidebar-w" min={SIDEBAR_MIN} max={SIDEBAR_MAX} label="Resize sidebar" className="resizer sidebar-resizer" />;
+}
+
+interface ChromeProps {
+  route: Route;
+  waiting: number;
+  onSearch: () => void;
+  shell: RefObject<HTMLDivElement | null>;
+}
+
+function DeskChrome({ route, waiting, onSearch, shell }: ChromeProps) {
   const mode = useSidebarMode();
   const { ordered, counts, projectName } = useSidebarProjects();
   const [editing, setEditing] = useState<string | null>(null);
@@ -195,6 +220,7 @@ function DeskChrome({ route, waiting, onSearch }: { route: Route; waiting: numbe
           </div>
         </nav>
       )}
+      {mode === "expanded" && <SidebarResizer shell={shell} skin="desk" />}
       {editing && <ProjectEditor projectKey={editing} onClose={() => setEditing(null)} />}
     </>
   );
@@ -210,7 +236,7 @@ function Brand() {
   );
 }
 
-function ConsoleChrome({ route, waiting, onSearch }: { route: Route; waiting: number; onSearch: () => void }) {
+function ConsoleChrome({ route, waiting, onSearch, shell }: ChromeProps) {
   const mode = useSidebarMode();
   const { ordered, counts, projectName } = useSidebarProjects();
   const [editing, setEditing] = useState<string | null>(null);
@@ -295,6 +321,7 @@ function ConsoleChrome({ route, waiting, onSearch }: { route: Route; waiting: nu
           </div>
         </nav>
       )}
+      {mode === "expanded" && <SidebarResizer shell={shell} skin="console" />}
       {editing && <ProjectEditor projectKey={editing} onClose={() => setEditing(null)} />}
     </>
   );

@@ -264,7 +264,7 @@ select.input { width: auto; min-width: 140px; }
 
 /* ---------------------------------------------------------------- Shell */
 .splash { height: 100%; }
-.shell { display: grid; height: 100%; }
+.shell { display: grid; height: 100%; position: relative; }
 .content { overflow: auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .content > section { flex: 1; min-height: 0; }
 .view-head { display: flex; align-items: center; gap: 14px; height: 48px; padding: 0 24px; border-bottom: 1px solid var(--border); flex: none; }
@@ -277,7 +277,7 @@ select.input { width: auto; min-width: 140px; }
 .shell-desk.sidebar-hidden { column-gap: 0; }
 .deskbar { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; min-width: 0; }
 /* Lead = traffic lights + sidebar toggle; as wide as the sidebar so search lines up with the content. */
-.deskbar-lead { flex: none; width: 236px; display: flex; justify-content: flex-end; padding-left: 76px; }
+.deskbar-lead { flex: none; width: clamp(180px, var(--sidebar-w, 236px), 420px); display: flex; justify-content: flex-end; padding-left: 76px; }
 .sidebar-icons .deskbar-lead, .sidebar-hidden .deskbar-lead { width: auto; }
 .deskbar-lead .icon-btn { width: 32px; height: 32px; display: grid; place-items: center; color: var(--muted); }
 .deskbar-lead .icon-btn:hover { color: var(--text); }
@@ -285,7 +285,7 @@ select.input { width: auto; min-width: 140px; }
 .desk-search:hover { color: var(--muted); }
 .desk-search kbd { background: var(--raised); border: none; }
 .deskbar .sync { height: 34px; padding: 0 14px; border-radius: 999px; background: var(--surface); box-shadow: var(--shadow-card); color: var(--text-soft); flex: none; }
-.sidebar { grid-row: 2; width: 236px; background: var(--sidebar); border-radius: 20px; box-shadow: var(--shadow-card); display: flex; flex-direction: column; padding: 14px 10px 10px; gap: 2px; min-height: 0; overflow: auto; }
+.sidebar { grid-row: 2; width: clamp(180px, var(--sidebar-w, 236px), 420px); background: var(--sidebar); border-radius: 20px; box-shadow: var(--shadow-card); display: flex; flex-direction: column; padding: 14px 10px 10px; gap: 2px; min-height: 0; overflow: auto; }
 .brand { display: flex; align-items: center; gap: 9px; padding: 0 4px 12px; font-size: 15px; letter-spacing: -0.01em; color: var(--text); flex: none; }
 .brand-logo { width: 34px; height: 34px; margin: -2px; flex: none; }
 .rail .brand { padding: 4px 6px 10px; color: var(--sidebar-text); font-size: 14px; }
@@ -361,7 +361,11 @@ select.input { width: auto; min-width: 140px; }
 .cmdbox:hover { border-color: var(--input); color: var(--muted); }
 .cmdbar .sync { width: 218px; justify-content: flex-end; font-family: var(--mono); font-size: 11px; }
 .rail { background: var(--sidebar); display: flex; flex-direction: column; gap: 2px; padding: 10px 8px; border-right: 1px solid var(--raised); min-height: 0; overflow: auto; grid-row: 2; }
-.rail-expanded { width: 208px; }
+.rail-expanded { width: clamp(180px, var(--sidebar-w, 208px), 420px); }
+/* Sidebar drag handle: absolutely placed in the sidebar's grid cell so the shell grid keeps its columns. */
+.resizer.sidebar-resizer { grid-column: 1 / 2; grid-row: 2 / 3; position: absolute; top: 0; bottom: 0; right: -3px; width: 5px; z-index: 2; }
+.resizer.sidebar-resizer::after { background: transparent; }
+.shell-desk .resizer.sidebar-resizer { right: -10px; width: 10px; }
 .rail-icons { width: 60px; align-items: center; }
 .rail-item { font: inherit; font-size: 13.5px; height: 34px; border-radius: 8px; display: flex; align-items: center; gap: 11px; padding: 0 10px; color: var(--sidebar-muted); position: relative; background: none; border: none; text-align: left; flex: none; }
 .rail-icons .rail-item { width: 42px; height: 40px; justify-content: center; padding: 0; }
