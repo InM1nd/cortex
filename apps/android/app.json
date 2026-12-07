@@ -69,7 +69,8 @@
               "targetCellHeight": 1,
               "maxResizeHeight": "110dp",
               "resizeMode": "horizontal|vertical",
-              "updatePeriodMillis": 0
+              "updatePeriodMillis": 0,
+              "widgetCategory": "home_screen|keyguard"
             }
           ]
         }
