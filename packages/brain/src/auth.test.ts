@@ -137,6 +137,8 @@ describe("session refresh", () => {
     [400, '{"code":400,"error_code":"refresh_token_not_found","msg":"Invalid Refresh Token: Refresh Token Not Found"}'],
     [400, '{"error":"invalid_grant","error_description":"Invalid Refresh Token"}'],
     [401, '{"error_code":"refresh_token_already_used"}'],
+    [400, '{"error_code":"session_not_found"}'],
+    [401, '{"error_code":"session_expired"}'],
   ])("treats %i %s as logged out", async (status, body) => {
     const dir = tempDir("auth");
     await writeSession(dir, expiredSession());

@@ -189,7 +189,7 @@ function sessionFromTokens(url: string, anonKey: string, body: unknown, nowMs: n
 }
 
 /** GoTrue errors after which the refresh token can never work again. */
-const TERMINAL_REFRESH_ERRORS = new Set(["refresh_token_not_found", "refresh_token_already_used", "invalid_grant"]);
+const TERMINAL_REFRESH_ERRORS = new Set(["refresh_token_not_found", "refresh_token_already_used", "invalid_grant", "session_not_found", "session_expired"]);
 
 function isTerminalRefreshError(status: number, body: string): boolean {
   if (status !== 400 && status !== 401) return false;
