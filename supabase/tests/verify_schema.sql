@@ -151,6 +151,10 @@ BEGIN
   SELECT slug INTO v_first FROM search_notes('', (SELECT v FROM t_vec WHERE name = 'x'), 'cortex') LIMIT 1;
   ASSERT v_first = 'vector-only', format('vector search returned %s first', v_first);
 
+  -- 0009: an embedding orthogonal to every note (cosine distance 1 > 0.65) ranks nothing.
+  ASSERT (SELECT count(*) FROM search_notes('', (SELECT v FROM t_vec WHERE name = 'z'), 'cortex')) = 0,
+    'vector branch must drop notes beyond the cosine distance threshold';
+
   -- Trigram tolerates a typo the full-text branch cannot match.
   SELECT slug INTO v_first FROM search_notes('conection poolin', NULL, 'cortex') LIMIT 1;
   ASSERT v_first = 'pg-pooling', format('trigram search returned %s first', v_first);

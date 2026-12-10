@@ -14,6 +14,8 @@ export interface MirrorNote {
   status: string;
   stale: boolean;
   token_estimate: number;
+  /** `YYYY-MM-DD` from frontmatter `updated:` (the mirror stores the date only). */
+  updated: string;
   body: string;
 }
 
@@ -54,6 +56,7 @@ export async function loadMirrorNotes(dir: string): Promise<MirrorNote[]> {
       status: str(meta.status),
       stale: stale.has(slug),
       token_estimate: typeof meta.tokens === "number" ? meta.tokens : 0,
+      updated: str(meta.updated),
       body: parsed.body,
     });
   }
@@ -68,27 +71,55 @@ export interface OfflineQuery {
   limit: number;
 }
 
-/** Term-match ranking over active notes: title/tags weigh 3, summary 2, body 1. */
+/** Unicode words; `-`/`.` join compounds (`react-native`, `next.js`), anything else (`/`, space) splits. */
+const WORD = /[\p{L}\p{N}]+(?:[-.][\p{L}\p{N}]+)*/gu;
+
+/** Query terms: whole words/compounds, lowercased. */
+export function queryTerms(query: string): string[] {
+  return [...new Set(query.toLowerCase().match(WORD) ?? [])];
+}
+
+/** Searchable tokens of a text: every word and compound plus the parts of each compound. */
+export function textTokens(text: string): Set<string> {
+  const tokens = new Set<string>();
+  for (const word of text.toLowerCase().match(WORD) ?? []) {
+    tokens.add(word);
+    for (const part of word.split(/[-.]/)) tokens.add(part);
+  }
+  return tokens;
+}
+
+/**
+ * Whole-token ranking over active notes (title/tags weigh 3, summary 2, body 1), so `expo` never
+ * matches `export` and `ui` never matches `build`. No prefix matching on purpose: any prefix rule
+ * loose enough to help also brings `expo` → `export` back. An empty query lists newest first, as
+ * online search does.
+ */
 export function searchMirrorNotes(notes: readonly MirrorNote[], q: OfflineQuery): MirrorNote[] {
-  const terms = q.query.toLowerCase().split(/\s+/).filter((t) => t.length > 0);
+  const terms = queryTerms(q.query);
   const scored: { note: MirrorNote; score: number }[] = [];
   for (const note of notes) {
     if (note.status !== "active") continue;
     if (q.type && note.type !== q.type) continue;
     if (q.projectKeys && !q.projectKeys.includes(note.project_key ?? "")) continue;
-    const title = note.title.toLowerCase();
-    const tags = note.tags.join(" ").toLowerCase();
-    const summary = note.summary.toLowerCase();
-    const body = note.body.toLowerCase();
     let score = 0;
-    for (const term of terms) {
-      if (title.includes(term)) score += 3;
-      if (tags.includes(term)) score += 3;
-      if (summary.includes(term)) score += 2;
-      if (body.includes(term)) score += 1;
+    if (terms.length > 0) {
+      const title = textTokens(note.title);
+      const tags = textTokens(note.tags.join(" "));
+      const summary = textTokens(note.summary);
+      const body = textTokens(note.body);
+      for (const term of terms) {
+        if (title.has(term)) score += 3;
+        if (tags.has(term)) score += 3;
+        if (summary.has(term)) score += 2;
+        if (body.has(term)) score += 1;
+      }
+      if (score === 0) continue;
     }
-    if (terms.length === 0 || score > 0) scored.push({ note, score });
+    scored.push({ note, score });
   }
-  scored.sort((a, b) => b.score - a.score || a.note.title.localeCompare(b.note.title));
+  scored.sort(
+    (a, b) => b.score - a.score || b.note.updated.localeCompare(a.note.updated) || a.note.title.localeCompare(b.note.title),
+  );
   return scored.slice(0, q.limit).map((s) => s.note);
 }

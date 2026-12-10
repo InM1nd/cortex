@@ -16,6 +16,7 @@ import {
 } from "@cortex/core";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { NotLoggedInError } from "./auth.ts";
 import { DEFAULT_GET_BYTES, errorMessage, OfflineError } from "./config.ts";
 import { projectDir, safeFileName } from "./mirror.ts";
 import { loadMirrorNotes, searchMirrorNotes, type MirrorNote } from "./offline.ts";
@@ -90,7 +91,7 @@ export type ToolName = "brain_search" | "brain_get" | "brain_save";
 export interface ToolContext {
   cwd: string;
   mirrorDir: string;
-  /** Connected store; throws `OfflineError` when the server is unreachable. */
+  /** Connected store; throws `OfflineError` when unreachable, `NotLoggedInError` without a session. */
   store: () => Promise<BrainStore>;
   uuid?: () => string;
 }
@@ -103,6 +104,19 @@ const text = (value: string, isError = false): ToolResult => ({
 });
 
 export const OFFLINE_NOTE = "(offline mirror)";
+
+/**
+ * Read-only tools fall back to the mirror: always when offline, and without a session only if a
+ * mirror exists, so an agent with nothing local still sees "not logged in". Anything else rethrows.
+ */
+async function mirrorFallback(error: unknown, mirrorDir: string): Promise<MirrorNote[]> {
+  if (error instanceof OfflineError) return loadMirrorNotes(mirrorDir);
+  if (error instanceof NotLoggedInError) {
+    const notes = await loadMirrorNotes(mirrorDir);
+    if (notes.length > 0) return notes;
+  }
+  throw error;
+}
 
 // ---------------------------------------------------------------------------
 // brain_search
@@ -118,10 +132,14 @@ const SearchArgs = z.object({
 export async function brainSearch(ctx: ToolContext, input: unknown): Promise<ToolResult> {
   const args = SearchArgs.parse(input);
   const repo = args.project ? null : detectRepo(ctx.cwd);
+  let mirror: MirrorNote[];
   try {
     const store = await ctx.store();
+    // Outside a git repo the default scope is `_shared` only: never every project's private notes.
     const projectKey =
-      args.project === "*" ? null : (args.project ?? (repo ? await ensureProjectRegistered(store, ctx.cwd) : null));
+      args.project === "*"
+        ? null
+        : (args.project ?? (repo ? await ensureProjectRegistered(store, ctx.cwd) : SHARED_PROJECT_KEY));
     const results = await store.search({
       query: args.query,
       projectKey,
@@ -130,11 +148,17 @@ export async function brainSearch(ctx: ToolContext, input: unknown): Promise<Too
     });
     return text(results.length === 0 ? "no results" : results.map(formatSearchLine).join("\n"));
   } catch (error) {
-    if (!(error instanceof OfflineError)) throw error;
+    mirror = await mirrorFallback(error, ctx.mirrorDir);
   }
   const projectKeys =
-    args.project === "*" ? null : args.project ? [args.project] : repo ? [...repoKeys(repo), SHARED_PROJECT_KEY] : null;
-  const hits = searchMirrorNotes(await loadMirrorNotes(ctx.mirrorDir), {
+    args.project === "*"
+      ? null
+      : args.project
+        ? [args.project]
+        : repo
+          ? [...repoKeys(repo), SHARED_PROJECT_KEY]
+          : [SHARED_PROJECT_KEY];
+  const hits = searchMirrorNotes(mirror, {
     query: args.query,
     projectKeys,
     type: args.type,
@@ -203,6 +227,7 @@ export function packForAgent(
 export async function brainGet(ctx: ToolContext, input: unknown): Promise<ToolResult> {
   const args = GetArgs.parse(input);
   const ids = [...new Set(args.ids)];
+  let mirror: MirrorNote[];
   try {
     const store = await ctx.store();
     const notes = new Map((await store.getNotes(ids)).map((n) => [n.id, n]));
@@ -216,9 +241,9 @@ export async function brainGet(ctx: ToolContext, input: unknown): Promise<ToolRe
     const missing = ids.filter((id) => !notes.has(id)).map((id) => ({ id, reason: "not found" }));
     return text(packForAgent(items, missing, args.max_bytes));
   } catch (error) {
-    if (!(error instanceof OfflineError)) throw error;
+    mirror = await mirrorFallback(error, ctx.mirrorDir);
   }
-  const byId = new Map((await loadMirrorNotes(ctx.mirrorDir)).map((n) => [n.id, n]));
+  const byId = new Map(mirror.map((n) => [n.id, n]));
   const items = ids.flatMap((id) => {
     const note = byId.get(id);
     return note ? [{ id, content: renderMirrorNote(note) }] : [];

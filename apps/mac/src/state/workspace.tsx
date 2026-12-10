@@ -67,7 +67,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [loadCaptures, loadNotes, loadProjects]);
 
   useEffect(() => {
-    void reload();
+    let cancelled = false;
+    let loaded = false;
     const debounced = (key: string, fn: () => Promise<void>) => () => {
       clearTimeout(timers.current[key]);
       timers.current[key] = setTimeout(() => void fn().catch((e: unknown) => setError(errorMessage(e))), 400);
@@ -79,9 +80,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       .on("postgres_changes", { event: "*", schema: "public", table: "attachments" }, debounced("notes", loadNotes))
       .on("postgres_changes", { event: "*", schema: "public", table: "promotions" }, debounced("notes", loadNotes))
       .on("postgres_changes", { event: "*", schema: "public", table: "projects" }, debounced("projects", loadProjects))
-      .subscribe();
+      // Subscribe before the snapshot: changes landing between fetch and subscribe would be lost.
+      // Every (re)SUBSCRIBED refetches to cover a disconnect gap; a failing channel (retried by
+      // realtime) still loads once so the app never stays on the cached index. CLOSED is cleanup.
+      .subscribe((status) => {
+        if (cancelled) return;
+        if (status === "SUBSCRIBED" || (!loaded && (status === "CHANNEL_ERROR" || status === "TIMED_OUT"))) {
+          loaded = true;
+          void reload();
+        }
+      });
     const pending = timers.current;
     return () => {
+      cancelled = true;
       for (const timer of Object.values(pending)) clearTimeout(timer);
       void client.removeChannel(channel);
     };
