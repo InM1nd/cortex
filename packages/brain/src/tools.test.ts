@@ -133,6 +133,13 @@ describe("brain_get", () => {
     }
   });
 
+  it("treats a trashed note as not found", async () => {
+    const note = makeNote({ slug: "gone", title: "Gone", deleted_at: "2026-12-01T00:00:00.000Z" });
+    store.notes.push(note);
+    expect(out(await callTool(ctx, "brain_search", { query: "gone", project: "*" }))).not.toContain(note.id);
+    expect(out(await callTool(ctx, "brain_get", { ids: [note.id] }))).toContain(`${note.id} (not found)`);
+  });
+
   it("reads notes from the mirror when offline", async () => {
     const note = makeNote({ slug: "cached", title: "Cached note", project_key: "_shared", body_md: "from disk" });
     await writeMirror(
@@ -170,6 +177,14 @@ describe("brain_save", () => {
     expect(out(await callTool(ctx, "brain_save", { ...harvest, body_md: "Use `retry()` v2." }))).toMatch(/^updated draft /);
     expect(store.notes).toHaveLength(1);
     expect(store.notes[0]).toMatchObject({ status: "draft", body_md: "Use `retry()` v2." });
+  });
+
+  it("restores a trashed note saved again under its dedupe_key", async () => {
+    await callTool(ctx, "brain_save", harvest);
+    store.notes[0]!.deleted_at = "2026-12-01T00:00:00.000Z";
+    expect(out(await callTool(ctx, "brain_save", harvest))).toMatch(/^updated draft /);
+    expect(store.notes).toHaveLength(1);
+    expect(store.notes[0]).toMatchObject({ deleted_at: null, status: "draft" });
   });
 
   it("uses origin agent and collision-safe slugs without a harvest dedupe key", async () => {

@@ -59,7 +59,8 @@ export interface BrainStore extends ProjectStore {
   search(params: SearchParams): Promise<SearchNoteResult[]>;
   getNotes(ids: readonly string[]): Promise<NoteDoc[]>;
   getAttachments(noteIds: readonly string[]): Promise<AttachmentMeta[]>;
-  findNoteByDedupe(dedupeKey: string): Promise<(NoteDoc & { origin: string }) | null>;
+  /** Includes a trashed note (`deleted_at` set): the dedupe key stays unique across Trash. */
+  findNoteByDedupe(dedupeKey: string): Promise<(NoteDoc & { origin: string; deleted_at: string | null }) | null>;
   slugsInProject(projectKey: string | null, prefix: string): Promise<string[]>;
   insertNote(row: TablesInsert<"notes">): Promise<{ id: string; slug: string }>;
   updateNote(id: string, patch: TablesUpdate<"notes">): Promise<void>;
@@ -154,7 +155,7 @@ export class SupabaseStore implements BrainStore, MirrorSource {
 
   async getNotes(ids: readonly string[]): Promise<NoteDoc[]> {
     if (ids.length === 0) return [];
-    return must(await this.db.from("notes").select(NOTE_COLUMNS).in("id", [...ids]));
+    return must(await this.db.from("notes").select(NOTE_COLUMNS).in("id", [...ids]).is("deleted_at", null));
   }
 
   async getAttachments(noteIds: readonly string[]): Promise<AttachmentMeta[]> {
@@ -168,7 +169,7 @@ export class SupabaseStore implements BrainStore, MirrorSource {
     const row = must(
       await this.db
         .from("notes")
-        .select(`${NOTE_COLUMNS}, origin`)
+        .select(`${NOTE_COLUMNS}, origin, deleted_at`)
         .eq("dedupe_key", dedupeKey)
         .limit(1),
     );
@@ -214,7 +215,13 @@ export class SupabaseStore implements BrainStore, MirrorSource {
   async listSourcedNotes(repoKeys: readonly string[]): Promise<NoteDoc[]> {
     if (repoKeys.length === 0) return [];
     return fetchAllPages((from, to) =>
-      this.db.from("notes").select(NOTE_COLUMNS).in("source->>repo_key", [...repoKeys]).order("id").range(from, to),
+      this.db
+        .from("notes")
+        .select(NOTE_COLUMNS)
+        .in("source->>repo_key", [...repoKeys])
+        .is("deleted_at", null)
+        .order("id")
+        .range(from, to),
     );
   }
 
@@ -242,6 +249,7 @@ export class SupabaseStore implements BrainStore, MirrorSource {
           .from("notes")
           .select(NOTE_COLUMNS)
           .in("status", ["active", "archived"])
+          .is("deleted_at", null)
           .order("id")
           .range(from, to),
       ),
