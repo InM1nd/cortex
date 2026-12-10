@@ -429,6 +429,10 @@ BEGIN
   PERFORM pg_temp.expect_error('self link',
     'INSERT INTO links (from_id, to_id, kind) SELECT id, id, ''relates'' FROM notes WHERE slug = ''bob-note''', ARRAY['23514']);
   -- Enumerations.
+  PERFORM pg_temp.expect_error('invalid note status',
+    'UPDATE notes SET status = ''finished'' WHERE slug = ''bob-note''', ARRAY['23514']);
+  PERFORM pg_temp.expect_error('invalid note reuse_status',
+    'UPDATE notes SET reuse_status = ''maybe'' WHERE slug = ''bob-note''', ARRAY['23514']);
   PERFORM pg_temp.expect_error('invalid capture source',
     'INSERT INTO captures (client_id, source, kind, raw_text) VALUES (gen_random_uuid(), ''evil'', ''text'', ''x'')', ARRAY['23514']);
   PERFORM pg_temp.expect_error('raw_text over 100000 bytes',
