@@ -211,6 +211,16 @@ export async function cacheNoteDetail(detail: NoteDetail): Promise<void> {
   );
 }
 
+/** Drops notes that left the list for good (moved to Trash or deleted). */
+export async function uncacheNotes(ids: readonly string[]): Promise<void> {
+  const user = cacheUser;
+  if (ids.length === 0 || !user) return;
+  const db = await getDb();
+  await db.withTransactionAsync(async () => {
+    for (const id of ids) await db.runAsync("DELETE FROM cached_notes WHERE user_id = ? AND id = ?", user, id);
+  });
+}
+
 export async function getCachedNote(id: string): Promise<NoteDetail | null> {
   const user = cacheUser;
   if (!user) return null;

@@ -36,7 +36,7 @@ export function seedTables(now = Date.now()): DemoTables {
     n: number,
     minutesAgo: number,
     fields: Pick<Tables<"notes">, "project_key" | "type" | "title" | "summary" | "body_md" | "tags"> &
-      Partial<Pick<Tables<"notes">, "status" | "stale" | "source" | "version">>,
+      Partial<Pick<Tables<"notes">, "status" | "stale" | "source" | "version" | "deleted_at">>,
   ): Tables<"notes"> => ({
     id: id(n),
     owner_id,
@@ -54,6 +54,7 @@ export function seedTables(now = Date.now()): DemoTables {
     embedding: null,
     created_at: ago(minutesAgo + 30),
     updated_at: ago(minutesAgo),
+    deleted_at: null,
     ...fields,
   });
 
@@ -152,6 +153,7 @@ export function seedTables(now = Date.now()): DemoTables {
       summary: "One-liner to follow edge function logs while testing triage.",
       tags: ["supabase", "cli"],
       body_md: "```sh\nsupabase functions logs triage --tail\n```",
+      deleted_at: ago(2 * day),
     }),
     note(108, 20 * day, {
       project_key: null,

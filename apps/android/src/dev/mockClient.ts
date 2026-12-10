@@ -250,6 +250,15 @@ class MockQuery implements PromiseLike<{ data: unknown; error: DbError | null }>
     this.filters.push((row) => columnValue(row, column) === value);
     return this;
   }
+  is(column: string, value: null) {
+    this.filters.push((row) => (row[column] ?? null) === value);
+    return this;
+  }
+  /** Only `not(column, "is", null)`. */
+  not(column: string, _operator: "is", value: null) {
+    this.filters.push((row) => (row[column] ?? null) !== value);
+    return this;
+  }
   in(column: string, values: readonly unknown[]) {
     this.filters.push((row) => values.includes(row[column]));
     return this;
@@ -352,7 +361,8 @@ class MockQuery implements PromiseLike<{ data: unknown; error: DbError | null }>
         const written = table.filter((row) => this.matches(row));
         for (const row of written) {
           const previous = { ...row };
-          Object.assign(row, this.changes, { updated_at: now }, bumpVersion(this.table, row, this.changes));
+          const trashOnly = this.table === "notes" && Object.keys(this.changes).every((key) => key === "deleted_at");
+          Object.assign(row, this.changes, trashOnly ? {} : { updated_at: now }, bumpVersion(this.table, row, this.changes));
           this.backend.afterWrite(this.table, row, previous);
         }
         if (written.length > 0) this.backend.emit(this.table);
@@ -370,6 +380,8 @@ class MockQuery implements PromiseLike<{ data: unknown; error: DbError | null }>
 
 function bumpVersion(table: string, row: Row, changes: Row): Row {
   if (table !== "notes") return {};
+  // Like cortex_notes_before_write: trash/restore (`deleted_at` only) is not a new version.
+  if (Object.keys(changes).every((key) => key === "deleted_at")) return {};
   const body = typeof changes.body_md === "string" ? { token_estimate: estimateTokens(changes.body_md) } : {};
   return { version: Number(row.version ?? 1) + 1, ...body };
 }
@@ -402,6 +414,7 @@ function withDefaults(table: string, input: Row, now: string): Row {
         content_hash: null,
         dedupe_key: null,
         capture_id: null,
+        deleted_at: null,
         ...input,
         token_estimate: estimateTokens(String(input.body_md ?? "")),
       };
@@ -441,7 +454,7 @@ function search(backend: MockBackend, body: Row) {
   const projectKey = body.project_key as string | null;
   return backend
     .rows("notes")
-    .filter((note) => !statuses || statuses.includes(String(note.status)))
+    .filter((note) => note.deleted_at == null && (!statuses || statuses.includes(String(note.status))))
     .filter((note) => !types || types.includes(String(note.type)))
     .filter((note) => projectKey === null || note.project_key === projectKey || (body.include_shared === true && note.project_key === "_shared"))
     .map((note) => {
@@ -479,7 +492,18 @@ export function createMockClient(backend: MockBackend): CortexClient {
 
   const client = {
     from: (table: string) => new MockQuery(backend, table),
-    rpc: async () => ({ data: null, error: null }),
+    rpc: async (name: string, args: { p_ids?: string[] } = {}) => {
+      const refused = await backend.gate("rpc", true);
+      if (refused) return { data: null, error: refused };
+      if (name !== "cortex_delete_notes_forever") return { data: null, error: null };
+      // Only notes already in Trash; links, attachments and promotions cascade like the real FKs.
+      const gone = new Set(backend.rows("notes").filter((n) => n.deleted_at != null && args.p_ids?.includes(String(n.id))).map((n) => n.id));
+      backend.tables.notes = backend.rows("notes").filter((n) => !gone.has(n.id));
+      backend.tables.links = backend.rows("links").filter((l) => !gone.has(l.from_id) && !gone.has(l.to_id));
+      for (const table of ["attachments", "promotions"]) backend.tables[table] = backend.rows(table).filter((r) => !gone.has(r.note_id));
+      backend.emit("notes");
+      return { data: gone.size, error: null };
+    },
     channel: () => new MockChannel(backend),
     removeChannel: async (channel: MockChannel) => {
       backend.removeChannel(channel);
