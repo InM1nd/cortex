@@ -17,7 +17,7 @@ const clone = <T>(value: T): T => structuredClone(value);
 
 const DEFAULTS: Record<string, () => Row> = {
   notes: () => ({
-    id: crypto.randomUUID(), project_key: null, summary: "", body_md: "", tags: [], status: "active", origin: "manual",
+    id: crypto.randomUUID(), project_key: null, summary: "", body_md: "", tags: [], status: "active", reuse_status: null, origin: "manual",
     capture_id: null, source: {}, stale: false, dedupe_key: null, content_hash: null, version: 1,
   }),
   captures: () => ({
@@ -96,7 +96,7 @@ class MockDb {
     }
     if (table === "promotions" && !patch) {
       this.later(1500, "promotions", row, { status: "claimed" });
-      this.later(3500, "promotions", row, { status: "created", card_id: "card-mock", card_status: "Backlog" });
+      this.later(3500, "promotions", row, { status: "created", card_id: "card-mock", card_status: "backlog" });
     }
   }
 

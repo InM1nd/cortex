@@ -120,7 +120,7 @@ function useSidebarProjects() {
   const { projects, projectName, index } = useWorkspace();
   const counts = useMemo(() => {
     const map = new Map<string | null, number>();
-    for (const note of index) if (note.status !== "archived") map.set(note.project_key, (map.get(note.project_key) ?? 0) + 1);
+    for (const note of index) if (note.status !== "archived" && note.status !== "done") map.set(note.project_key, (map.get(note.project_key) ?? 0) + 1);
     return map;
   }, [index]);
   const byName = (a: { key: string }, b: { key: string }) => projectName(a.key).localeCompare(projectName(b.key));

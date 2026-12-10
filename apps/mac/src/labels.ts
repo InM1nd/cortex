@@ -51,7 +51,24 @@ const NOTE_STATUS: Record<string, { text: string; tone: Tone }> = {
   proposed: { text: "Proposed", tone: "warning" },
   draft: { text: "Draft", tone: "warning" },
   active: { text: "Active", tone: "success" },
+  done: { text: "Done", tone: "accent" },
   archived: { text: "Archived", tone: "faint" },
+};
+const REUSE_STATUS: Record<string, { text: string; tone: Tone }> = {
+  proven: { text: "Proven", tone: "success" },
+  none: { text: "No reuse", tone: "faint" },
+  unassessed: { text: "Reuse unassessed", tone: "warning" },
+};
+// Tandem board columns as the connector writes them to promotions.card_status.
+const CARD_STATUS: Record<string, { text: string; tone: Tone }> = {
+  backlog: { text: "Backlog", tone: "muted" },
+  ready: { text: "Ready", tone: "accent" },
+  inProgress: { text: "In progress", tone: "accent" },
+  inReview: { text: "In review", tone: "accent" },
+  blocked: { text: "Blocked", tone: "warning" },
+  completed: { text: "Completed", tone: "success" },
+  done: { text: "Done", tone: "success" },
+  cancelled: { text: "Cancelled on board", tone: "danger" },
 };
 const ATTACHMENT_STATUS: Record<string, { text: string; tone: Tone }> = {
   queued: { text: "Queued", tone: "muted" },
@@ -69,6 +86,14 @@ const LINK_GROUP_OUT: Record<string, string> = { relates: "Related", derived_fro
 const LINK_GROUP_IN: Record<string, string> = { relates: "Related", derived_from: "Source for", duplicates: "Duplicated by", implements: "Implemented by", supersedes: "Replaced by" };
 export const linkGroupLabel = (kind: string, direction: "out" | "in"): string => (direction === "out" ? LINK_GROUP_OUT : LINK_GROUP_IN)[kind] ?? kind;
 export const noteStatusLabel = (status: string) => NOTE_STATUS[status] ?? { text: status, tone: "muted" as Tone };
+export const reuseStatusLabel = (status: string) => REUSE_STATUS[status] ?? { text: status, tone: "muted" as Tone };
+export const cardStatusLabel = (status: string) => CARD_STATUS[status] ?? { text: status, tone: "muted" as Tone };
+/** "Proven", "Done · No reuse", "Done · Reuse unassessed" — the reuse outcome of a (done) note. */
+export function reuseOutcomeLabel(note: { status: string; reuse_status: string | null }): { text: string; tone: Tone } | null {
+  if (note.reuse_status === null) return note.status === "done" ? noteStatusLabel("done") : null;
+  const reuse = reuseStatusLabel(note.reuse_status);
+  return note.status === "done" && note.reuse_status !== "proven" ? { ...reuse, text: `Done · ${reuse.text}` } : reuse;
+}
 export const attachmentStatusLabel = (status: string) => ATTACHMENT_STATUS[status] ?? { text: status, tone: "muted" as Tone };
 export const sourceLabel = (source: string): string => SOURCE[source] ?? source;
 export const providerLabel = (provider: string): string => PROVIDER[provider] ?? provider;

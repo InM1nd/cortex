@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { formatDate } from "../labels.ts";
 import { createPromotion, loadPromotionTargets, type NoteRow } from "../lib/notes.ts";
-import type { PromotionTargets } from "../lib/promotion.ts";
+import { isEnvironmentOffline, type PromotionTargets } from "../lib/promotion.ts";
 import type { CortexClient } from "../lib/supabase.ts";
 import { useWorkspace } from "../state/workspace.tsx";
 import { Button, ErrorText, Modal } from "./ui.tsx";
@@ -54,7 +54,11 @@ export function PromoteModal({
             <li key={env.environment_key} className="row between">
               <span>
                 {env.label ?? env.environment_key}
-                {env.last_seen && <span className="muted small"> · last seen {formatDate(env.last_seen)}</span>}
+                {isEnvironmentOffline(env.last_seen) ? (
+                  <span className="tone-warning small"> · Offline{env.last_seen && ` · last seen ${formatDate(env.last_seen)}`}. The card is created when Tandem is back.</span>
+                ) : (
+                  env.last_seen && <span className="muted small"> · last seen {formatDate(env.last_seen)}</span>
+                )}
               </span>
               <Button variant="primary" busy={busy === env.environment_key} disabled={busy !== null} onClick={() => void send(env.environment_key)}>
                 Send
