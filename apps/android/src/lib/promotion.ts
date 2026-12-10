@@ -28,6 +28,31 @@ export function promotionTargets(
   return matched.length > 0 ? { kind: "ok", environments: matched } : { kind: "not-synced" };
 }
 
+/** A Tandem connector silent for longer than this is offline. */
+export const ENVIRONMENT_OFFLINE_MS = 10 * 60 * 1000;
+
+export function isEnvironmentOffline(lastSeen: string | null, now = Date.now()): boolean {
+  return lastSeen === null || now - seenAt(lastSeen) > ENVIRONMENT_OFFLINE_MS;
+}
+
+/**
+ * "Waiting for Tandem on <label> (offline since …)" for a pending promotion whose environment is
+ * offline; null while the environment is online. `since` formats `last_seen` for the app.
+ */
+export function pendingDeliveryHint(
+  promotion: { status: string; environment_key: string },
+  environments: readonly EnvironmentRow[],
+  since: (iso: string) => string,
+  now = Date.now(),
+): string | null {
+  if (promotion.status !== "pending") return null;
+  const env = environments.find((e) => e.environment_key === promotion.environment_key);
+  const lastSeen = env?.last_seen ?? null;
+  if (!isEnvironmentOffline(lastSeen, now)) return null;
+  const label = env?.label || promotion.environment_key;
+  return `Waiting for Tandem on ${label} (${lastSeen ? `offline since ${since(lastSeen)}` : "offline"})`;
+}
+
 function seenAt(value: string | null): number {
   return value ? Date.parse(value) || 0 : 0;
 }

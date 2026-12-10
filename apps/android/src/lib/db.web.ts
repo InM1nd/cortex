@@ -1,6 +1,6 @@
 import { SHARED_PROJECT_KEY } from "@cortex/core";
 import type { AccountCache } from "./account";
-import { FEED_LIMIT, type FeedFilter, type FeedNote, type NoteDetail, type ProjectRow } from "./notes";
+import { FEED_LIMIT, matchesLifecycle, type FeedFilter, type FeedNote, type NoteDetail, type ProjectRow } from "./notes";
 import type { LocalCapture, OutboxStore } from "./outboxSync";
 
 /** Browser preview stand-in for the SQLite outbox + read cache in `db.ts`; lives for the page session. */
@@ -50,6 +50,7 @@ export async function cacheNoteDetail(detail: NoteDetail): Promise<void> {
       title: note.title,
       summary: note.summary,
       status: note.status,
+      reuse_status: note.reuse_status,
       stale: note.stale,
       token_estimate: note.token_estimate,
       tags: note.tags,
@@ -71,6 +72,7 @@ export async function searchCachedNotes(filter: FeedFilter): Promise<FeedNote[]>
   return [...notes.values()]
     .map((entry) => entry.card)
     .filter((card) => filter.includeArchived || card.status !== "archived")
+    .filter((card) => matchesLifecycle(card, filter.lifecycle))
     .filter((card) => filter.project === null || card.project_key === filter.project || (card.project_key === SHARED_PROJECT_KEY && card.origin_repo === filter.project))
     .filter((card) => filter.type === null || card.type === filter.type)
     .filter((card) => {
