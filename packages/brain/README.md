@@ -14,7 +14,7 @@ brain status
 | --- | --- |
 | `brain login [--url] [--anon-key] [--email] [--password \| --otp]` | Saves `~/.config/cortex/session.json` (0600) and calls `ensure_user_defaults()` |
 | `brain mcp` | MCP server: `brain_search`, `brain_get`, `brain_save` (schemas ≤ 600 tokens, see `tools.test.ts`) |
-| `brain mirror [--watch] [--dir ~/brain]` | Writes the read-only mirror; `--watch` re-syncs on Realtime changes |
+| `brain mirror [--watch] [--dir ~/brain]` | Writes the read-only mirror; `--watch` re-syncs on Realtime changes and exits 78 when the session needs `brain login` |
 | `brain capture <text>` | Inbox capture (`source: mcp`) for LLM triage |
 | `brain search <query> [--project <key\|*>] [--type] [--limit]` | Same output as `brain_search`, with the same offline fallback |
 | `brain check [dir]` | Flags notes whose `source.path` no longer matches `source.blob_sha`, clears the flag when it matches again, reports `tabula check`, and records `.tabula/ENTRY.md` on the project card |
@@ -37,7 +37,10 @@ GoTrue rotates refresh tokens and revokes the whole family when one is reused. S
 client refreshes on its own (`autoRefreshToken: false`). A refresh takes `session.lock`
 (`O_EXCL`; a lock older than 15 s or held by a dead PID is broken). It then re-reads
 `session.json` and spends the refresh token only if the token still expires within 60 s. The new
-session is written to a temp file and renamed into place.
+session is written to a temp file and renamed into place. Only a GoTrue answer that the refresh
+token is dead (`refresh_token_not_found`, `refresh_token_already_used`, `invalid_grant`) means
+"log in again": `brain` then exits 78 (`EX_CONFIG`). Rate limits, timeouts and 5xx count as offline
+and keep the session.
 
 `CORTEX_CONFIG_DIR` and `CORTEX_MIRROR_DIR` override the default paths.
 

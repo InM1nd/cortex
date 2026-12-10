@@ -3,9 +3,11 @@ import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import {
+  AUTH_EXIT_CODE,
   createConnectionProvider,
   createCortexClient,
   loginWithPassword,
+  NotLoggedInError,
   readSession,
   sendOtp,
   verifyOtp,
@@ -212,5 +214,5 @@ async function main(argv: string[]): Promise<void> {
 
 main(process.argv.slice(2)).catch((error: unknown) => {
   console.error(`brain: ${errorMessage(error)}`);
-  process.exitCode = 1;
+  process.exitCode = error instanceof NotLoggedInError ? AUTH_EXIT_CODE : 1;
 });

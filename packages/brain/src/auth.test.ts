@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
+import { OfflineError } from "./config.ts";
 import {
+  AUTH_EXIT_CODE,
   getValidSession,
   NotLoggedInError,
   readSession,
@@ -130,6 +132,43 @@ describe("session refresh", () => {
     await expect(refreshSession({ dir, fetch: gotrue.fetchImpl })).rejects.toBeInstanceOf(NotLoggedInError);
     expect((await readSession(dir))?.refreshToken).toBe("revoked");
   });
+
+  it.each([
+    [400, '{"code":400,"error_code":"refresh_token_not_found","msg":"Invalid Refresh Token: Refresh Token Not Found"}'],
+    [400, '{"error":"invalid_grant","error_description":"Invalid Refresh Token"}'],
+    [401, '{"error_code":"refresh_token_already_used"}'],
+  ])("treats %i %s as logged out", async (status, body) => {
+    const dir = tempDir("auth");
+    await writeSession(dir, expiredSession());
+    const fetchImpl: typeof fetch = async () => new Response(body, { status });
+    await expect(refreshSession({ dir, fetch: fetchImpl })).rejects.toBeInstanceOf(NotLoggedInError);
+  });
+
+  it.each([
+    [429, '{"error_code":"over_request_rate_limit"}'],
+    [408, ""],
+    [500, '{"error":"invalid_grant"}'],
+    [503, "unavailable"],
+    [400, '{"error_code":"validation_failed"}'],
+    [401, "not json"],
+  ])("treats %i %s as transient and keeps the session", async (status, body) => {
+    const dir = tempDir("auth");
+    await writeSession(dir, expiredSession());
+    const fetchImpl: typeof fetch = async () => new Response(body, { status });
+    const error = await refreshSession({ dir, fetch: fetchImpl }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(OfflineError);
+    expect(error).not.toBeInstanceOf(NotLoggedInError);
+    expect((await readSession(dir))?.refreshToken).toBe("refresh-1");
+  });
+
+  it("makes the CLI exit with EX_CONFIG (78) when a login is needed", async () => {
+    expect(AUTH_EXIT_CODE).toBe(78);
+    const cli = fileURLToPath(new URL("./cli.ts", import.meta.url));
+    const env = { PATH: process.env.PATH ?? "", CORTEX_CONFIG_DIR: tempDir("cfg"), CORTEX_MIRROR_DIR: tempDir("mirror") };
+    const error = await promisify(execFile)(process.execPath, [cli, "mirror", "--watch"], { env }).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: AUTH_EXIT_CODE });
+    expect(String((error as { stderr?: unknown }).stderr)).toContain("brain login");
+  }, 20_000);
 
   it("is safe across separate processes", async () => {
     const calls: string[] = [];

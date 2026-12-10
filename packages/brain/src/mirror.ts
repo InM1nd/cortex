@@ -8,7 +8,7 @@ import {
   utf8ByteLength,
   type NoteSource,
 } from "@cortex/core";
-import type { Connection } from "./auth.ts";
+import { NotLoggedInError, type Connection } from "./auth.ts";
 import { errorMessage } from "./config.ts";
 import { SupabaseStore, type AttachmentMeta, type MirrorData, type MirrorSource, type NoteDoc } from "./store.ts";
 
@@ -472,7 +472,11 @@ export interface WatchOptions {
   signal?: AbortSignal;
 }
 
-/** Full sync, then a debounced re-sync on every Realtime change until SIGINT/SIGTERM (or `signal`). */
+/**
+ * Full sync, then a debounced re-sync on every Realtime change until SIGINT/SIGTERM (or `signal`).
+ * Rejects with `NotLoggedInError` once the session cannot be refreshed, so the CLI exits with
+ * AUTH_EXIT_CODE instead of retrying forever.
+ */
 export async function watchMirror(
   connect: () => Promise<Connection>,
   dir: string,
@@ -482,6 +486,13 @@ export async function watchMirror(
   const debounceMs = options.debounceMs ?? 1500;
   let running: Promise<void> = Promise.resolve();
   let timer: NodeJS.Timeout | null = null;
+  let authError: NotLoggedInError | null = null;
+  let stopWatching = () => {};
+  const failOnAuth = (error: unknown) => {
+    if (!(error instanceof NotLoggedInError)) return;
+    authError ??= error;
+    stopWatching();
+  };
 
   const sync = () => {
     running = running.then(async () => {
@@ -491,6 +502,7 @@ export async function watchMirror(
         for (const error of stats.assetErrors) log(`mirror: asset failed ${error}`);
       } catch (error) {
         log(`mirror: sync failed: ${errorMessage(error)}`);
+        failOnAuth(error);
       }
     });
     return running;
@@ -501,6 +513,7 @@ export async function watchMirror(
   };
 
   await sync();
+  if (authError) throw authError;
   const { client } = await connect();
   let subscribedOnce = false;
   const channel = client.channel("cortex-mirror");
@@ -518,19 +531,28 @@ export async function watchMirror(
   const reauth = setInterval(() => {
     connect()
       .then(({ session }) => client.realtime.setAuth(session.accessToken))
-      .catch((error: unknown) => log(`mirror: token refresh failed: ${errorMessage(error)}`));
+      .catch((error: unknown) => {
+        log(`mirror: token refresh failed: ${errorMessage(error)}`);
+        failOnAuth(error);
+      });
   }, 30_000);
 
+  let stop = () => {};
   await new Promise<void>((resolve) => {
-    const stop = () => resolve();
+    stop = () => resolve();
+    stopWatching = stop;
+    if (authError) stop();
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
     options.signal?.addEventListener("abort", stop, { once: true });
   });
+  process.off("SIGINT", stop);
+  process.off("SIGTERM", stop);
   log("mirror: shutting down");
   clearInterval(reauth);
   if (timer) clearTimeout(timer);
   await client.removeChannel(channel);
   client.realtime.disconnect();
   await running;
+  if (authError) throw authError;
 }

@@ -2,12 +2,14 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_INDEX_BYTES, utf8ByteLength } from "@cortex/core";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { NotLoggedInError, type Connection } from "./auth.ts";
 import {
   GENERATED_COMMENT,
   parseNoteFile,
   projectDir,
   renderMirror,
+  watchMirror,
   writeMirror,
   yamlScalar,
 } from "./mirror.ts";
@@ -251,5 +253,108 @@ describe("writeMirror", () => {
     data.notes = data.notes.filter((n) => n.slug !== "old-idea");
     await writeMirror(dir, renderMirror(data), noop);
     expect(existsSync(join(dir, "me-app/idea"))).toBe(false);
+  });
+});
+
+describe("watchMirror", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A connection whose queries fail (sync logs and carries on) and whose channel records its handler. */
+  function fakeConnection() {
+    const calls = { removeChannel: 0, disconnect: 0, setAuth: 0 };
+    let onChange = () => {};
+    let subscribed = false;
+    const channel = {
+      on(_event: string, _filter: unknown, handler: () => void) {
+        onChange = handler;
+        return channel;
+      },
+      subscribe() {
+        subscribed = true;
+        return channel;
+      },
+    };
+    const client = {
+      from() {
+        throw new Error("query failed");
+      },
+      channel: () => channel,
+      removeChannel: async () => {
+        calls.removeChannel++;
+      },
+      realtime: {
+        setAuth: () => {
+          calls.setAuth++;
+        },
+        disconnect: () => {
+          calls.disconnect++;
+        },
+      },
+    };
+    const connection = { session: { accessToken: "t" }, client } as unknown as Connection;
+    return { connection, calls, change: () => onChange(), subscribed: () => subscribed };
+  }
+
+  const until = async (ready: () => boolean) => {
+    while (!ready()) await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+
+  it("rejects with NotLoggedInError when the first connect needs a login", async () => {
+    const logs: string[] = [];
+    const connect = async (): Promise<Connection> => {
+      throw new NotLoggedInError();
+    };
+    await expect(watchMirror(connect, tempDir("mirror"), { log: (l) => logs.push(l) })).rejects.toBeInstanceOf(NotLoggedInError);
+    expect(logs.some((l) => l.includes("not logged in"))).toBe(true);
+  });
+
+  it("tears down and rejects when a later sync loses the session", async () => {
+    const fake = fakeConnection();
+    let loggedOut = false;
+    const connect = async () => {
+      if (loggedOut) throw new NotLoggedInError();
+      return fake.connection;
+    };
+    const watching = watchMirror(connect, tempDir("mirror"), { debounceMs: 0, log: () => {} });
+    await until(fake.subscribed);
+    loggedOut = true;
+    fake.change();
+    await expect(watching).rejects.toBeInstanceOf(NotLoggedInError);
+    expect(fake.calls).toMatchObject({ removeChannel: 1, disconnect: 1 });
+  });
+
+  it("tears down and rejects when the periodic token refresh loses the session", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const fake = fakeConnection();
+    let loggedOut = false;
+    const connect = async () => {
+      if (loggedOut) throw new NotLoggedInError();
+      return fake.connection;
+    };
+    const watching = watchMirror(connect, tempDir("mirror"), { log: () => {} });
+    await until(fake.subscribed);
+    vi.advanceTimersByTime(30_000);
+    await until(() => fake.calls.setAuth > 0);
+    loggedOut = true;
+    vi.advanceTimersByTime(30_000);
+    await expect(watching).rejects.toBeInstanceOf(NotLoggedInError);
+    expect(fake.calls).toMatchObject({ removeChannel: 1, disconnect: 1 });
+  });
+
+  it("keeps watching through other failures until aborted", async () => {
+    const fake = fakeConnection();
+    const controller = new AbortController();
+    const logs: string[] = [];
+    const watching = watchMirror(async () => fake.connection, tempDir("mirror"), {
+      debounceMs: 0,
+      log: (l) => logs.push(l),
+      signal: controller.signal,
+    });
+    await until(fake.subscribed);
+    controller.abort();
+    await expect(watching).resolves.toBeUndefined();
+    expect(logs).toContain("mirror: sync failed: query failed");
   });
 });
