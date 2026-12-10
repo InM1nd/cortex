@@ -23,7 +23,8 @@ export const NoteTypeSchema = z.enum([
   "resource",
   "project",
 ]);
-export const NoteStatusSchema = z.enum(["inbox", "proposed", "draft", "active", "archived"]);
+export const NoteStatusSchema = z.enum(["inbox", "proposed", "draft", "active", "done", "archived"]);
+export const NoteReuseStatusSchema = z.enum(["unassessed", "proven", "none"]);
 export const CaptureSourceSchema = z.enum(["android", "mac", "mcp", "share", "tandem"]);
 export const CaptureKindSchema = z.enum(["text", "audio"]);
 export const CaptureStatusSchema = z.enum([
@@ -42,6 +43,7 @@ export const TriageEffortSchema = z.enum(["low", "medium", "high"]);
 
 export type NoteType = z.infer<typeof NoteTypeSchema>;
 export type NoteStatus = z.infer<typeof NoteStatusSchema>;
+export type NoteReuseStatus = z.infer<typeof NoteReuseStatusSchema>;
 export type CaptureStatus = z.infer<typeof CaptureStatusSchema>;
 export type AttachmentStatus = z.infer<typeof AttachmentStatusSchema>;
 export type TriageProvider = z.infer<typeof TriageProviderSchema>;

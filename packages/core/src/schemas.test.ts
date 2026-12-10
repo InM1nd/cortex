@@ -79,6 +79,7 @@ describe("row schemas", () => {
     body_md: "",
     tags: [],
     status: "inbox",
+    reuse_status: null,
     origin: "capture",
     capture_id: null,
     source: { repo_key: "github.com/a/b", path: "src/x.ts" },
@@ -95,6 +96,9 @@ describe("row schemas", () => {
     expect(NoteSchema.parse(note).source.repo_key).toBe("github.com/a/b");
     expect(NoteSchema.safeParse({ ...note, version: 0 }).success).toBe(false);
     expect(NoteSchema.safeParse({ ...note, id: "nope" }).success).toBe(false);
+    expect(NoteSchema.parse({ ...note, status: "done", reuse_status: "unassessed" }).reuse_status).toBe("unassessed");
+    expect(NoteSchema.safeParse({ ...note, reuse_status: "maybe" }).success).toBe(false);
+    expect(NoteSchema.safeParse({ ...note, reuse_status: undefined }).success).toBe(false);
   });
 
   it("parses a capture with a proposal", () => {

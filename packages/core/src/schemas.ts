@@ -17,7 +17,9 @@ export const NoteTypeSchema = z.enum([
   ...KnowledgeNoteTypeSchema.options,
   "project",
 ]);
-export const NoteStatusSchema = z.enum(["inbox", "proposed", "draft", "active", "archived"]);
+export const NoteStatusSchema = z.enum(["inbox", "proposed", "draft", "active", "done", "archived"]);
+// Whether a done note produced a reusable artifact; null means it was never assessed.
+export const NoteReuseStatusSchema = z.enum(["unassessed", "proven", "none"]);
 export const NoteOriginSchema = z.enum(["capture", "harvest", "agent", "manual"]);
 export const CaptureSourceSchema = z.enum(["android", "mac", "mcp", "share", "tandem"]);
 export const CaptureKindSchema = z.enum(["text", "audio"]);
@@ -47,6 +49,7 @@ export type CaptureNoteType = z.infer<typeof CaptureNoteTypeSchema>;
 export type KnowledgeNoteType = z.infer<typeof KnowledgeNoteTypeSchema>;
 export type NoteType = z.infer<typeof NoteTypeSchema>;
 export type NoteStatus = z.infer<typeof NoteStatusSchema>;
+export type NoteReuseStatus = z.infer<typeof NoteReuseStatusSchema>;
 export type NoteOrigin = z.infer<typeof NoteOriginSchema>;
 export type CaptureSource = z.infer<typeof CaptureSourceSchema>;
 export type CaptureKind = z.infer<typeof CaptureKindSchema>;
@@ -150,6 +153,7 @@ export const NoteSchema = z.object({
   body_md: NoteBodySchema,
   tags: z.array(z.string()),
   status: NoteStatusSchema,
+  reuse_status: NoteReuseStatusSchema.nullable(),
   origin: NoteOriginSchema,
   capture_id: Uuid.nullable(),
   source: NoteSourceSchema,

@@ -6,6 +6,7 @@ import type {
   LinkCreator,
   LinkKind,
   NoteOrigin,
+  NoteReuseStatus,
   NoteSource,
   NoteStatus,
   NoteType,
@@ -78,6 +79,7 @@ type NotesRow = {
   body_md: string;
   tags: string[];
   status: NoteStatus;
+  reuse_status: NoteReuseStatus | null;
   origin: NoteOrigin;
   capture_id: string | null;
   source: NoteSource;
@@ -245,6 +247,7 @@ export type Database = {
           | "body_md"
           | "tags"
           | "status"
+          | "reuse_status"
           | "origin"
           | "capture_id"
           | "source"
