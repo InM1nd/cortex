@@ -309,8 +309,8 @@ export function seedTables(): Record<string, Row[]> {
     links: LINKS.map(([from, to, kind, reason]) => ({ ...base, from_id: id(from), to_id: id(to), kind, reason, created_by: reason ? "llm" : "user", confirmed: true, created_at: ago(24) })),
     projects: [
       { key: "_shared", title: "Shared", aliases: [] },
-      { key: CORTEX, title: "Cortex", aliases: ["cortex"] },
-      { key: T3, title: "T3 Code", aliases: ["t3code"] },
+      { key: CORTEX, title: "Cortex", aliases: ["cortex"], summary: "Personal knowledge base: voice capture, triage, notes and a link map across Mac and Android.", stack: ["tauri", "react", "supabase"] },
+      { key: T3, title: "T3 Code", aliases: ["t3code"], summary: "Coding-agent workspace with threads, boards and linked machines.", stack: ["typescript", "electron"] },
       { key: TABULA, title: "Tabula", aliases: [] },
       { key: JOBBER, title: JOBBER, aliases: [] },
     ].map((p) => ({ ...base, summary: null, stack: [], tabula_entry_path: null, created_at: ago(1000), updated_at: ago(1000), ...p })),

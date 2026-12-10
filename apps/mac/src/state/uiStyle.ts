@@ -128,6 +128,9 @@ export function toggleSidebar(): void {
   sidebar.set(sidebar.get() === "hidden" ? "expanded" : "hidden");
 }
 
+/** Sidebar "Projects" group: listed, or folded down to just the open project. */
+export const sidebarProjects = pref("cortex.sidebar.projects", ["open", "closed"] as const);
+
 /** Notes view layout, remembered between launches. */
 export const notesDensity = pref("cortex.notes.density", ["detailed", "compact"] as const);
 export const notesGrouping = pref("cortex.notes.group", ["date", "project", "type", "none"] as const);

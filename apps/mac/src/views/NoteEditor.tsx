@@ -7,7 +7,7 @@ import { MarkdownEditor } from "../components/MarkdownEditor.tsx";
 import { ProjectSelect } from "../components/ProjectSelect.tsx";
 import { PromoteModal } from "../components/PromoteModal.tsx";
 import { Icon } from "../components/icons.tsx";
-import { Button, Counter, ErrorText } from "../components/ui.tsx";
+import { Button, Counter, ErrorText, LineField } from "../components/ui.tsx";
 import { attachmentStatusLabel, formatBytes, formatDate, linkGroupLabel, noteTypeLabel, plural, projectColor, promotionLabel, timeAgo } from "../labels.ts";
 import { parseTags } from "../lib/accept.ts";
 import { readFiles } from "../lib/files.ts";
@@ -306,15 +306,16 @@ export function NoteEditor({ noteId, promote }: { noteId: string; promote: boole
           )}
           {archived && <p className="note-archived">Archived — hidden from the note list unless you show archived notes. The archive button brings it back.</p>}
 
-          <input className="title-input" value={fields.title} onChange={(e) => setFields({ ...fields, title: e.target.value })} aria-label="Title" placeholder="Untitled" />
+          <LineField
+            className="title-input"
+            value={fields.title}
+            onChange={(title) => setFields({ ...fields, title })}
+            onEnter={() => document.querySelector<HTMLTextAreaElement>(".summary-input")?.focus()}
+            aria-label="Title"
+            placeholder="Untitled"
+          />
           <div className="summary-row">
-            <input
-              className="summary-input"
-              value={fields.summary}
-              onChange={(e) => setFields({ ...fields, summary: e.target.value })}
-              aria-label="Summary"
-              placeholder="Add a one-line summary"
-            />
+            <LineField className="summary-input" value={fields.summary} onChange={(summary) => setFields({ ...fields, summary })} aria-label="Summary" placeholder="Add a one-line summary" />
             {summaryChars > MAX_SUMMARY_CHARS * 0.8 && <Counter value={summaryChars} max={MAX_SUMMARY_CHARS} unit="" />}
           </div>
 

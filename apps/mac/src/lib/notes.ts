@@ -20,7 +20,7 @@ import { defaultStore, readJson, type KeyValueStore } from "./storage.ts";
 import type { CortexClient } from "./supabase.ts";
 
 export type NoteRow = Omit<Tables<"notes">, "fts" | "embedding">;
-export type ProjectRow = Pick<Tables<"projects">, "key" | "title" | "aliases">;
+export type ProjectRow = Pick<Tables<"projects">, "key" | "title" | "aliases" | "summary" | "stack">;
 export type AttachmentRow = Pick<
   Tables<"attachments">,
   "id" | "filename" | "mime" | "bytes" | "summary" | "status" | "storage_path" | "error"
@@ -314,22 +314,24 @@ export function supabaseAcceptApi(client: CortexClient): AcceptApi {
 // Projects, promotions, attachments, settings
 // ---------------------------------------------------------------------------
 
+const PROJECT_COLUMNS = "key, title, aliases, summary, stack";
+
 export async function listProjects(client: CortexClient): Promise<ProjectRow[]> {
-  return check(await client.from("projects").select("key, title, aliases").order("key"));
+  return check(await client.from("projects").select(PROJECT_COLUMNS).order("key"));
 }
 
 export async function addProject(client: CortexClient, key: string, title: string): Promise<ProjectRow> {
   const cleanKey = key.trim();
   if (!cleanKey) throw new Error("Enter a project key");
   return check(
-    await client.from("projects").insert({ key: cleanKey, title: title.trim() || cleanKey }).select("key, title, aliases").single(),
+    await client.from("projects").insert({ key: cleanKey, title: title.trim() || cleanKey }).select(PROJECT_COLUMNS).single(),
   );
 }
 
 export async function renameProject(client: CortexClient, key: string, title: string): Promise<ProjectRow> {
   const clean = title.trim();
   if (!clean) throw new Error("Enter a project name");
-  return check(await client.from("projects").update({ title: clean }).eq("key", key).select("key, title, aliases").single());
+  return check(await client.from("projects").update({ title: clean }).eq("key", key).select(PROJECT_COLUMNS).single());
 }
 
 export async function loadPromotionTargets(client: CortexClient, projectKey: string | null): Promise<PromotionTargets> {

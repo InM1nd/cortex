@@ -4,6 +4,7 @@ import { parseRoute } from "../state/route.ts";
 import { normalizeConnection } from "./config.ts";
 import { guessMime } from "./files.ts";
 import { localSearch, type NoteIndexRow } from "./notes.ts";
+import { rankProjects } from "./projectActivity.ts";
 import { micErrorMessage, pickAudioMime } from "./recorder.ts";
 import { acceleratorFromEvent, prettyShortcut } from "./shortcut.ts";
 
@@ -50,6 +51,7 @@ describe("routing, config, files", () => {
     // Pre-redesign hashes keep working.
     expect(parseRoute("#/harvest")).toEqual({ view: "review" });
     expect(parseRoute("#/graph")).toEqual({ view: "map" });
+    expect(parseRoute("#/projects")).toEqual({ view: "projects" });
     expect(parseRoute("")).toEqual({ view: "review" });
   });
 
@@ -110,5 +112,18 @@ describe("groupNotes", () => {
     expect(ids(groupNotes(notes, "project", { projectOrder: ["a", "b"] }))).toEqual(["a:3", "b:1", "\u0000none:2"]);
     expect(ids(groupNotes(notes, "type", { typeOrder: ["idea", "task"] }))).toEqual(["idea:2", "task:13"]);
     expect(ids(groupNotes(notes, "none"))).toEqual(["all:123"]);
+  });
+});
+
+describe("rankProjects", () => {
+  it("orders by newest live note, empty projects last by name, and ignores archived notes", () => {
+    const note = (id: string, project_key: string | null, updated_at: string, status = "active") => ({ id, title: id, project_key, updated_at, status }) as never;
+    const ranked = rankProjects(
+      [{ key: "z-empty" }, { key: "old" }, { key: "fresh" }, { key: "a-empty" }, { key: "only-archived" }],
+      [note("1", "old", "2026-01-01T00:00:00Z"), note("2", "fresh", "2026-03-01T00:00:00Z"), note("3", "old", "2026-02-01T00:00:00Z"), note("4", "only-archived", "2026-05-01T00:00:00Z", "archived"), note("5", null, "2026-06-01T00:00:00Z")],
+      (key) => key,
+    );
+    expect(ranked.map((r) => r.project.key)).toEqual(["fresh", "old", "a-empty", "only-archived", "z-empty"]);
+    expect(ranked[1]).toMatchObject({ notes: 2, lastActive: "2026-02-01T00:00:00Z", recent: [{ id: "3" }, { id: "1" }] });
   });
 });
