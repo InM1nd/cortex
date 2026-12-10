@@ -160,6 +160,7 @@ export const NoteSchema = z.object({
   version: z.number().int().min(1),
   created_at: Timestamp,
   updated_at: Timestamp,
+  deleted_at: Timestamp.nullable(),
 });
 export type Note = z.infer<typeof NoteSchema>;
 

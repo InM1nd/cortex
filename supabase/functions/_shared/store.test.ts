@@ -64,6 +64,14 @@ Deno.test("user reader does not add an owner filter (RLS does it)", async () => 
   assertEquals(requests[0]!.url.searchParams.get("owner_id"), null);
 });
 
+Deno.test("getNotes and topTags skip trashed notes", async () => {
+  const { db, requests } = storeWith(() => []);
+  const store = createSupabaseStore(db);
+  await store.getNotes(OWNER, [CAPTURE_ID]);
+  await store.topTags(OWNER, 10);
+  for (const req of requests) assertEquals(req.url.searchParams.get("deleted_at"), "is.null");
+});
+
 Deno.test("settings fall back to defaults when the user has no row", async () => {
   const { db } = storeWith(() => null);
   const settings = await createSupabaseStore(db).getSettings(OWNER);
