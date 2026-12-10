@@ -24,6 +24,7 @@ export function makeNote(overrides: Partial<FakeNote> & Pick<FakeNote, "slug">):
     summary: `Summary of ${overrides.slug}`,
     tags: [],
     status: "active",
+    reuse_status: null,
     stale: false,
     source: {},
     token_estimate: Math.ceil(Buffer.byteLength(body) / 4),
@@ -46,6 +47,7 @@ export class FakeStore implements BrainStore {
   searchCalls: SearchParams[] = [];
   insertedProjects: ProjectRef[] = [];
   updates: { id: string; patch: TablesUpdate<"notes"> }[] = [];
+  links: TablesInsert<"links">[] = [];
   offline = false;
 
   private guard(): void {
@@ -129,6 +131,13 @@ export class FakeStore implements BrainStore {
     this.updates.push({ id, patch });
     const note = this.notes.find((n) => n.id === id);
     if (note) Object.assign(note, patch);
+  }
+
+  async upsertLink(row: TablesInsert<"links">): Promise<void> {
+    this.guard();
+    if (row.from_id === row.to_id) throw new Error("links_not_self");
+    if (this.links.some((l) => l.from_id === row.from_id && l.to_id === row.to_id && l.kind === row.kind)) return;
+    this.links.push(row);
   }
 
   async insertCapture(rawText: string, clientId: string): Promise<string> {

@@ -11,6 +11,7 @@ import {
   writeMirror,
   yamlScalar,
 } from "./mirror.ts";
+import { loadMirrorNotes } from "./offline.ts";
 import type { AttachmentMeta, MirrorData } from "./store.ts";
 import { makeNote, tempDir } from "./test/fakes.ts";
 
@@ -129,6 +130,39 @@ describe("renderMirror", () => {
     expect(files.get("_shared/_index.md")).toContain("- ⚠ [[outbox-pattern]] pattern — ");
     expect(files.get("INDEX.md")).toContain("- [app](me-app/_index.md) · `github.com/me/app` · 1 active");
     expect(files.has("me-app/idea/old-idea.md")).toBe(true);
+  });
+
+  it("keeps done notes as files and lists them in _done.md, out of _index.md", async () => {
+    const data = fixture();
+    const finished = makeNote({
+      id: "55555555-5555-4555-8555-555555555555",
+      slug: "ship-retry",
+      project_key: APP,
+      type: "task",
+      status: "done",
+      reuse_status: "proven",
+      summary: "Retry shipped",
+    });
+    data.notes.push(finished, makeNote({ slug: "unassessed-task", project_key: APP, type: "task", status: "done" }));
+    const { files } = renderMirror(data);
+    const file = files.get("me-app/task/ship-retry.md") ?? "";
+    expect(file).toContain("\nstatus: done\nreuse_status: proven\n");
+    expect(files.get("me-app/task/unassessed-task.md")).not.toContain("reuse_status");
+    const index = files.get("me-app/_index.md") ?? "";
+    expect(index).toContain("1 active notes · 2 done: [_done.md](_done.md) · archived: [_archive.md](_archive.md)");
+    expect(index).not.toContain("ship-retry");
+    const done = files.get("me-app/_done.md") ?? "";
+    expect(done).toContain("- [[ship-retry]] task — Retry shipped (~");
+    expect(done).toContain(" · reuse: proven");
+    expect(done).toContain("[[unassessed-task]]");
+    expect(files.get("_shared/_done.md")).toBeDefined();
+    expect(files.get("INDEX.md")).toContain("· `github.com/me/app` · 1 active");
+
+    const dir = tempDir("mirror");
+    await writeMirror(dir, { files, assets: [] }, async () => pdf);
+    const loaded = await loadMirrorNotes(dir);
+    expect(loaded.map((n) => n.slug).sort()).toEqual(["old-idea", "outbox-pattern", "retry-with-jitter", "ship-retry", "unassessed-task"]);
+    expect(loaded.find((n) => n.slug === "ship-retry")?.status).toBe("done");
   });
 
   it("is deterministic", () => {

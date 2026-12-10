@@ -19,6 +19,17 @@ brain status
 | `brain search <query> [--project <key\|*>] [--type] [--limit]` | Same output as `brain_search`, with the same offline fallback |
 | `brain check [dir]` | Flags notes whose `source.path` no longer matches `source.blob_sha`, clears the flag when it matches again, reports `tabula check`, and records `.tabula/ENTRY.md` on the project card |
 
+## Finished tasks and reuse
+
+When a Tandem card is completed, its note becomes `done` with `reuse_status: unassessed`. Done
+notes leave the live feed and `brain_search` (they stay in the mirror's `_done.md`). An agent
+closes the loop with `brain_save`:
+
+- `reuse: "proven"`, `derived_from: <task note id>`, `title`, `body_md`: saves the reusable
+  artifact as a draft (default project `_shared`, tag `proven`) for Accept in Cortex Drafts, links
+  it to the task (`implements`) and marks the task `proven`.
+- `reuse: "none"`, `derived_from: <task note id>`: marks the task `none`; nothing else is written.
+
 ## Sessions shared by many processes
 
 Several `brain mcp` instances, harvest workers and `brain mirror --watch` can share one session.
@@ -35,6 +46,7 @@ session is written to a temp file and renamed into place.
 ```
 ~/brain/INDEX.md                      projects + active counts (≤ 10,000 bytes)
 ~/brain/<project>/_index.md           active notes, newest first (≤ 10,000 bytes)
+~/brain/<project>/_done.md            done notes (project history, with reuse_status)
 ~/brain/<project>/_archive.md         archived notes
 ~/brain/<project>/<type>/<slug>.md    frontmatter + body + attachments footer
 ~/brain/<project>/_assets/<filename>  ready attachments (skipped when sha256 matches)
