@@ -29,6 +29,8 @@ interface NoteSeed {
   origin?: string;
   stale?: boolean;
   source?: Row;
+  /** In Trash since this many hours ago. */
+  trashedHours?: number;
 }
 
 const NOTES: NoteSeed[] = [
@@ -111,7 +113,7 @@ const NOTES: NoteSeed[] = [
     body: "## Weekly review\n- [ ] Inbox zero\n- [ ] Harvest review\n- [ ] Archive stale notes\n- [ ] Pick 3 notes to promote to the board",
   },
   {
-    n: 14, title: "Read: Local-first software", type: "resource", project: null, hours: 400,
+    n: 14, title: "Read: Local-first software", type: "resource", project: null, hours: 400, trashedHours: 70,
     summary: "Ink & Switch essay on CRDTs and user ownership of data.",
     tags: ["reading", "local-first"],
     body: "https://www.inkandswitch.com/local-first/\n\n> You own your data, in spite of the cloud.",
@@ -230,6 +232,7 @@ export function seedTables(): Record<string, Row[]> {
     version: 1 + (s.n % 4),
     created_at: ago(s.hours + 48),
     updated_at: ago(s.hours),
+    deleted_at: s.trashedHours === undefined ? null : ago(s.trashedHours),
   }));
 
   const captures: Row[] = [

@@ -52,6 +52,7 @@ describe("routing, config, files", () => {
     expect(parseRoute("#/harvest")).toEqual({ view: "review" });
     expect(parseRoute("#/graph")).toEqual({ view: "map" });
     expect(parseRoute("#/projects")).toEqual({ view: "projects" });
+    expect(parseRoute("#/trash")).toEqual({ view: "trash" });
     expect(parseRoute("")).toEqual({ view: "review" });
   });
 

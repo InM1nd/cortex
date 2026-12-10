@@ -20,6 +20,7 @@ import { NotesView } from "./views/NotesView.tsx";
 import { ReviewView } from "./views/ReviewView.tsx";
 import { NewProjectModal, ProjectsView } from "./views/ProjectsView.tsx";
 import { SettingsView } from "./views/SettingsView.tsx";
+import { TrashView } from "./views/TrashView.tsx";
 
 /** Order matters: `⌘1`…`⌘4` jump to these. */
 const VIEWS: { view: Route["view"]; label: string; icon: IconName }[] = [
@@ -57,7 +58,7 @@ function Workspace() {
   const style = useUiStyle();
   const sidebar = useSidebarMode();
   const { outboxError } = useApp();
-  const { captures, harvestCount, error } = useWorkspace();
+  const { captures, harvestCount, error, toast } = useWorkspace();
   const [palette, setPalette] = useState(false);
   const shell = useRef<HTMLDivElement>(null);
   const sidebarWidth = savedWidth(SIDEBAR_WIDTH[style].key, SIDEBAR_WIDTH[style].fallback, SIDEBAR_MIN);
@@ -111,6 +112,14 @@ function Workspace() {
         <RouteView route={route} />
       </main>
       {palette && <CommandPalette onClose={() => setPalette(false)} />}
+      {toast && (
+        <div className="toast" role="status">
+          <span className="grow truncate">{toast.text}</span>
+          <button type="button" onClick={toast.undo}>
+            Undo
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -166,6 +175,7 @@ function DeskChrome({ route, waiting, onSearch, shell }: ChromeProps) {
   const mode = useSidebarMode();
   const activeProject = route.view === "notes" ? route.project : undefined;
   const { ranked, top, shown, open, total, projectName } = useSidebarProjects(activeProject);
+  const trashCount = useWorkspace().trash.length;
   const [editing, setEditing] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const icons = mode === "icons";
@@ -236,6 +246,11 @@ function DeskChrome({ route, waiting, onSearch, shell }: ChromeProps) {
             </a>
           )}
           <div className="sidebar-foot">
+            <a className={`nav-item${route.view === "trash" ? " active" : ""}`} href="#/trash" title="Trash" aria-label="Trash" aria-current={route.view === "trash" ? "page" : undefined}>
+              <Icon name="trash" />
+              <span className="grow sidebar-label">Trash</span>
+              {trashCount > 0 && <small className="nav-total sidebar-label">{trashCount}</small>}
+            </a>
             <NavItem route={route} view="settings" label="Settings" icon="settings" hint="⌘4" badge={0} />
             <button
               type="button"
@@ -271,9 +286,10 @@ function ConsoleChrome({ route, waiting, onSearch, shell }: ChromeProps) {
   const mode = useSidebarMode();
   const activeProject = route.view === "notes" ? route.project : undefined;
   const { ranked, shown, open, projectName } = useSidebarProjects(activeProject);
+  const trashCount = useWorkspace().trash.length;
   const [editing, setEditing] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const current = route.view === "projects" ? { label: "Projects" } : VIEWS.find((v) => v.view === route.view);
+  const current = route.view === "projects" ? { label: "Projects" } : route.view === "trash" ? { label: "Trash" } : VIEWS.find((v) => v.view === route.view);
   const crumb = route.view === "notes" && route.project ? projectName(route.project) : route.view === "review" ? "all" : null;
   const railItem = ({ view, label, icon }: (typeof VIEWS)[number], i: number) => {
     const active = route.view === view;
@@ -354,6 +370,11 @@ function ConsoleChrome({ route, waiting, onSearch, shell }: ChromeProps) {
             </a>
           )}
           <div className="rail-foot">
+            <a href="#/trash" className={`rail-item${route.view === "trash" ? " active" : ""}`} title="Trash" aria-label="Trash" aria-current={route.view === "trash" ? "page" : undefined}>
+              <Icon name="trash" />
+              <span className="rail-label grow">Trash</span>
+              {mode === "expanded" && trashCount > 0 && <small>{trashCount}</small>}
+            </a>
             {railItem(VIEWS[3]!, 3)}
             <button
               type="button"
@@ -418,6 +439,8 @@ function RouteView({ route }: { route: Route }) {
       return <MapView />;
     case "projects":
       return <ProjectsView />;
+    case "trash":
+      return <TrashView />;
     case "settings":
       return <SettingsView />;
   }

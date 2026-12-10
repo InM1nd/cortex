@@ -9,10 +9,13 @@ import {
   fetchOpenCaptures,
   listLinks,
   listProjects,
+  listTrash,
+  setNoteTrashed,
   type CaptureRow,
   type LinkRow,
   type NoteIndexRow,
   type ProjectRow,
+  type TrashRow,
 } from "../lib/notes.ts";
 import { errorMessage } from "../lib/outbox.ts";
 import { useClient } from "./app.tsx";
@@ -27,6 +30,12 @@ interface WorkspaceValue {
   links: LinkRow[];
   captures: CaptureRow[];
   harvestCount: number;
+  /** Trashed notes, newest first; their links are left out of `links`. */
+  trash: TrashRow[];
+  /** Moves a note to Trash and offers Undo in a toast. */
+  trashNote(id: string): Promise<void>;
+  setNoteTrashed(id: string, trashed: boolean): Promise<void>;
+  toast: { text: string; undo: () => void } | null;
   /** Bumps on every realtime change to notes; views reload what they show. */
   notesVersion: number;
   error: string | null;
@@ -34,6 +43,7 @@ interface WorkspaceValue {
 }
 
 const WorkspaceContext = createContext<WorkspaceValue | null>(null);
+const TOAST_MS = 6000;
 
 /** One realtime channel (tables in the `supabase_realtime` publication); bursts coalesce into one reload. */
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
@@ -43,16 +53,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [links, setLinks] = useState<LinkRow[]>([]);
   const [captures, setCaptures] = useState<CaptureRow[]>([]);
   const [harvestCount, setHarvestCount] = useState(0);
+  const [trash, setTrash] = useState<TrashRow[]>([]);
+  const [toast, setToast] = useState<WorkspaceValue["toast"]>(null);
   const [notesVersion, setNotesVersion] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
   const loadCaptures = useCallback(async () => setCaptures(await fetchOpenCaptures(client)), [client]);
   const loadNotes = useCallback(async () => {
-    const [nextIndex, nextLinks, count] = await Promise.all([fetchNoteIndex(client), listLinks(client), countHarvestDrafts(client)]);
+    const [nextIndex, nextLinks, count, nextTrash] = await Promise.all([fetchNoteIndex(client), listLinks(client), countHarvestDrafts(client), listTrash(client)]);
+    const trashed = new Set(nextTrash.map((n) => n.id));
     setIndex(nextIndex);
-    setLinks(nextLinks);
+    setLinks(nextLinks.filter((link) => !trashed.has(link.from_id) && !trashed.has(link.to_id)));
     setHarvestCount(count);
+    setTrash(nextTrash);
     setNotesVersion((v) => v + 1);
   }, [client]);
   const loadProjects = useCallback(async () => setProjects(await listProjects(client)), [client]);
@@ -104,13 +118,41 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [client],
   );
 
+  const setTrashed = useCallback(
+    async (id: string, trashed: boolean) => {
+      await setNoteTrashed(client, id, trashed);
+      if (trashed) setIndex((list) => list.filter((n) => n.id !== id));
+      await loadNotes();
+    },
+    [client, loadNotes],
+  );
+
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const trashNote = useCallback(
+    async (id: string) => {
+      await setTrashed(id, true);
+      clearTimeout(toastTimer.current);
+      toastTimer.current = setTimeout(() => setToast(null), TOAST_MS);
+      setToast({
+        text: "Moved to Trash",
+        undo: () => {
+          clearTimeout(toastTimer.current);
+          setToast(null);
+          void setTrashed(id, false).catch((e: unknown) => setError(errorMessage(e)));
+        },
+      });
+    },
+    [setTrashed],
+  );
+  useEffect(() => () => clearTimeout(toastTimer.current), []);
+
   const projectName = useMemo(() => {
     const titles = new Map(projects.map((p) => [p.key, p.title]));
     return (key: string | null) => projectDisplayName(key, key === null ? null : titles.get(key));
   }, [projects]);
 
   return (
-    <WorkspaceContext.Provider value={{ projects, projectName, addProject, renameProject, index, links, captures, harvestCount, notesVersion, error, reload }}>
+    <WorkspaceContext.Provider value={{ projects, projectName, addProject, renameProject, index, links, captures, harvestCount, trash, trashNote, setNoteTrashed: setTrashed, toast, notesVersion, error, reload }}>
       {children}
     </WorkspaceContext.Provider>
   );
