@@ -22,6 +22,7 @@ export type NoteDoc = Pick<
   | "body_md"
   | "tags"
   | "status"
+  | "reuse_status"
   | "stale"
   | "source"
   | "token_estimate"
@@ -35,7 +36,7 @@ export type ProjectRow = Pick<Tables<"projects">, "key" | "aliases" | "title">;
 export type LinkRow = Pick<Tables<"links">, "from_id" | "to_id">;
 
 export const NOTE_COLUMNS =
-  "id, project_key, slug, type, title, summary, body_md, tags, status, stale, source, token_estimate, updated_at";
+  "id, project_key, slug, type, title, summary, body_md, tags, status, reuse_status, stale, source, token_estimate, updated_at";
 const ATTACHMENT_COLUMNS = "id, note_id, filename, mime, bytes, sha256, summary, status, storage_path, created_at";
 
 export interface SearchParams {
@@ -59,10 +60,13 @@ export interface BrainStore extends ProjectStore {
   search(params: SearchParams): Promise<SearchNoteResult[]>;
   getNotes(ids: readonly string[]): Promise<NoteDoc[]>;
   getAttachments(noteIds: readonly string[]): Promise<AttachmentMeta[]>;
-  findNoteByDedupe(dedupeKey: string): Promise<(NoteDoc & { origin: string }) | null>;
+  /** Includes a trashed note (`deleted_at` set): the dedupe key stays unique across Trash. */
+  findNoteByDedupe(dedupeKey: string): Promise<(NoteDoc & { origin: string; deleted_at: string | null }) | null>;
   slugsInProject(projectKey: string | null, prefix: string): Promise<string[]>;
   insertNote(row: TablesInsert<"notes">): Promise<{ id: string; slug: string }>;
   updateNote(id: string, patch: TablesUpdate<"notes">): Promise<void>;
+  /** Inserts a link; an existing (from_id, to_id, kind) is left as is. */
+  upsertLink(row: TablesInsert<"links">): Promise<void>;
   insertCapture(rawText: string, clientId: string): Promise<string>;
   uploadFile(path: string, bytes: Uint8Array, mime: string): Promise<void>;
   insertAttachment(row: TablesInsert<"attachments">): Promise<void>;
@@ -154,7 +158,7 @@ export class SupabaseStore implements BrainStore, MirrorSource {
 
   async getNotes(ids: readonly string[]): Promise<NoteDoc[]> {
     if (ids.length === 0) return [];
-    return must(await this.db.from("notes").select(NOTE_COLUMNS).in("id", [...ids]));
+    return must(await this.db.from("notes").select(NOTE_COLUMNS).in("id", [...ids]).is("deleted_at", null));
   }
 
   async getAttachments(noteIds: readonly string[]): Promise<AttachmentMeta[]> {
@@ -168,7 +172,7 @@ export class SupabaseStore implements BrainStore, MirrorSource {
     const row = must(
       await this.db
         .from("notes")
-        .select(`${NOTE_COLUMNS}, origin`)
+        .select(`${NOTE_COLUMNS}, origin, deleted_at`)
         .eq("dedupe_key", dedupeKey)
         .limit(1),
     );
@@ -187,6 +191,13 @@ export class SupabaseStore implements BrainStore, MirrorSource {
 
   async updateNote(id: string, patch: TablesUpdate<"notes">): Promise<void> {
     const result = await this.db.from("notes").update(patch).eq("id", id);
+    must({ ...result, data: result.error ? null : true });
+  }
+
+  async upsertLink(row: TablesInsert<"links">): Promise<void> {
+    const result = await this.db
+      .from("links")
+      .upsert(row, { onConflict: "from_id,to_id,kind", ignoreDuplicates: true });
     must({ ...result, data: result.error ? null : true });
   }
 
@@ -214,7 +225,13 @@ export class SupabaseStore implements BrainStore, MirrorSource {
   async listSourcedNotes(repoKeys: readonly string[]): Promise<NoteDoc[]> {
     if (repoKeys.length === 0) return [];
     return fetchAllPages((from, to) =>
-      this.db.from("notes").select(NOTE_COLUMNS).in("source->>repo_key", [...repoKeys]).order("id").range(from, to),
+      this.db
+        .from("notes")
+        .select(NOTE_COLUMNS)
+        .in("source->>repo_key", [...repoKeys])
+        .is("deleted_at", null)
+        .order("id")
+        .range(from, to),
     );
   }
 
@@ -241,7 +258,8 @@ export class SupabaseStore implements BrainStore, MirrorSource {
         this.db
           .from("notes")
           .select(NOTE_COLUMNS)
-          .in("status", ["active", "archived"])
+          .in("status", ["active", "done", "archived"])
+          .is("deleted_at", null)
           .order("id")
           .range(from, to),
       ),

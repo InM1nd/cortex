@@ -1,4 +1,4 @@
--- Adversarial security checks for 0001–0003. Run as the database owner (postgres):
+-- Adversarial security checks for 0001–0003 and 0008. Run as the database owner (postgres):
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/verify_security.sql
 -- Everything runs in one transaction and is rolled back, so no rows or users are left behind.
 -- Any failed check raises and aborts.
@@ -149,6 +149,23 @@ BEGIN
     format('SELECT count(*) FROM captures WHERE id = %L', pg_temp.uid('alice_capture')), 0);
 END $$;
 
+-- Trash: bob can neither trash, restore nor delete forever alice's notes.
+RESET ROLE;
+UPDATE notes SET deleted_at = now() WHERE id = pg_temp.uid('alice_note');
+SELECT pg_temp.act_as('bob');
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows('bob restore alice trashed note',
+    format('UPDATE notes SET deleted_at = NULL WHERE id = %L', pg_temp.uid('alice_note')), 0);
+  PERFORM pg_temp.expect_rows('bob delete forever alice trashed note',
+    format('SELECT cortex_delete_notes_forever(ARRAY[%L]::uuid[])', pg_temp.uid('alice_note')), 0);
+  PERFORM pg_temp.expect_rows('bob trash alice note',
+    format('UPDATE notes SET deleted_at = now() WHERE owner_id = %L', pg_temp.uid('alice')), 0);
+END $$;
+RESET ROLE;
+UPDATE notes SET deleted_at = NULL WHERE id = pg_temp.uid('alice_note');
+SELECT pg_temp.act_as('bob');
+
 -- ---------------------------------------------------------------- 2. cross-tenant FK attacks
 DO $$
 DECLARE
@@ -245,7 +262,11 @@ BEGIN
       format('SET LOCAL ROLE %I; SELECT public.cortex_create_user_defaults(gen_random_uuid())', r), ARRAY['42501']);
     PERFORM pg_temp.expect_error(format('%s cortex_expire_audio', r),
       format('SET LOCAL ROLE %I; SELECT public.cortex_expire_audio()', r), ARRAY['42501']);
+    PERFORM pg_temp.expect_error(format('%s cortex_purge_trash', r),
+      format('SET LOCAL ROLE %I; SELECT public.cortex_purge_trash()', r), ARRAY['42501']);
   END LOOP;
+  PERFORM pg_temp.expect_error('anon cortex_delete_notes_forever',
+    'SET LOCAL ROLE anon; SELECT public.cortex_delete_notes_forever(ARRAY[gen_random_uuid()])', ARRAY['42501']);
 END $$;
 
 RESET ROLE;
@@ -429,6 +450,10 @@ BEGIN
   PERFORM pg_temp.expect_error('self link',
     'INSERT INTO links (from_id, to_id, kind) SELECT id, id, ''relates'' FROM notes WHERE slug = ''bob-note''', ARRAY['23514']);
   -- Enumerations.
+  PERFORM pg_temp.expect_error('invalid note status',
+    'UPDATE notes SET status = ''finished'' WHERE slug = ''bob-note''', ARRAY['23514']);
+  PERFORM pg_temp.expect_error('invalid note reuse_status',
+    'UPDATE notes SET reuse_status = ''maybe'' WHERE slug = ''bob-note''', ARRAY['23514']);
   PERFORM pg_temp.expect_error('invalid capture source',
     'INSERT INTO captures (client_id, source, kind, raw_text) VALUES (gen_random_uuid(), ''evil'', ''text'', ''x'')', ARRAY['23514']);
   PERFORM pg_temp.expect_error('raw_text over 100000 bytes',

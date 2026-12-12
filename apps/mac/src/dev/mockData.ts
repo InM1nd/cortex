@@ -26,9 +26,12 @@ interface NoteSeed {
   tags: string[];
   hours: number;
   status?: string;
+  reuse?: string;
   origin?: string;
   stale?: boolean;
   source?: Row;
+  /** In Trash since this many hours ago. */
+  trashedHours?: number;
 }
 
 const NOTES: NoteSeed[] = [
@@ -111,7 +114,7 @@ const NOTES: NoteSeed[] = [
     body: "## Weekly review\n- [ ] Inbox zero\n- [ ] Harvest review\n- [ ] Archive stale notes\n- [ ] Pick 3 notes to promote to the board",
   },
   {
-    n: 14, title: "Read: Local-first software", type: "resource", project: null, hours: 400,
+    n: 14, title: "Read: Local-first software", type: "resource", project: null, hours: 400, trashedHours: 70,
     summary: "Ink & Switch essay on CRDTs and user ownership of data.",
     tags: ["reading", "local-first"],
     body: "https://www.inkandswitch.com/local-first/\n\n> You own your data, in spite of the cloud.",
@@ -133,6 +136,31 @@ const NOTES: NoteSeed[] = [
     summary: "v0.2: English UI, mock mode, attachment OCR; v0.3: sharing.",
     tags: ["roadmap"],
     body: "## v0.2\n- English UI on Mac\n- Mock data mode for design review\n- Attachment OCR\n\n## v0.3\n- Shared projects",
+  },
+  // Finished board work: done notes stay as project history with a reuse outcome.
+  {
+    n: 18, title: "Retry wrapper for Supabase calls", type: "task", project: CORTEX, hours: 12, status: "done", reuse: "proven",
+    summary: "Wrap PostgREST calls with backoff; landed in the outbox flush.",
+    tags: ["outbox", "retry"],
+    body: "- [x] Classify permanent errors\n- [x] Backoff with jitter\n- [x] Tests",
+  },
+  {
+    n: 19, title: "Fix tray icon on dark menu bar", type: "task", project: CORTEX, hours: 20, status: "done", reuse: "unassessed",
+    summary: "Template image so macOS tints the tray icon.",
+    tags: ["macos"],
+    body: "Set `icon_as_template(true)` on the tray builder.",
+  },
+  {
+    n: 20, title: "Rename settings keys", type: "task", project: CORTEX, hours: 40, status: "done", reuse: "none",
+    summary: "One-off migration of localStorage keys.",
+    tags: [],
+    body: "Moved `cortex.*` keys to the new names.",
+  },
+  {
+    n: 21, title: "Retry wrapper for PostgREST", type: "snippet", project: "_shared", hours: 11, status: "draft", origin: "harvest",
+    summary: "Reusable backoff wrapper proven in the Cortex outbox.",
+    tags: ["retry", "proven"], source: { repo_key: CORTEX, path: "apps/mac/src/lib/outbox.ts" },
+    body: "```ts\nawait withRetry(() => client.from(\"notes\").insert(row));\n```",
   },
   // Harvest drafts (origin=harvest, status=draft)
   {
@@ -205,6 +233,7 @@ const LINKS: [number, number, string, string | null][] = [
   [7, 5, "relates", null],
   [15, 4, "relates", "Retention affects triage audio reprocessing"],
   [9, 10, "relates", null],
+  [21, 18, "implements", "Reusable artifact from completed task"],
   [2, 99, "relates", null], // dangling: target deleted
 ];
 
@@ -220,6 +249,7 @@ export function seedTables(): Record<string, Row[]> {
     body_md: s.body,
     tags: s.tags,
     status: s.status ?? "active",
+    reuse_status: s.reuse ?? null,
     origin: s.origin ?? "capture",
     capture_id: null,
     source: s.source ?? {},
@@ -230,6 +260,7 @@ export function seedTables(): Record<string, Row[]> {
     version: 1 + (s.n % 4),
     created_at: ago(s.hours + 48),
     updated_at: ago(s.hours),
+    deleted_at: s.trashedHours === undefined ? null : ago(s.trashedHours),
   }));
 
   const captures: Row[] = [
@@ -297,8 +328,11 @@ export function seedTables(): Record<string, Row[]> {
   ];
 
   const promotions: Row[] = [
-    { ...base, id: id(501), note_id: id(6), environment_key: "wsl", project_key: CORTEX, status: "created", card_id: "card-1", card_status: "In Progress", error: null, created_at: ago(4), claimed_at: ago(4), completed_at: ago(3.9), updated_at: ago(1) },
+    { ...base, id: id(501), note_id: id(6), environment_key: "wsl", project_key: CORTEX, status: "created", card_id: "card-1", card_status: "inProgress", error: null, created_at: ago(4), claimed_at: ago(4), completed_at: ago(3.9), updated_at: ago(1) },
     { ...base, id: id(502), note_id: id(4), environment_key: "macbook", project_key: CORTEX, status: "failed", card_id: null, card_status: null, error: "Board for inm1nd/cortex is archived", created_at: ago(30), claimed_at: ago(30), completed_at: null, updated_at: ago(30) },
+    { ...base, id: id(503), note_id: id(18), environment_key: "wsl", project_key: CORTEX, status: "created", card_id: "card-2", card_status: "completed", error: null, created_at: ago(30), claimed_at: ago(30), completed_at: ago(29), updated_at: ago(12) },
+    { ...base, id: id(504), note_id: id(5), environment_key: "wsl", project_key: CORTEX, status: "created", card_id: "card-3", card_status: "cancelled", error: null, created_at: ago(28), claimed_at: ago(28), completed_at: ago(27), updated_at: ago(6) },
+    { ...base, id: id(505), note_id: id(2), environment_key: "imac", project_key: CORTEX, status: "pending", card_id: null, card_status: null, error: null, created_at: ago(2), claimed_at: null, completed_at: null, updated_at: ago(2) },
   ];
 
   return {
@@ -309,8 +343,8 @@ export function seedTables(): Record<string, Row[]> {
     links: LINKS.map(([from, to, kind, reason]) => ({ ...base, from_id: id(from), to_id: id(to), kind, reason, created_by: reason ? "llm" : "user", confirmed: true, created_at: ago(24) })),
     projects: [
       { key: "_shared", title: "Shared", aliases: [] },
-      { key: CORTEX, title: "Cortex", aliases: ["cortex"] },
-      { key: T3, title: "T3 Code", aliases: ["t3code"] },
+      { key: CORTEX, title: "Cortex", aliases: ["cortex"], summary: "Personal knowledge base: voice capture, triage, notes and a link map across Mac and Android.", stack: ["tauri", "react", "supabase"] },
+      { key: T3, title: "T3 Code", aliases: ["t3code"], summary: "Coding-agent workspace with threads, boards and linked machines.", stack: ["typescript", "electron"] },
       { key: TABULA, title: "Tabula", aliases: [] },
       { key: JOBBER, title: JOBBER, aliases: [] },
     ].map((p) => ({ ...base, summary: null, stack: [], tabula_entry_path: null, created_at: ago(1000), updated_at: ago(1000), ...p })),
@@ -319,11 +353,13 @@ export function seedTables(): Record<string, Row[]> {
     ],
     tandem_environments: [
       { ...base, environment_key: "macbook", label: "MacBook Pro", last_seen: ago(0.02) },
-      { ...base, environment_key: "wsl", label: "Home PC (WSL)", last_seen: ago(0.5) },
+      { ...base, environment_key: "wsl", label: "Home PC (WSL)", last_seen: ago(0.05) },
+      { ...base, environment_key: "imac", label: "Studio iMac", last_seen: ago(26) },
     ],
     project_environments: [
       { ...base, project_key: CORTEX, environment_key: "macbook", last_seen: ago(0.02) },
-      { ...base, project_key: CORTEX, environment_key: "wsl", last_seen: ago(0.5) },
+      { ...base, project_key: CORTEX, environment_key: "wsl", last_seen: ago(0.05) },
+      { ...base, project_key: CORTEX, environment_key: "imac", last_seen: ago(26) },
       { ...base, project_key: T3, environment_key: "wsl", last_seen: ago(0.5) },
     ],
   };

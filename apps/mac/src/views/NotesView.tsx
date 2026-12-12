@@ -11,10 +11,23 @@ import { parseTags } from "../lib/accept.ts";
 import { useDraftIds } from "../lib/drafts.ts";
 import { rangeBetween, setPinned, usePinnedIds } from "../lib/pins.ts";
 import { notesDensity, notesGrouping, notesList } from "../state/uiStyle.ts";
-import { addTagToNotes, bulkUpdateNotes, createNote, localSearch, matchesNoteFilter, searchNoteIds, type NoteFilter, type NoteIndexRow } from "../lib/notes.ts";
+import {
+  addTagToNotes,
+  bulkUpdateNotes,
+  createNote,
+  isProven,
+  localSearch,
+  matchesLifecycle,
+  matchesNoteFilter,
+  needsReuseReview,
+  searchNoteIds,
+  type NoteFilter,
+  type NoteIndexRow,
+  type NoteLifecycle,
+} from "../lib/notes.ts";
 import { errorMessage } from "../lib/outbox.ts";
 import { useClient } from "../state/app.tsx";
-import { navigate, noteHref } from "../state/route.ts";
+import { navigate, noteHref, projectHref } from "../state/route.ts";
 import { useWorkspace } from "../state/workspace.tsx";
 import { NoteEditor } from "./NoteEditor.tsx";
 
@@ -23,6 +36,7 @@ const DEFAULT_WIDTH = 320;
 const GROUP_LABEL: Record<NoteGrouping, string> = { date: "Date", project: "Project", type: "Type", none: "None" };
 type Sort = "edited" | "title" | "links";
 const SORT_LABEL: Record<Sort, string> = { edited: "Last edited", title: "Title A–Z", links: "Most linked" };
+const LIFECYCLE_LABEL: Record<NoteLifecycle, string> = { done: "Done", proven: "Proven", review: "Needs reuse review" };
 
 
 export function NotesView({ noteId, promote, project }: { noteId: string | null; promote: boolean; project: string | null }) {
@@ -31,6 +45,7 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
   const [query, setQuery] = useState("");
   const [type, setType] = useState<NoteType | null>(null);
   const [includeArchived, setIncludeArchived] = useState(false);
+  const [lifecycle, setLifecycle] = useState<NoteLifecycle | null>(null);
   const [tag, setTag] = useState<string | null>(null);
   const [sort, setSort] = useState<Sort>("edited");
   const [searchIds, setSearchIds] = useState<string[] | null>(null);
@@ -49,7 +64,7 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
   const listMode = notesList.use();
   const [width] = useState(() => savedWidth(WIDTH_KEY, DEFAULT_WIDTH));
   // The project filter lives in the URL so the Desk sidebar can link straight to it.
-  const filter: NoteFilter = useMemo(() => ({ query, project, type, includeArchived }), [query, project, type, includeArchived]);
+  const filter: NoteFilter = useMemo(() => ({ query, project, type, includeArchived, lifecycle }), [query, project, type, includeArchived, lifecycle]);
 
   // Hybrid search (debounced); falls back to the local index when the server is unreachable.
   useEffect(() => {
@@ -101,11 +116,11 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
     if (!filter.query.trim()) list = index.filter((note) => matchesNoteFilter(note, filter));
     else if (searchIds) {
       const byId = new Map(index.map((note) => [note.id, note]));
-      list = searchIds.flatMap((id) => byId.get(id) ?? []);
+      list = searchIds.flatMap((id) => byId.get(id) ?? []).filter((note) => matchesLifecycle(note, lifecycle));
     } else list = offlineSearch ? localSearch(index, filter) : [];
     if (tag) list = list.filter((note) => note.tags.includes(tag));
     return filter.query.trim() ? list : sorted(list);
-  }, [index, filter, searchIds, offlineSearch, tag, sorted]);
+  }, [index, filter, searchIds, offlineSearch, tag, sorted, lifecycle]);
 
   // A project also lists the Shared notes harvested from its repo (not while searching: search is per project).
   const fromShared = useMemo((): NoteIndexRow[] => {
@@ -114,21 +129,31 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
     return sorted(index.filter((note) => note.origin_repo === project && matchesNoteFilter(note, sharedFilter) && (!tag || note.tags.includes(tag))));
   }, [index, project, filter, tag, sorted]);
 
+  // Counts follow the lens: done notes count only while a lifecycle filter shows them.
+  const counted = useCallback((note: NoteIndexRow) => note.status !== "archived" && matchesLifecycle(note, lifecycle), [lifecycle]);
   const typeCounts = useMemo(() => {
     const map = new Map<NoteType, number>();
-    for (const note of index) if (note.status !== "archived") map.set(note.type, (map.get(note.type) ?? 0) + 1);
+    for (const note of index) if (counted(note)) map.set(note.type, (map.get(note.type) ?? 0) + 1);
     return map;
-  }, [index]);
+  }, [index, counted]);
+  const lifecycleCounts = useMemo(
+    (): Record<NoteLifecycle, number> => ({
+      done: index.filter((n) => n.status === "done").length,
+      proven: index.filter((n) => n.status !== "archived" && isProven(n)).length,
+      review: index.filter(needsReuseReview).length,
+    }),
+    [index],
+  );
 
   // Tags worth filtering by: the most used ones first.
   const topTags = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const note of index) if (note.status !== "archived") for (const t of note.tags) counts.set(t, (counts.get(t) ?? 0) + 1);
+    for (const note of index) if (counted(note)) for (const t of note.tags) counts.set(t, (counts.get(t) ?? 0) + 1);
     return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 200);
-  }, [index]);
+  }, [index, counted]);
 
   const otherProjects = projects.filter((p) => p.key !== SHARED_PROJECT_KEY);
-  const activeFilters = [type, tag, includeArchived].filter(Boolean).length;
+  const activeFilters = [type, tag, includeArchived, lifecycle].filter(Boolean).length;
 
   const newNote = async () => {
     setError(null);
@@ -264,6 +289,22 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
                 />
               </div>
               <div className="popover-section">
+                <h4>Finished work</h4>
+                {(Object.keys(LIFECYCLE_LABEL) as NoteLifecycle[]).map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={`popover-option${lifecycle === value ? " on" : ""}`}
+                    aria-pressed={lifecycle === value}
+                    onClick={() => setLifecycle(lifecycle === value ? null : value)}
+                  >
+                    {LIFECYCLE_LABEL[value]}
+                    <span className="muted small">{lifecycleCounts[value]}</span>
+                    {lifecycle === value && <span aria-hidden>✓</span>}
+                  </button>
+                ))}
+              </div>
+              <div className="popover-section">
                 <button type="button" className={`popover-option${includeArchived ? " on" : ""}`} aria-pressed={includeArchived} onClick={() => setIncludeArchived(!includeArchived)}>
                   Show archived
                   {includeArchived && <span aria-hidden>✓</span>}
@@ -277,6 +318,7 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
                     setType(null);
                     setTag(null);
                     setIncludeArchived(false);
+                    setLifecycle(null);
                   }}
                 >
                   Clear filters
@@ -439,7 +481,7 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
 
       <div className="notes-editor">
         {noteId ? (
-          <NoteEditor key={noteId} noteId={noteId} promote={promote} />
+          <NoteEditor key={noteId} noteId={noteId} promote={promote} backHref={projectHref(project)} />
         ) : (
           <Empty>
             <strong className="empty-title">Pick a note</strong>

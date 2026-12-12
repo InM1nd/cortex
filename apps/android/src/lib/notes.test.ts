@@ -1,6 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { createMockClient, MockBackend } from "../dev/mockClient";
-import { aggregateProjectStats, FEED_LIMIT, fetchFeed, fetchPages, isOnBoard, type FeedNote } from "./notes";
+import { cardStatusLabel, noteStatusLabel, reuseOutcomeLabel } from "../labels";
+import {
+  aggregateProjectStats,
+  createNote,
+  deleteNotesForever,
+  FEED_LIMIT,
+  fetchFeed,
+  fetchNoteDetail,
+  fetchPages,
+  fetchTrash,
+  filterStatuses,
+  isOnBoard,
+  matchesLifecycle,
+  setNoteTrashed,
+  updateNote,
+  type FeedNote,
+} from "./notes";
 
 const note = (
   project_key: string | null,
@@ -52,6 +68,81 @@ describe("fetchFeed", () => {
     expect(shared.every((n) => n.project_key === "_shared")).toBe(true);
     const all = await fetchFeed(client, { ...filter, project: null });
     expect(new Set(all.map((n) => n.id)).size).toBe(all.length);
+  });
+});
+
+describe("done lifecycle", () => {
+  const filter = { query: "", project: null, type: null, includeArchived: false } as const;
+  const titles = (rows: FeedNote[]) => rows.map((n) => n.title).sort();
+
+  it("keeps done notes out of the live feed and shows them under the lenses", async () => {
+    const client = createMockClient(new MockBackend());
+    const live = await fetchFeed(client, filter);
+    expect(live.some((n) => n.status === "done")).toBe(false);
+    expect(live.map((n) => n.title)).toContain("Retry wrapper for PostgREST");
+    expect(titles(await fetchFeed(client, { ...filter, lifecycle: "done" }))).toEqual([
+      "Fix share sheet title on Android 15",
+      "Retry wrapper for Supabase calls",
+    ]);
+    expect(titles(await fetchFeed(client, { ...filter, lifecycle: "review" }))).toEqual(["Fix share sheet title on Android 15"]);
+    expect(titles(await fetchFeed(client, { ...filter, lifecycle: "proven" }))).toEqual([
+      "Retry wrapper for PostgREST",
+      "Retry wrapper for Supabase calls",
+    ]);
+  });
+
+  it("asks the server for done notes only under a lens", () => {
+    expect(filterStatuses(filter)).toEqual(["inbox", "proposed", "draft", "active"]);
+    expect(filterStatuses({ ...filter, lifecycle: "review", includeArchived: true })).toEqual(["done"]);
+    expect(filterStatuses({ ...filter, lifecycle: "proven", includeArchived: true })).toEqual(["inbox", "proposed", "draft", "active", "done", "archived"]);
+    // Cards cached by older builds have no reuse_status.
+    expect(matchesLifecycle({ status: "done", tags: [] }, "review")).toBe(false);
+    expect(matchesLifecycle({ status: "active", tags: ["proven"] }, "proven")).toBe(true);
+  });
+
+  it("loads environments and inbound implements links with the note", async () => {
+    const client = createMockClient(new MockBackend());
+    const done = (await fetchFeed(client, { ...filter, lifecycle: "done" })).find((n) => n.reuse_status === "proven");
+    const detail = await fetchNoteDetail(client, done?.id ?? "");
+    expect(detail.note.reuse_status).toBe("proven");
+    expect(detail.links).toContainEqual(expect.objectContaining({ kind: "implements", direction: "in", title: "Retry wrapper for PostgREST" }));
+    expect(detail.environments?.map((e) => e.environment_key).sort()).toEqual(["studio-mbp", "wsl-desktop"]);
+  });
+
+  it("labels done, reuse outcomes and board columns", () => {
+    expect(noteStatusLabel.done).toBe("Done");
+    expect(reuseOutcomeLabel({ status: "done", reuse_status: "proven" })?.text).toBe("Proven");
+    expect(reuseOutcomeLabel({ status: "done", reuse_status: "none" })?.text).toBe("Done · No reuse");
+    expect(reuseOutcomeLabel({ status: "done", reuse_status: "unassessed" })?.text).toBe("Done · Reuse unassessed");
+    expect(reuseOutcomeLabel({ status: "done" })?.text).toBe("Done");
+    expect(reuseOutcomeLabel({ status: "active", reuse_status: null })).toBeNull();
+    expect(cardStatusLabel("cancelled").text).toBe("Cancelled on board");
+    expect(cardStatusLabel("inReview").text).toBe("In review");
+    expect(cardStatusLabel("todo").text).toBe("todo");
+  });
+});
+
+describe("trash", () => {
+  const all = { query: "", project: null, type: null, includeArchived: true } as const;
+
+  it("hides trashed notes from the feed and search, restores them and deletes them forever", async () => {
+    const client = createMockClient(new MockBackend());
+    const seeded = await fetchTrash(client);
+    expect(seeded.map((n) => n.title)).toEqual(["Tail a Supabase function log"]);
+    expect((await fetchFeed(client, all)).some((n) => n.id === seeded[0]?.id)).toBe(false);
+
+    const note = await createNote(client, null);
+    await setNoteTrashed(client, note.id, true);
+    expect((await fetchFeed(client, all)).some((n) => n.id === note.id)).toBe(false);
+    expect(await fetchFeed(client, { ...all, query: "Untitled" })).toEqual([]);
+    // Trashing is not an edit: the version an open editor holds still saves.
+    expect(await updateNote(client, note.id, note.version, { title: "Still mine" })).not.toBeNull();
+
+    await setNoteTrashed(client, note.id, false);
+    expect((await fetchFeed(client, all)).some((n) => n.id === note.id)).toBe(true);
+    // Delete forever skips live notes.
+    expect(await deleteNotesForever(client, [note.id, ...seeded.map((n) => n.id)])).toBe(1);
+    expect(await fetchTrash(client)).toEqual([]);
   });
 });
 

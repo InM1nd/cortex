@@ -17,8 +17,8 @@ const clone = <T>(value: T): T => structuredClone(value);
 
 const DEFAULTS: Record<string, () => Row> = {
   notes: () => ({
-    id: crypto.randomUUID(), project_key: null, summary: "", body_md: "", tags: [], status: "active", origin: "manual",
-    capture_id: null, source: {}, stale: false, dedupe_key: null, content_hash: null, version: 1,
+    id: crypto.randomUUID(), project_key: null, summary: "", body_md: "", tags: [], status: "active", reuse_status: null, origin: "manual",
+    capture_id: null, source: {}, stale: false, dedupe_key: null, content_hash: null, version: 1, deleted_at: null,
   }),
   captures: () => ({
     id: crypto.randomUUID(), client_id: crypto.randomUUID(), source: "mac", raw_text: null, audio_path: null,
@@ -75,6 +75,11 @@ class MockDb {
   }
 
   patch(table: string, row: Row, patch: Row) {
+    // Like cortex_notes_before_write: trash/restore (`deleted_at` only) moves neither version nor updated_at.
+    if (table === "notes" && Object.keys(patch).every((key) => key === "deleted_at")) {
+      Object.assign(row, patch);
+      return;
+    }
     Object.assign(row, patch, { updated_at: now() });
     if (table === "notes") {
       row.version = Number(row.version) + 1;
@@ -96,7 +101,7 @@ class MockDb {
     }
     if (table === "promotions" && !patch) {
       this.later(1500, "promotions", row, { status: "claimed" });
-      this.later(3500, "promotions", row, { status: "created", card_id: "card-mock", card_status: "Backlog" });
+      this.later(3500, "promotions", row, { status: "created", card_id: "card-mock", card_status: "backlog" });
     }
   }
 
@@ -188,6 +193,15 @@ class Query implements PromiseLike<Result> {
     this.filters.push((row) => row[col] === value);
     return this;
   }
+  is(col: string, value: null) {
+    this.filters.push((row) => (row[col] ?? null) === value);
+    return this;
+  }
+  /** Only `not(col, "is", null)`. */
+  not(col: string, _op: "is", value: null) {
+    this.filters.push((row) => (row[col] ?? null) !== value);
+    return this;
+  }
   in(col: string, values: unknown[]) {
     this.filters.push((row) => values.includes(row[col]));
     return this;
@@ -275,7 +289,7 @@ function search(db: MockDb, body: { query: string; project_key: string | null; t
   const words = body.query.toLowerCase().split(/\s+/).filter(Boolean);
   const results = db
     .rows("notes")
-    .filter((n) => body.statuses.includes(String(n.status)))
+    .filter((n) => n.deleted_at == null && body.statuses.includes(String(n.status)))
     .filter((n) => body.project_key === null || n.project_key === body.project_key || n.project_key === "_shared")
     .filter((n) => !body.types || body.types.includes(String(n.type)))
     .map((n) => {
@@ -301,7 +315,16 @@ export function createMockClient(): CortexClient {
 
   const client = {
     from: (table: string) => new Query(db, table),
-    rpc: async () => ({ data: null, error: null }),
+    rpc: async (name: string, args: { p_ids?: string[] }) => {
+      if (name !== "cortex_delete_notes_forever") return { data: null, error: null };
+      // Only notes already in Trash; links, attachments and promotions cascade like the real FKs.
+      const gone = new Set(db.rows("notes").filter((n) => n.deleted_at != null && args.p_ids?.includes(String(n.id))).map((n) => n.id));
+      db.tables.notes = db.rows("notes").filter((n) => !gone.has(n.id));
+      db.tables.links = db.rows("links").filter((l) => !gone.has(l.from_id) && !gone.has(l.to_id));
+      for (const table of ["attachments", "promotions"]) db.tables[table] = db.rows(table).filter((r) => !gone.has(r.note_id));
+      db.emit("notes");
+      return { data: gone.size, error: null };
+    },
     functions: {
       invoke: async (name: string, options: { body: Parameters<typeof search>[1] }) => {
         if (name === "transcribe") {
@@ -338,7 +361,11 @@ export function createMockClient(): CortexClient {
       const offs: (() => void)[] = [];
       const channel = {
         on: (_type: string, filter: { table: string }, cb: () => void) => (subs.push({ table: filter.table, cb }), channel),
-        subscribe: () => (subs.forEach((s) => offs.push(db.listen(s))), channel),
+        subscribe: (cb?: (status: string) => void) => {
+          subs.forEach((s) => offs.push(db.listen(s)));
+          if (cb) setTimeout(() => cb("SUBSCRIBED"), 0);
+          return channel;
+        },
         unsubscribe: () => offs.forEach((off) => off()),
       };
       return channel;

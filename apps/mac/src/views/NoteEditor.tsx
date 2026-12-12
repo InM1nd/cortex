@@ -1,4 +1,4 @@
-import { MAX_NOTE_BYTES, MAX_SUMMARY_CHARS, NoteTypeSchema, estimateTokens, utf8ByteLength, type NoteType } from "@cortex/core";
+import { MAX_NOTE_BYTES, MAX_SUMMARY_CHARS, NoteTypeSchema, estimateTokens, trashDaysLeft, utf8ByteLength, type NoteType } from "@cortex/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { Dropdown } from "../components/Dropdown.tsx";
 import { TagInput } from "../components/TagInput.tsx";
@@ -7,17 +7,18 @@ import { MarkdownEditor } from "../components/MarkdownEditor.tsx";
 import { ProjectSelect } from "../components/ProjectSelect.tsx";
 import { PromoteModal } from "../components/PromoteModal.tsx";
 import { Icon } from "../components/icons.tsx";
-import { Button, Counter, ErrorText } from "../components/ui.tsx";
-import { attachmentStatusLabel, formatBytes, formatDate, linkGroupLabel, noteTypeLabel, plural, projectColor, promotionLabel, timeAgo } from "../labels.ts";
+import { Button, Counter, ErrorText, LineField } from "../components/ui.tsx";
+import { attachmentStatusLabel, cardStatusLabel, formatBytes, formatDate, linkGroupLabel, noteTypeLabel, plural, projectColor, promotionLabel, reuseOutcomeLabel, timeAgo, type Tone } from "../labels.ts";
 import { parseTags } from "../lib/accept.ts";
 import { readFiles } from "../lib/files.ts";
 import { saveNoteVersioned, type NotePatch } from "../lib/noteSave.ts";
 import { attachmentUrl, fetchNoteDetail, insertLinks, noteWriteApi, uploadNoteAttachment, type NoteDetail, type NoteRow } from "../lib/notes.ts";
 import { errorMessage } from "../lib/outbox.ts";
+import { pendingDeliveryHint } from "../lib/promotion.ts";
 import { extractWikilinks, resolveWikilinks, wikilinkInserts } from "../lib/wikilinks.ts";
 import { useClient, useUserId } from "../state/app.tsx";
 import { noteOpenMode, notesInspector, notesList, savedUiStyle } from "../state/uiStyle.ts";
-import { noteHref } from "../state/route.ts";
+import { navigate, noteHref } from "../state/route.ts";
 import { clearDraft, loadDraft, saveDraft, type NoteDraft } from "../lib/drafts.ts";
 import { outline } from "../lib/outline.ts";
 import { setPinned, usePinnedIds } from "../lib/pins.ts";
@@ -62,10 +63,11 @@ function isDirty(note: NoteRow, fields: Fields): boolean {
 
 type Layout = "edit" | "preview";
 
-export function NoteEditor({ noteId, promote }: { noteId: string; promote: boolean }) {
+/** `backHref`: the list this note was opened from; Delete returns there. */
+export function NoteEditor({ noteId, promote, backHref }: { noteId: string; promote: boolean; backHref: string }) {
   const client = useClient();
   const userId = useUserId();
-  const { index, projects, projectName, addProject, notesVersion, reload } = useWorkspace();
+  const { index, projects, projectName, addProject, notesVersion, reload, trashNote, setNoteTrashed } = useWorkspace();
   const [detail, setDetail] = useState<NoteDetail | null>(null);
   const [fields, setFields] = useState<Fields | null>(null);
   // Desk opens notes as a document to read; Console opens straight into the Markdown source.
@@ -129,6 +131,26 @@ export function NoteEditor({ noteId, promote }: { noteId: string; promote: boole
   }, [load, notesVersion]);
 
   const targets = useMemo(() => index.map(({ id, slug, title, project_key }) => ({ id, slug, title, project_key })), [index]);
+
+  const trash = async () => {
+    setBusy("trash");
+    setError(null);
+    try {
+      await trashNote(noteId);
+      navigate(backHref);
+    } catch (e) {
+      setError(errorMessage(e));
+      setBusy(null);
+    }
+  };
+
+  const restore = async () => {
+    try {
+      await setNoteTrashed(noteId, false);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
 
   const persist = async (base: { id: string; version: number }, patch: NotePatch, label: string) => {
     setBusy(label);
@@ -196,6 +218,14 @@ export function NoteEditor({ noteId, promote }: { noteId: string; promote: boole
   const summaryChars = Array.from(fields.summary).length;
   const archived = note.status === "archived";
   const board = detail.promotions[0];
+  const outcome = reuseOutcomeLabel(note);
+  const implementedBy = detail.links.filter((link) => link.kind === "implements" && link.direction === "in");
+  // Delivery problems stay visible with the inspector closed.
+  const pendingHint = board ? pendingDeliveryHint(board, detail.environments, formatDate) : null;
+  const delivery: { text: string; tone: Tone }[] = [];
+  if (board?.error) delivery.push({ text: `Board delivery failed: ${board.error}`, tone: "danger" });
+  if (board?.card_status === "cancelled") delivery.push({ text: "Cancelled on board. The note keeps its status.", tone: "danger" });
+  if (pendingHint) delivery.push({ text: pendingHint, tone: "warning" });
   // An empty note has nothing to read: show the editor.
   const effectiveLayout = layout === "preview" && !fields.body_md.trim() ? "edit" : layout;
 
@@ -254,6 +284,9 @@ export function NoteEditor({ noteId, promote }: { noteId: string; promote: boole
         >
           <Icon name="archive" />
         </button>
+        <button type="button" className="icon-btn" title="Move to Trash" aria-label="Move to Trash" disabled={busy !== null || note.deleted_at !== null} onClick={() => void trash()}>
+          <Icon name="trash" />
+        </button>
         <button type="button" className="icon-btn" title={inspector === "open" ? "Hide details" : "Show details"} aria-pressed={inspector === "open"} onClick={() => notesInspector.set(inspector === "open" ? "closed" : "open")}>
           <Icon name="info" />
         </button>
@@ -264,6 +297,12 @@ export function NoteEditor({ noteId, promote }: { noteId: string; promote: boole
 
       <div className={`note-layout${inspector === "open" ? " with-inspector" : ""}`}>
         <div className="note-doc">
+          {note.deleted_at !== null && (
+            <div className="banner warn row between">
+              <span>In Trash — deleted for good in {plural(trashDaysLeft(note.deleted_at), "day")}.</span>
+              <Button onClick={() => void restore()}>Restore</Button>
+            </div>
+          )}
           {conflict !== undefined && (
             <div className="banner warn row between">
               <span>{conflict ? `This note was changed elsewhere (version ${conflict.version}).` : "This note was deleted elsewhere."}</span>
@@ -305,16 +344,46 @@ export function NoteEditor({ noteId, promote }: { noteId: string; promote: boole
             </div>
           )}
           {archived && <p className="note-archived">Archived — hidden from the note list unless you show archived notes. The archive button brings it back.</p>}
+          {delivery.map((item) => (
+            <p key={item.text} className={`note-delivery tone-${item.tone}`} role={item.tone === "danger" ? "alert" : "status"}>
+              <Icon name="board" />
+              <span className="grow">{item.text}</span>
+            </p>
+          ))}
+          {outcome && (
+            <div className="note-lifecycle">
+              <span className={`note-lifecycle-badge tone-${outcome.tone}`}>{outcome.text}</span>
+              {note.reuse_status === "proven" && implementedBy.length > 0 && (
+                <span className="truncate">
+                  Implemented by{" "}
+                  {implementedBy.map((link, i) => (
+                    <span key={link.id}>
+                      {i > 0 && ", "}
+                      <a href={noteHref(link.id)}>{link.title}</a>
+                    </span>
+                  ))}
+                </span>
+              )}
+              {note.status === "done" && <span className="muted">Hidden from the live note list; kept as project history.</span>}
+              <span className="grow" />
+              {note.status === "done" && (
+                <button type="button" className="link-btn" disabled={busy !== null} onClick={() => void persist(note, { status: "active" }, "status")}>
+                  Mark active
+                </button>
+              )}
+            </div>
+          )}
 
-          <input className="title-input" value={fields.title} onChange={(e) => setFields({ ...fields, title: e.target.value })} aria-label="Title" placeholder="Untitled" />
+          <LineField
+            className="title-input"
+            value={fields.title}
+            onChange={(title) => setFields({ ...fields, title })}
+            onEnter={() => document.querySelector<HTMLTextAreaElement>(".summary-input")?.focus()}
+            aria-label="Title"
+            placeholder="Untitled"
+          />
           <div className="summary-row">
-            <input
-              className="summary-input"
-              value={fields.summary}
-              onChange={(e) => setFields({ ...fields, summary: e.target.value })}
-              aria-label="Summary"
-              placeholder="Add a one-line summary"
-            />
+            <LineField className="summary-input" value={fields.summary} onChange={(summary) => setFields({ ...fields, summary })} aria-label="Summary" placeholder="Add a one-line summary" />
             {summaryChars > MAX_SUMMARY_CHARS * 0.8 && <Counter value={summaryChars} max={MAX_SUMMARY_CHARS} unit="" />}
           </div>
 
@@ -379,7 +448,7 @@ export function NoteEditor({ noteId, promote }: { noteId: string; promote: boole
                   {board && (
                     <span className={`tone-${promotionLabel[board.status].tone}`} title={board.error ?? `${board.environment_key} · ${formatDate(board.created_at)}`}>
                       {promotionLabel[board.status].text}
-                      {board.card_status && ` · ${board.card_status}`}
+                      {board.card_status && ` · ${cardStatusLabel(board.card_status).text}`}
                     </span>
                   )}
                   <button type="button" className="chip-btn" title="Create a card on this project's Tandem board" onClick={() => setPromoting(true)}>

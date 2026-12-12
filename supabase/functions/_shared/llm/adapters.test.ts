@@ -9,7 +9,7 @@ import type {
 import { validItem, vector } from "../test_helpers.ts";
 import { createAnthropicAdapter } from "./anthropic.ts";
 import type { AnthropicMessagesClient } from "./anthropic.ts";
-import { createGeminiAdapter, thinkingConfigFor } from "./gemini.ts";
+import { createGeminiAdapter, thinkingConfigFor, transcribeThinkingConfig } from "./gemini.ts";
 import type { GeminiClient } from "./gemini.ts";
 import { createOpenAIAdapter } from "./openai.ts";
 import type { OpenAIChatClient } from "./openai.ts";
@@ -252,6 +252,10 @@ Deno.test("gemini: transcribes inline audio with the custom vocabulary", async (
   assert(contents.includes("AQID"), "audio is sent inline as base64");
   assert(contents.includes("Cortex, Tandem"));
   assert(contents.includes("no speaker labels"), "single speaker is the default");
+  assertEquals(calls.generate[0]!.config?.thinkingConfig, transcribeThinkingConfig("gemini-3.5-flash"));
+  assertEquals(transcribeThinkingConfig("gemini-3.5-flash")?.thinkingLevel, "MINIMAL");
+  assertEquals(transcribeThinkingConfig("gemini-2.5-flash"), { thinkingBudget: 0 });
+  assertEquals(transcribeThinkingConfig("gemini-2.5-pro"), undefined);
 
   const empty = createGeminiAdapter({ client: geminiClient({ text: "   " }) });
   await assertRejects(

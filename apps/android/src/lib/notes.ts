@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   SHARED_PROJECT_KEY,
   SearchNoteResultSchema,
+  type NoteReuseStatus,
   type NoteStatus,
   type NoteType,
   type PromotionStatus,
@@ -10,7 +11,7 @@ import {
 } from "@cortex/core";
 import type { CortexClient } from "./supabase";
 import type { AcceptApi } from "./accept";
-import { promotionTargets, type PromotionTargets } from "./promotion";
+import { promotionTargets, type EnvironmentRow, type PromotionTargets } from "./promotion";
 import { OPEN_CAPTURE_STATUSES } from "./workspace";
 
 /** Notes-screen project filter for unassigned notes; applied client-side (server filter is "all"). */
@@ -22,7 +23,12 @@ export interface FeedFilter {
   project: string | null;
   type: NoteType | null;
   includeArchived: boolean;
+  /** A lens over finished work; unset is the live feed, which hides done notes. */
+  lifecycle?: NoteLifecycle | null;
 }
+
+/** done: completed notes (project history) · proven: reusable artifacts · review: done, reuse not yet assessed. */
+export type NoteLifecycle = "done" | "proven" | "review";
 
 export interface FeedNote {
   id: string;
@@ -32,6 +38,8 @@ export interface FeedNote {
   title: string;
   summary: string;
   status: NoteStatus;
+  /** Absent in caches from older builds. */
+  reuse_status?: NoteReuseStatus | null;
   stale: boolean;
   token_estimate: number;
   tags: string[];
@@ -63,6 +71,8 @@ export interface NoteDetail {
   attachments: AttachmentRow[];
   links: LinkedNote[];
   promotions: PromotionRow[];
+  /** Tandem environments, for "waiting for an offline connector" hints. Absent in caches from older builds. */
+  environments?: EnvironmentRow[];
 }
 
 export type ProjectRow = Pick<Tables<"projects">, "key" | "title" | "aliases">;
@@ -73,11 +83,31 @@ export type CaptureRow = Pick<
 >;
 
 const NOTE_COLUMNS =
-  "id, owner_id, project_key, slug, type, title, summary, body_md, tags, status, origin, capture_id, source, stale, dedupe_key, content_hash, token_estimate, version, created_at, updated_at";
+  "id, owner_id, project_key, slug, type, title, summary, body_md, tags, status, reuse_status, origin, capture_id, source, stale, dedupe_key, content_hash, token_estimate, version, created_at, updated_at, deleted_at";
 const FEED_COLUMNS =
-  "id, project_key, slug, type, title, summary, status, stale, token_estimate, tags, updated_at, origin_repo:source->>repo_key, attachments(count), promotions(status, card_status, created_at)";
+  "id, project_key, slug, type, title, summary, status, reuse_status, stale, token_estimate, tags, updated_at, origin_repo:source->>repo_key, attachments(count), promotions(status, card_status, created_at)";
 
 const ACTIVE_STATUSES: NoteStatus[] = ["inbox", "proposed", "draft", "active"];
+
+export const isProven = (note: Pick<FeedNote, "tags" | "reuse_status">): boolean =>
+  note.reuse_status === "proven" || note.tags.includes("proven");
+export const needsReuseReview = (note: Pick<FeedNote, "status" | "reuse_status">): boolean =>
+  note.status === "done" && note.reuse_status === "unassessed";
+
+/** Done notes stay out of the live feed (like archived ones) and show only under a lifecycle lens. */
+export function matchesLifecycle(note: Pick<FeedNote, "status" | "tags" | "reuse_status">, lifecycle: NoteLifecycle | null | undefined): boolean {
+  if (lifecycle === "done") return note.status === "done";
+  if (lifecycle === "review") return needsReuseReview(note);
+  if (lifecycle === "proven") return isProven(note);
+  return note.status !== "done";
+}
+
+/** Statuses the server should return for a filter. */
+export function filterStatuses(filter: Pick<FeedFilter, "includeArchived" | "lifecycle">): NoteStatus[] {
+  if (filter.lifecycle === "done" || filter.lifecycle === "review") return ["done"];
+  const live: NoteStatus[] = filter.lifecycle === "proven" ? [...ACTIVE_STATUSES, "done"] : ACTIVE_STATUSES;
+  return filter.includeArchived ? [...live, "archived"] : live;
+}
 
 function check<T>(result: { data: T | null; error: { message: string } | null }): T {
   if (result.error) throw new Error(result.error.message);
@@ -93,6 +123,7 @@ interface FeedRowRaw {
   title: string;
   summary: string;
   status: NoteStatus;
+  reuse_status: NoteReuseStatus | null;
   stale: boolean;
   token_estimate: number;
   tags: string[];
@@ -139,8 +170,9 @@ export async function fetchPages<T>(
 const SearchResponseSchema = z.object({ results: z.array(SearchNoteResultSchema) });
 
 export async function fetchFeed(client: CortexClient, filter: FeedFilter): Promise<FeedNote[]> {
-  const statuses: NoteStatus[] = filter.includeArchived ? [...ACTIVE_STATUSES, "archived"] : ACTIVE_STATUSES;
+  const statuses = filterStatuses(filter);
   const query = filter.query.trim();
+  const inLens = (note: FeedNote) => matchesLifecycle(note, filter.lifecycle);
 
   if (query) {
     const { data, error } = await client.functions.invoke<unknown>("search", {
@@ -157,18 +189,18 @@ export async function fetchFeed(client: CortexClient, filter: FeedFilter): Promi
     if (error) throw new Error(error.message);
     const ids = SearchResponseSchema.parse(data).results.map((row) => row.id);
     if (ids.length === 0) return [];
-    const rows = check(await client.from("notes").select(FEED_COLUMNS).in("id", ids));
+    const rows = check(await client.from("notes").select(FEED_COLUMNS).in("id", ids).is("deleted_at", null));
     const byId = new Map(rows.map((row) => [row.id, toFeedNote(row)]));
-    return ids.flatMap((id) => byId.get(id) ?? []);
+    return ids.flatMap((id) => byId.get(id) ?? []).filter(inLens);
   }
 
   const list = async (projectKey: string | null, originRepo?: string) => {
-    let request = client.from("notes").select(FEED_COLUMNS).in("status", statuses);
+    let request = client.from("notes").select(FEED_COLUMNS).in("status", statuses).is("deleted_at", null);
     if (projectKey !== null) request = request.eq("project_key", projectKey);
     if (originRepo !== undefined) request = request.eq("source->>repo_key", originRepo);
     if (filter.type !== null) request = request.eq("type", filter.type);
     const ordered = request.order("updated_at", { ascending: false }).order("id");
-    return (await fetchPages((from, to) => ordered.range(from, to))).map(toFeedNote);
+    return (await fetchPages((from, to) => ordered.range(from, to))).map(toFeedNote).filter(inLens);
   };
   // A real project also brings the Shared notes harvested from its repo; the screen shows them in their own section.
   const fromShared = filter.project !== null && filter.project !== SHARED_PROJECT_KEY;
@@ -211,6 +243,7 @@ export async function fetchProjectStats(client: CortexClient): Promise<Map<strin
     .from("notes")
     .select("id, project_key, stale, promotions(status, created_at)")
     .in("status", ACTIVE_STATUSES)
+    .is("deleted_at", null)
     .order("updated_at", { ascending: false })
     .order("id");
   const rows = await fetchPages((from, to) => query.range(from, to));
@@ -223,7 +256,7 @@ export async function fetchProjectStats(client: CortexClient): Promise<Map<strin
 }
 
 export async function fetchNoteDetail(client: CortexClient, id: string): Promise<NoteDetail> {
-  const [note, attachments, links, promotions] = await Promise.all([
+  const [note, attachments, links, promotions, environments] = await Promise.all([
     client.from("notes").select(NOTE_COLUMNS).eq("id", id).single(),
     client
       .from("attachments")
@@ -236,12 +269,13 @@ export async function fetchNoteDetail(client: CortexClient, id: string): Promise
       .select("id, environment_key, status, card_status, error, created_at")
       .eq("note_id", id)
       .order("created_at", { ascending: false }),
+    client.from("tandem_environments").select("environment_key, label, last_seen"),
   ]);
   const linkRows = check(links);
   const otherIds = [...new Set(linkRows.map((link) => (link.from_id === id ? link.to_id : link.from_id)))];
   const titles = new Map<string, string>();
   if (otherIds.length > 0) {
-    for (const row of check(await client.from("notes").select("id, title").in("id", otherIds))) {
+    for (const row of check(await client.from("notes").select("id, title").in("id", otherIds).is("deleted_at", null))) {
       titles.set(row.id, row.title);
     }
   }
@@ -249,6 +283,7 @@ export async function fetchNoteDetail(client: CortexClient, id: string): Promise
     note: check(note),
     attachments: check(attachments),
     promotions: check(promotions),
+    environments: check(environments),
     links: linkRows.flatMap((link): LinkedNote[] => {
       const out = link.from_id === id;
       const other = out ? link.to_id : link.from_id;
@@ -274,6 +309,34 @@ export async function updateNote(
     .maybeSingle();
   if (error) throw new Error(error.message);
   return data;
+}
+
+// Trash: `deleted_at` set. Not a versioned field, so trashing never conflicts with an open edit.
+
+export type TrashRow = Pick<Tables<"notes">, "id" | "title" | "project_key" | "type" | "status" | "deleted_at">;
+
+export async function setNoteTrashed(client: CortexClient, id: string, trashed: boolean): Promise<void> {
+  const { error } = await client.from("notes").update({ deleted_at: trashed ? new Date().toISOString() : null }).eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
+/** Trashed notes, newest first; also tells the sync which cached notes to drop. */
+export async function fetchTrash(client: CortexClient): Promise<TrashRow[]> {
+  const query = client
+    .from("notes")
+    .select("id, title, project_key, type, status, deleted_at")
+    .not("deleted_at", "is", null)
+    .order("deleted_at", { ascending: false })
+    .order("id");
+  return fetchPages((from, to) => query.range(from, to));
+}
+
+/** Hard delete; the server only deletes the caller's notes that are already in Trash. */
+export async function deleteNotesForever(client: CortexClient, ids: readonly string[]): Promise<number> {
+  if (ids.length === 0) return 0;
+  const { data, error } = await client.rpc("cortex_delete_notes_forever", { p_ids: [...ids] });
+  if (error) throw new Error(error.message);
+  return data ?? 0;
 }
 
 /** Newest open captures for the Inbox (pipeline, ready for review, failed). */

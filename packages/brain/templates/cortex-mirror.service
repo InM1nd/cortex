@@ -16,6 +16,8 @@ Type=simple
 ExecStart=%h/.local/bin/brain mirror --watch --dir %h/brain
 Restart=always
 RestartSec=30
+# `brain` exits 78 when the session is gone: wait for `brain login` instead of restart-looping.
+RestartPreventExitStatus=78
 Environment=NODE_ENV=production
 
 [Install]

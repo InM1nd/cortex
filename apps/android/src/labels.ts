@@ -4,6 +4,7 @@ import type {
   CaptureSource,
   CaptureStatus,
   LinkKind,
+  NoteReuseStatus,
   NoteStatus,
   NoteType,
   PromotionStatus,
@@ -28,8 +29,36 @@ export const noteStatusLabel: Record<NoteStatus, string> = {
   proposed: "Proposed",
   draft: "Draft",
   active: "Active",
+  done: "Done",
   archived: "Archived",
 };
+
+export const reuseStatusLabel: Record<NoteReuseStatus, { text: string; tone: Tone }> = {
+  proven: { text: "Proven", tone: "success" },
+  none: { text: "No reuse", tone: "faint" },
+  unassessed: { text: "Reuse unassessed", tone: "warning" },
+};
+
+/** "Proven", "Done · No reuse", "Done · Reuse unassessed" — the reuse outcome of a (done) note. */
+export function reuseOutcomeLabel(note: { status: NoteStatus; reuse_status?: NoteReuseStatus | null }): { text: string; tone: Tone } | null {
+  const reuse = note.reuse_status ? reuseStatusLabel[note.reuse_status] : null;
+  if (!reuse) return note.status === "done" ? { text: "Done", tone: "soft" } : null;
+  return note.status === "done" && note.reuse_status !== "proven" ? { ...reuse, text: `Done · ${reuse.text}` } : reuse;
+}
+
+// Tandem board columns as the connector writes them to promotions.card_status.
+const CARD_STATUS: Record<string, { text: string; tone: Tone }> = {
+  backlog: { text: "Backlog", tone: "muted" },
+  ready: { text: "Ready", tone: "soft" },
+  inProgress: { text: "In progress", tone: "soft" },
+  inReview: { text: "In review", tone: "soft" },
+  blocked: { text: "Blocked", tone: "warning" },
+  completed: { text: "Completed", tone: "success" },
+  done: { text: "Done", tone: "success" },
+  cancelled: { text: "Cancelled on board", tone: "danger" },
+};
+/** Unknown columns fall back to the raw value. */
+export const cardStatusLabel = (status: string): { text: string; tone: Tone } => CARD_STATUS[status] ?? { text: status, tone: "muted" };
 
 export const providerLabel: Record<TriageProvider, string> = { anthropic: "Anthropic", gemini: "Gemini", openai: "OpenAI" };
 

@@ -4,6 +4,8 @@ export type Route =
   | { view: "review" }
   | { view: "notes"; noteId: string | null; promote: boolean; project: string | null }
   | { view: "map" }
+  | { view: "projects" }
+  | { view: "trash" }
   | { view: "settings" };
 
 /**
@@ -22,6 +24,10 @@ export function parseRoute(hash: string): Route {
     case "map":
     case "graph":
       return { view: "map" };
+    case "projects":
+      return { view: "projects" };
+    case "trash":
+      return { view: "trash" };
     case "settings":
       return { view: "settings" };
     default:

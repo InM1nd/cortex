@@ -48,6 +48,7 @@ export function createTranscribeHandler(deps: TranscribeDeps): (req: Request) =>
       await drainBody(req);
       return reply({ error: "expected an audio/* body" }, 400);
     }
+    const started = Date.now();
     const audio = await readBodyLimited(req, MAX_AUDIO_BYTES);
     if (audio === PAYLOAD_TOO_LARGE) {
       return reply({ error: `audio too large (max ${MAX_AUDIO_BYTES} bytes)` }, 413);
@@ -55,6 +56,7 @@ export function createTranscribeHandler(deps: TranscribeDeps): (req: Request) =>
     if (!audio || audio.byteLength === 0) return reply({ error: "empty audio" }, 400);
     if (!deps.transcriber) return reply({ error: "transcription is not configured" }, 503);
 
+    const uploaded = Date.now();
     try {
       const [settings, projects, tags] = await Promise.all([
         caller.store.getSettings(caller.userId),
@@ -68,6 +70,8 @@ export function createTranscribeHandler(deps: TranscribeDeps): (req: Request) =>
         vocabulary: buildVocabulary(projects, tags),
         multiSpeaker: settings.multi_speaker,
       });
+      const modelMs = Date.now() - uploaded;
+      console.log(`transcribe: ${audio.byteLength} B, upload ${uploaded - started} ms, model ${modelMs} ms`);
       return reply({ text });
     } catch (error) {
       console.error("transcribe failed:", errorMessage(error));

@@ -9,9 +9,19 @@ import { ProjectGlyph } from "../../src/components/ProjectGlyph";
 import { AddProjectModal } from "../../src/components/ProjectPicker";
 import { ProjectFilter, TypeFilter } from "../../src/components/ProjectFilter";
 import { Chip, Empty, ErrorText, Icon, IconButton, OptionRow, Sheet, type IconName } from "../../src/components/ui";
-import { groupNotes, plural, promotionLabel, relativeTime, type NoteGroup } from "../../src/labels";
-import { cacheFeedNotes, searchCachedNotes } from "../../src/lib/db";
-import { createNote, fetchFeed, isOnBoard, NO_PROJECT_FILTER, type FeedFilter, type FeedNote, type ProjectRow } from "../../src/lib/notes";
+import { cardStatusLabel, groupNotes, plural, promotionLabel, relativeTime, reuseOutcomeLabel, type NoteGroup } from "../../src/labels";
+import { cacheFeedNotes, searchCachedNotes, uncacheNotes } from "../../src/lib/db";
+import {
+  createNote,
+  fetchFeed,
+  fetchTrash,
+  isOnBoard,
+  NO_PROJECT_FILTER,
+  type FeedFilter,
+  type FeedNote,
+  type NoteLifecycle,
+  type ProjectRow,
+} from "../../src/lib/notes";
 import { errorMessage } from "../../src/lib/outboxSync";
 import { useApp, useClient } from "../../src/state/app";
 import { makeStyles, useTheme } from "../../src/state/uiStyle";
@@ -31,6 +41,11 @@ const GROUPINGS: readonly { value: NotesGrouping; label: string; icon: IconName 
   { value: "type", label: "Type", icon: "tag" },
   { value: "none", label: "None", icon: "minus" },
 ];
+const LIFECYCLES: readonly { value: NoteLifecycle; label: string; icon: IconName }[] = [
+  { value: "done", label: "Done", icon: "check-circle" },
+  { value: "proven", label: "Proven", icon: "award" },
+  { value: "review", label: "Needs reuse review", icon: "help-circle" },
+];
 const DENSITIES: readonly { value: NotesDensity; label: string; icon: IconName }[] = [
   { value: "detailed", label: "Detailed", icon: "align-left" },
   { value: "compact", label: "Compact", icon: "list" },
@@ -49,6 +64,7 @@ export default function FeedScreen() {
   const [type, setType] = useState<NoteType | null>(null);
   const [includeArchived, setIncludeArchived] = useState(false);
   const [onBoard, setOnBoard] = useState(false);
+  const [lifecycle, setLifecycle] = useState<NoteLifecycle | null>(null);
   const [sort, setSort] = useState<Sort>("edited");
   const [menu, setMenu] = useState(false);
   const [notes, setNotes] = useState<FeedNote[]>([]);
@@ -58,6 +74,7 @@ export default function FeedScreen() {
   const [editingProject, setEditingProject] = useState<ProjectRow | null>(null);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [trashCount, setTrashCount] = useState(0);
   const requestId = useRef(0);
   // "No project" asks the server for everything and narrows below.
   const serverProject = project === NO_PROJECT_FILTER ? null : project;
@@ -78,8 +95,12 @@ export default function FeedScreen() {
       let fromCache = false;
       try {
         if (!online) throw new Error("offline");
-        rows = await fetchFeed(client, filter);
+        let trash: Awaited<ReturnType<typeof fetchTrash>>;
+        [rows, trash] = await Promise.all([fetchFeed(client, filter), fetchTrash(client)]);
         void cacheFeedNotes(rows);
+        // Notes trashed on any device leave the offline cache too.
+        void uncacheNotes(trash.map((note) => note.id));
+        setTrashCount(trash.length);
       } catch {
         rows = await searchCachedNotes(filter);
         fromCache = true;
@@ -94,12 +115,12 @@ export default function FeedScreen() {
   // Debounced so typing does not fire a request per keystroke. Also re-runs when `online` flips (via `load`)
   // and on realtime/local note changes (`notesVersion`); old rows stay visible until new ones arrive.
   useEffect(() => {
-    const timer = setTimeout(() => void load({ query, project: serverProject, type: serverType, includeArchived }), query ? 300 : 0);
+    const timer = setTimeout(() => void load({ query, project: serverProject, type: serverType, includeArchived, lifecycle }), query ? 300 : 0);
     return () => clearTimeout(timer);
-  }, [load, notesVersion, query, serverProject, serverType, includeArchived]);
+  }, [load, notesVersion, query, serverProject, serverType, includeArchived, lifecycle]);
 
-  const filterRef = useRef<FeedFilter>({ query, project: serverProject, type: serverType, includeArchived });
-  filterRef.current = { query, project: serverProject, type: serverType, includeArchived };
+  const filterRef = useRef<FeedFilter>({ query, project: serverProject, type: serverType, includeArchived, lifecycle });
+  filterRef.current = { query, project: serverProject, type: serverType, includeArchived, lifecycle };
   useFocusEffect(
     useCallback(() => {
       void load(filterRef.current);
@@ -108,9 +129,9 @@ export default function FeedScreen() {
 
   const refresh = useCallback(async () => {
     setRefreshing(true);
-    await load({ query, project: serverProject, type: serverType, includeArchived });
+    await load({ query, project: serverProject, type: serverType, includeArchived, lifecycle });
     setRefreshing(false);
-  }, [load, query, serverProject, serverType, includeArchived]);
+  }, [load, query, serverProject, serverType, includeArchived, lifecycle]);
 
   const newNote = async () => {
     setCreating(true);
@@ -187,6 +208,16 @@ export default function FeedScreen() {
       <HorizontalScroll contentContainerStyle={styles.chips}>
         <Chip label="Archive" icon="archive" selected={includeArchived} onPress={() => setIncludeArchived((v) => !v)} />
         <Chip label="On board" icon="layers" selected={onBoard} onPress={() => setOnBoard((v) => !v)} />
+        {LIFECYCLES.map((lens) => (
+          <Chip
+            key={lens.value}
+            label={lens.label}
+            icon={lens.icon}
+            selected={lifecycle === lens.value}
+            onPress={() => setLifecycle((current) => (current === lens.value ? null : lens.value))}
+          />
+        ))}
+        <Chip label={trashCount > 0 ? `Trash ${trashCount}` : "Trash"} icon="trash-2" onPress={() => router.push("/trash")} />
       </HorizontalScroll>
       {offline ? (
         <View style={styles.offline}>
@@ -281,6 +312,7 @@ function NoteRow({ note, density, onPress }: { note: FeedNote; density: NotesDen
   const promotion = note.promotion ? promotionLabel[note.promotion.status] : null;
   const promotionColor = promotion ? toneColor(colors, promotion.tone) : colors.textFaint;
   const archived = note.status === "archived";
+  const outcome = reuseOutcomeLabel(note);
   return (
     <Pressable
       accessibilityRole="button"
@@ -318,10 +350,13 @@ function NoteRow({ note, density, onPress }: { note: FeedNote; density: NotesDen
             {promotion ? (
               <View style={styles.metaItem}>
                 <Icon name="layers" size={10} color={promotionColor} />
-                <Text style={[styles.meta, { color: promotionColor }]}>{note.promotion?.card_status ?? promotion.text}</Text>
+                <Text style={[styles.meta, { color: promotionColor }]}>
+                  {note.promotion?.card_status ? cardStatusLabel(note.promotion.card_status).text : promotion.text}
+                </Text>
               </View>
             ) : null}
             {archived ? <Text style={styles.meta}>archived</Text> : null}
+            {outcome ? <Text style={[styles.meta, { color: toneColor(colors, outcome.tone) }]}>{outcome.text}</Text> : null}
           </View>
         </View>
       ) : null}

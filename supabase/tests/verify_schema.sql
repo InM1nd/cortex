@@ -1,4 +1,5 @@
--- Schema contract checks for 0001_init.sql, 0002_user_defaults.sql and 0003_security_hardening.sql. Run as the database owner (postgres):
+-- Schema contract checks for 0001_init.sql, 0002_user_defaults.sql, 0003_security_hardening.sql,
+-- 0007_done_and_reuse.sql, 0008_notes_trash.sql and 0009_search_vector_threshold.sql. Run as the database owner (postgres):
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/verify_schema.sql
 -- Everything runs in one transaction and is rolled back. Any failed check raises and aborts.
 
@@ -151,6 +152,10 @@ BEGIN
   SELECT slug INTO v_first FROM search_notes('', (SELECT v FROM t_vec WHERE name = 'x'), 'cortex') LIMIT 1;
   ASSERT v_first = 'vector-only', format('vector search returned %s first', v_first);
 
+  -- 0009: an embedding orthogonal to every note (cosine distance 1 > 0.65) ranks nothing.
+  ASSERT (SELECT count(*) FROM search_notes('', (SELECT v FROM t_vec WHERE name = 'z'), 'cortex')) = 0,
+    'vector branch must drop notes beyond the cosine distance threshold';
+
   -- Trigram tolerates a typo the full-text branch cannot match.
   SELECT slug INTO v_first FROM search_notes('conection poolin', NULL, 'cortex') LIMIT 1;
   ASSERT v_first = 'pg-pooling', format('trigram search returned %s first', v_first);
@@ -244,6 +249,52 @@ BEGIN
 
   UPDATE notes SET version = 99, tags = ARRAY['x'] WHERE id = v_id;
   ASSERT (SELECT version FROM notes WHERE id = v_id) = 3, 'callers cannot set version directly';
+
+  UPDATE notes SET reuse_status = 'none' WHERE id = v_id;
+  ASSERT (SELECT version FROM notes WHERE id = v_id) = 4, 'reuse_status change must bump version';
+  UPDATE notes SET reuse_status = NULL WHERE id = v_id;
+  BEGIN
+    UPDATE notes SET reuse_status = 'maybe' WHERE id = v_id;
+    RAISE EXCEPTION 'invalid reuse_status must fail';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+END $$;
+
+-- ---------------------------------------------------------------- done lifecycle (0007)
+DO $$
+DECLARE
+  v_id uuid;
+  v_promo uuid;
+BEGIN
+  INSERT INTO tandem_environments (environment_key, label) VALUES ('verify-env', 'Verify env');
+  INSERT INTO notes (project_key, slug, type, title, status)
+  VALUES ('cortex', 'done-task', 'task', 'Ship the done lifecycle', 'active') RETURNING id INTO v_id;
+  INSERT INTO promotions (note_id, environment_key, project_key, status, card_status)
+  VALUES (v_id, 'verify-env', 'cortex', 'created', 'inProgress') RETURNING id INTO v_promo;
+  ASSERT (SELECT status = 'active' AND reuse_status IS NULL FROM notes WHERE id = v_id),
+    'an open card must not touch the note';
+
+  UPDATE promotions SET card_status = 'cancelled' WHERE id = v_promo;
+  ASSERT (SELECT status FROM notes WHERE id = v_id) = 'active', 'a cancelled card must not change note status';
+
+  UPDATE promotions SET card_status = 'completed' WHERE id = v_promo;
+  ASSERT (SELECT status = 'done' AND reuse_status = 'unassessed' FROM notes WHERE id = v_id),
+    'a completed card must mark the note done / unassessed';
+
+  UPDATE notes SET reuse_status = 'proven' WHERE id = v_id;
+  UPDATE promotions SET card_status = 'done' WHERE id = v_promo;
+  ASSERT (SELECT reuse_status FROM notes WHERE id = v_id) = 'proven', 'a re-finished card must keep reuse_status';
+
+  UPDATE notes SET status = 'archived', reuse_status = NULL WHERE id = v_id;
+  UPDATE promotions SET card_status = 'completed' WHERE id = v_promo;
+  ASSERT (SELECT status = 'archived' AND reuse_status IS NULL FROM notes WHERE id = v_id),
+    'a finished card must not revive an archived note';
+
+  UPDATE notes SET status = 'done' WHERE id = v_id;
+  ASSERT NOT EXISTS (SELECT 1 FROM search_notes('lifecycle', NULL, 'cortex') WHERE id = v_id),
+    'search_notes must skip done notes by default';
+  ASSERT EXISTS (SELECT 1 FROM search_notes('lifecycle', NULL, 'cortex', true, NULL, ARRAY['done']) WHERE id = v_id),
+    'search_notes must return done notes when asked';
 END $$;
 
 -- ---------------------------------------------------------------- captures, links, settings, FKs
@@ -278,6 +329,61 @@ BEGIN
   DELETE FROM projects WHERE key = 'other';
   ASSERT (SELECT project_key IS NULL AND owner_id = auth.uid() FROM notes WHERE slug = 'other-pooling'),
     'deleting a project must unassign its notes and keep owner_id';
+END $$;
+
+-- ---------------------------------------------------------------- trash (0008)
+DO $$
+DECLARE
+  v_id uuid := (SELECT id FROM notes WHERE slug = 'pg-pooling');
+  v_before notes;
+  v_slugs text[];
+BEGIN
+  SELECT * INTO v_before FROM notes WHERE id = v_id;
+  UPDATE notes SET deleted_at = now() WHERE id = v_id;
+  ASSERT (SELECT version = v_before.version AND updated_at = v_before.updated_at FROM notes WHERE id = v_id),
+    'trashing must not bump version or updated_at';
+  SELECT array_agg(slug ORDER BY slug) INTO v_slugs FROM search_notes('postgres pooling', NULL, '*');
+  ASSERT v_slugs = ARRAY['other-pooling'], format('search_notes must skip trashed notes, got %s', v_slugs);
+
+  UPDATE notes SET deleted_at = NULL WHERE id = v_id;
+  SELECT array_agg(slug ORDER BY slug) INTO v_slugs FROM search_notes('postgres pooling', NULL, '*');
+  ASSERT v_slugs = ARRAY['other-pooling', 'pg-pooling'], format('restored note must be searchable again, got %s', v_slugs);
+
+  -- Delete forever only touches notes already in Trash.
+  ASSERT cortex_delete_notes_forever(ARRAY[v_id]) = 0, 'delete forever must skip live notes';
+  UPDATE notes SET deleted_at = now() WHERE slug = 'max-body';
+  ASSERT cortex_delete_notes_forever(ARRAY[(SELECT id FROM notes WHERE slug = 'max-body'), v_id]) = 1,
+    'delete forever must delete the trashed note only';
+  ASSERT NOT EXISTS (SELECT 1 FROM notes WHERE slug = 'max-body'), 'deleted note must be gone';
+  ASSERT NOT EXISTS (SELECT 1 FROM attachments WHERE filename = 'max.pdf'), 'attachments must cascade';
+  ASSERT EXISTS (SELECT 1 FROM notes WHERE id = v_id), 'live note must survive delete forever';
+END $$;
+
+RESET ROLE;
+
+DO $$
+DECLARE
+  v_alice uuid := (SELECT id FROM t_users WHERE name = 'alice');
+  v_trashed uuid := (SELECT id FROM notes WHERE owner_id = v_alice AND slug = 'vector-only');
+BEGIN
+  ASSERT EXISTS (SELECT 1 FROM cortex_storage_cleanup WHERE owner_id = v_alice AND bucket = 'files'
+                   AND path = v_alice::text || '/max.pdf'), 'deleted attachment file must be queued for cleanup';
+
+  -- Bob cannot delete alice's trashed note through the RPC.
+  UPDATE notes SET deleted_at = now() WHERE id = v_trashed;
+  PERFORM pg_temp.act_as('bob');
+  SET LOCAL ROLE authenticated;
+  ASSERT cortex_delete_notes_forever(ARRAY[v_trashed]) = 0,
+    'delete forever must not see other users notes';
+  RESET ROLE;
+  ASSERT EXISTS (SELECT 1 FROM notes WHERE id = v_trashed), 'alice trashed note must survive bob';
+
+  -- Purge removes notes trashed more than 30 days ago, keeps younger trash and live notes.
+  UPDATE notes SET deleted_at = now() - interval '31 days' WHERE id = v_trashed;
+  UPDATE notes SET deleted_at = now() - interval '29 days' WHERE owner_id = v_alice AND slug = 'shared-rule';
+  ASSERT cortex_purge_trash() = 1, 'purge must delete exactly the expired note';
+  ASSERT NOT EXISTS (SELECT 1 FROM notes WHERE id = v_trashed), 'expired trash must be purged';
+  ASSERT EXISTS (SELECT 1 FROM notes WHERE owner_id = v_alice AND slug = 'shared-rule'), 'young trash must stay';
 END $$;
 
 RESET ROLE;

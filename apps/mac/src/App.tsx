@@ -1,25 +1,26 @@
-import { SHARED_PROJECT_KEY } from "@cortex/core";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { Icon, type IconName } from "./components/icons.tsx";
 import { ProjectGlyph, ProjectTile } from "./components/ProjectGlyph.tsx";
 import appIcon from "../src-tauri/icons/128x128@2x.png";
 import { ProjectEditor } from "./components/ProjectEditor.tsx";
-import { AddProjectModal } from "./components/ProjectSelect.tsx";
 import { Resizer, savedWidth } from "./components/Resizer.tsx";
 import { useProjectStyles } from "./lib/projectStyle.ts";
+import { rankProjects } from "./lib/projectActivity.ts";
 import { lastShortcut } from "./lib/shortcut.ts";
 import { showCaptureWindow, updateGlobalShortcut } from "./lib/tauriBridge.ts";
 import { updater, useUpdater } from "./lib/updater.ts";
 import { useApp } from "./state/app.tsx";
 import { navigate, projectHref, useRoute, type Route } from "./state/route.ts";
-import { setSidebarMode, toggleSidebar, useSidebarMode, useUiStyle } from "./state/uiStyle.ts";
+import { setSidebarMode, sidebarProjects, toggleSidebar, useSidebarMode, useUiStyle } from "./state/uiStyle.ts";
 import { WorkspaceProvider, useWorkspace } from "./state/workspace.tsx";
 import { LoginView } from "./views/LoginView.tsx";
 import { MapView } from "./views/MapView.tsx";
 import { NotesView } from "./views/NotesView.tsx";
 import { ReviewView } from "./views/ReviewView.tsx";
+import { NewProjectModal, ProjectsView } from "./views/ProjectsView.tsx";
 import { SettingsView } from "./views/SettingsView.tsx";
+import { TrashView } from "./views/TrashView.tsx";
 
 /** Order matters: `⌘1`…`⌘4` jump to these. */
 const VIEWS: { view: Route["view"]; label: string; icon: IconName }[] = [
@@ -57,7 +58,7 @@ function Workspace() {
   const style = useUiStyle();
   const sidebar = useSidebarMode();
   const { outboxError } = useApp();
-  const { captures, harvestCount, error } = useWorkspace();
+  const { captures, harvestCount, error, toast } = useWorkspace();
   const [palette, setPalette] = useState(false);
   const shell = useRef<HTMLDivElement>(null);
   const sidebarWidth = savedWidth(SIDEBAR_WIDTH[style].key, SIDEBAR_WIDTH[style].fallback, SIDEBAR_MIN);
@@ -111,21 +112,41 @@ function Workspace() {
         <RouteView route={route} />
       </main>
       {palette && <CommandPalette onClose={() => setPalette(false)} />}
+      {toast && (
+        <div className="toast" role="status">
+          <span className="grow truncate">{toast.text}</span>
+          <button type="button" onClick={toast.undo}>
+            Undo
+          </button>
+        </div>
+      )}
     </div>
   );
 }
 
-/** Projects for the sidebar (Shared last: it's the catch-all) with their live note counts. */
-function useSidebarProjects() {
+/** Sidebar lists this many freshest projects; the rest live on the Projects page (`#/projects`). */
+const SIDEBAR_TOP = 10;
+
+/** Freshest projects for the sidebar with live note counts. The open project always stays listed; folded, it's the only one. */
+function useSidebarProjects(activeProject: string | null | undefined) {
   const { projects, projectName, index } = useWorkspace();
-  const counts = useMemo(() => {
-    const map = new Map<string | null, number>();
-    for (const note of index) if (note.status !== "archived") map.set(note.project_key, (map.get(note.project_key) ?? 0) + 1);
-    return map;
-  }, [index]);
-  const byName = (a: { key: string }, b: { key: string }) => projectName(a.key).localeCompare(projectName(b.key));
-  const ordered = [...projects.filter((p) => p.key !== SHARED_PROJECT_KEY).sort(byName), ...projects.filter((p) => p.key === SHARED_PROJECT_KEY)];
-  return { ordered, counts, projectName };
+  const ranked = useMemo(() => rankProjects(projects, index, projectName), [projects, index, projectName]);
+  const total = useMemo(() => index.filter((note) => note.status !== "archived" && note.status !== "done").length, [index]);
+  const open = sidebarProjects.use() === "open";
+  const top = ranked.slice(0, SIDEBAR_TOP);
+  const active = ranked.find((r) => r.project.key === activeProject);
+  if (active && !top.includes(active)) top.push(active);
+  return { ranked, top, shown: open ? top : top.filter((r) => r === active), open, total, projectName };
+}
+
+/** "Projects" label that folds the list; the fixed header above the scrolling rows. */
+function ProjectsToggle({ open, label }: { open: boolean; label: ReactNode }) {
+  return (
+    <button type="button" className="group-toggle" aria-expanded={open} title={open ? "Fold projects" : "Show projects"} onClick={() => sidebarProjects.set(open ? "closed" : "open")}>
+      <Icon name="chevron" />
+      {label}
+    </button>
+  );
 }
 
 /** Desk: a light title row (search, sync) over a floating sidebar card and the view's cards. */
@@ -133,21 +154,6 @@ function useSidebarProjects() {
 function SidebarResizer({ shell, skin }: { shell: RefObject<HTMLDivElement | null>; skin: keyof typeof SIDEBAR_WIDTH }) {
   const { key, fallback } = SIDEBAR_WIDTH[skin];
   return <Resizer target={shell} storageKey={key} fallback={fallback} variable="--sidebar-w" min={SIDEBAR_MIN} max={SIDEBAR_MAX} label="Resize sidebar" className="resizer sidebar-resizer" />;
-}
-
-/** "+ New project" in the sidebar's Projects header; opens the new project's notes. */
-function NewProjectModal({ onClose }: { onClose: () => void }) {
-  const { addProject } = useWorkspace();
-  return (
-    <AddProjectModal
-      onClose={onClose}
-      onAdd={async (key, title) => {
-        const created = await addProject(key, title);
-        onClose();
-        navigate(projectHref(created.key));
-      }}
-    />
-  );
 }
 
 function AddProjectButton({ onClick }: { onClick: () => void }) {
@@ -167,11 +173,11 @@ interface ChromeProps {
 
 function DeskChrome({ route, waiting, onSearch, shell }: ChromeProps) {
   const mode = useSidebarMode();
-  const { ordered, counts, projectName } = useSidebarProjects();
+  const activeProject = route.view === "notes" ? route.project : undefined;
+  const { ranked, top, shown, open, total, projectName } = useSidebarProjects(activeProject);
+  const trashCount = useWorkspace().trash.length;
   const [editing, setEditing] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const activeProject = route.view === "notes" ? route.project : undefined;
-  const total = [...counts.values()].reduce((sum, n) => sum + n, 0);
   const icons = mode === "icons";
 
   return (
@@ -209,27 +215,42 @@ function DeskChrome({ route, waiting, onSearch, shell }: ChromeProps) {
             <NavItem key={view} route={route} view={view} label={label} icon={icon} hint={`⌘${i + 1}`} badge={view === "review" ? waiting : 0} total={view === "notes" ? total : undefined} />
           ))}
           <div className="sidebar-group">
-            <span className="sidebar-label">Projects</span>
+            <ProjectsToggle open={open} label={<>Projects{!open && <small>{ranked.length}</small>}</>} />
             <AddProjectButton onClick={() => setAdding(true)} />
           </div>
-          {ordered.map((project) => {
-            const name = projectName(project.key);
-            return (
-              <div key={project.key} className={`sidebar-project${activeProject === project.key ? " active" : ""}`}>
-                <a href={projectHref(project.key)} title={icons ? name : undefined}>
-                  <ProjectTile projectKey={project.key} />
-                  <span className="grow truncate sidebar-label">{name}</span>
-                  <small className="sidebar-label">{counts.get(project.key) ?? 0}</small>
-                </a>
-                {!icons && (
-                  <button type="button" className="project-edit" title={`Edit ${name}`} aria-label={`Edit ${name}`} onClick={() => setEditing(project.key)}>
-                    <Icon name="more" />
-                  </button>
-                )}
-              </div>
-            );
-          })}
+          {/* Only the rows scroll: brand, nav and the foot (Settings, Collapse) stay put however many projects there are. Icons mode has no fold toggle, so it lists them all. */}
+          <div className="sidebar-projects">
+            {(icons ? top : shown).map(({ project, notes }) => {
+              const name = projectName(project.key);
+              return (
+                <div key={project.key} className={`sidebar-project${activeProject === project.key ? " active" : ""}`}>
+                  <a href={projectHref(project.key)} title={icons ? name : undefined}>
+                    <ProjectTile projectKey={project.key} />
+                    <span className="grow truncate sidebar-label">{name}</span>
+                    <small className="sidebar-label">{notes}</small>
+                  </a>
+                  {!icons && (
+                    <button type="button" className="project-edit" title={`Edit ${name}`} aria-label={`Edit ${name}`} onClick={() => setEditing(project.key)}>
+                      <Icon name="more" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          {ranked.length > 0 && (
+            <a className={`nav-item sidebar-all${route.view === "projects" ? " active" : ""}`} href="#/projects" title="All projects" aria-label="All projects" aria-current={route.view === "projects" ? "page" : undefined}>
+              <Icon name="cards" />
+              <span className="grow sidebar-label">All projects</span>
+              <small className="nav-total sidebar-label">{ranked.length}</small>
+            </a>
+          )}
           <div className="sidebar-foot">
+            <a className={`nav-item${route.view === "trash" ? " active" : ""}`} href="#/trash" title="Trash" aria-label="Trash" aria-current={route.view === "trash" ? "page" : undefined}>
+              <Icon name="trash" />
+              <span className="grow sidebar-label">Trash</span>
+              {trashCount > 0 && <small className="nav-total sidebar-label">{trashCount}</small>}
+            </a>
             <NavItem route={route} view="settings" label="Settings" icon="settings" hint="⌘4" badge={0} />
             <button
               type="button"
@@ -263,12 +284,13 @@ function Brand() {
 
 function ConsoleChrome({ route, waiting, onSearch, shell }: ChromeProps) {
   const mode = useSidebarMode();
-  const { ordered, counts, projectName } = useSidebarProjects();
+  const activeProject = route.view === "notes" ? route.project : undefined;
+  const { ranked, shown, open, projectName } = useSidebarProjects(activeProject);
+  const trashCount = useWorkspace().trash.length;
   const [editing, setEditing] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const current = VIEWS.find((v) => v.view === route.view);
+  const current = route.view === "projects" ? { label: "Projects" } : route.view === "trash" ? { label: "Trash" } : VIEWS.find((v) => v.view === route.view);
   const crumb = route.view === "notes" && route.project ? projectName(route.project) : route.view === "review" ? "all" : null;
-  const activeProject = route.view === "notes" ? route.project : undefined;
   const railItem = ({ view, label, icon }: (typeof VIEWS)[number], i: number) => {
     const active = route.view === view;
     return (
@@ -317,27 +339,42 @@ function ConsoleChrome({ route, waiting, onSearch, shell }: ChromeProps) {
           {VIEWS.slice(0, 3).map(railItem)}
           {mode === "expanded" && (
             <div className="rail-group">
-              Projects
+              <ProjectsToggle open={open} label={<>Projects{!open && <small>{ranked.length}</small>}</>} />
               <AddProjectButton onClick={() => setAdding(true)} />
             </div>
           )}
-          {mode === "expanded" &&
-            ordered.map((project) => {
-              const name = projectName(project.key);
-              return (
-                <div key={project.key} className={`rail-project${activeProject === project.key ? " active" : ""}`}>
-                  <a href={projectHref(project.key)}>
-                    <ProjectGlyph projectKey={project.key} />
-                    <span className="grow truncate">{name}</span>
-                    <small>{counts.get(project.key) ?? 0}</small>
-                  </a>
-                  <button type="button" className="project-edit" title={`Edit ${name}`} aria-label={`Edit ${name}`} onClick={() => setEditing(project.key)}>
-                    <Icon name="more" />
-                  </button>
-                </div>
-              );
-            })}
+          {mode === "expanded" && (
+            <div className="rail-projects">
+              {shown.map(({ project, notes }) => {
+                const name = projectName(project.key);
+                return (
+                  <div key={project.key} className={`rail-project${activeProject === project.key ? " active" : ""}`}>
+                    <a href={projectHref(project.key)}>
+                      <ProjectGlyph projectKey={project.key} />
+                      <span className="grow truncate">{name}</span>
+                      <small>{notes}</small>
+                    </a>
+                    <button type="button" className="project-edit" title={`Edit ${name}`} aria-label={`Edit ${name}`} onClick={() => setEditing(project.key)}>
+                      <Icon name="more" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {mode === "expanded" && ranked.length > 0 && (
+            <a className={`rail-item rail-all${route.view === "projects" ? " active" : ""}`} href="#/projects" aria-current={route.view === "projects" ? "page" : undefined}>
+              <Icon name="cards" />
+              <span className="rail-label grow">All projects</span>
+              <small>{ranked.length}</small>
+            </a>
+          )}
           <div className="rail-foot">
+            <a href="#/trash" className={`rail-item${route.view === "trash" ? " active" : ""}`} title="Trash" aria-label="Trash" aria-current={route.view === "trash" ? "page" : undefined}>
+              <Icon name="trash" />
+              <span className="rail-label grow">Trash</span>
+              {mode === "expanded" && trashCount > 0 && <small>{trashCount}</small>}
+            </a>
             {railItem(VIEWS[3]!, 3)}
             <button
               type="button"
@@ -400,6 +437,10 @@ function RouteView({ route }: { route: Route }) {
       return <NotesView noteId={route.noteId} promote={route.promote} project={route.project} />;
     case "map":
       return <MapView />;
+    case "projects":
+      return <ProjectsView />;
+    case "trash":
+      return <TrashView />;
     case "settings":
       return <SettingsView />;
   }

@@ -15,12 +15,12 @@ import type { GraphLinkInput } from "./graph.ts";
 import type { BatchStatusUpdate, HarvestDraft } from "./harvest.ts";
 import type { NotePatch, NoteWriteApi } from "./noteSave.ts";
 import { attachmentStoragePath, sha256Hex } from "./outbox.ts";
-import { promotionTargets, type PromotionTargets } from "./promotion.ts";
+import { promotionTargets, type EnvironmentRow, type PromotionTargets } from "./promotion.ts";
 import { defaultStore, readJson, type KeyValueStore } from "./storage.ts";
 import type { CortexClient } from "./supabase.ts";
 
 export type NoteRow = Omit<Tables<"notes">, "fts" | "embedding">;
-export type ProjectRow = Pick<Tables<"projects">, "key" | "title" | "aliases">;
+export type ProjectRow = Pick<Tables<"projects">, "key" | "title" | "aliases" | "summary" | "stack">;
 export type AttachmentRow = Pick<
   Tables<"attachments">,
   "id" | "filename" | "mime" | "bytes" | "summary" | "status" | "storage_path" | "error"
@@ -36,7 +36,19 @@ export type LinkRow = GraphLinkInput;
 /** Lightweight row for lists, wikilink completion, the graph and offline search. */
 export type NoteIndexRow = Pick<
   Tables<"notes">,
-  "id" | "slug" | "title" | "summary" | "project_key" | "type" | "status" | "origin" | "tags" | "stale" | "token_estimate" | "updated_at"
+  | "id"
+  | "slug"
+  | "title"
+  | "summary"
+  | "project_key"
+  | "type"
+  | "status"
+  | "reuse_status"
+  | "origin"
+  | "tags"
+  | "stale"
+  | "token_estimate"
+  | "updated_at"
 > & {
   /** `source->>repo_key`: the repo a harvested note came from (a Shared note's home project). Absent in caches from older builds. */
   origin_repo?: string | null;
@@ -48,6 +60,8 @@ export interface NoteDetail {
   links: { id: string; title: string; kind: string; direction: "out" | "in" }[];
   outgoing: LinkRow[];
   promotions: PromotionRow[];
+  /** Tandem environments, for "waiting for an offline connector" hints on pending promotions. */
+  environments: EnvironmentRow[];
 }
 
 export interface NoteFilter {
@@ -56,11 +70,16 @@ export interface NoteFilter {
   project: string | null;
   type: NoteType | null;
   includeArchived: boolean;
+  /** A lens over finished work; unset is the live feed, which hides done notes. */
+  lifecycle?: NoteLifecycle | null;
 }
 
+/** done: completed notes (project history) · proven: reusable artifacts · review: done, reuse not yet assessed. */
+export type NoteLifecycle = "done" | "proven" | "review";
+
 const NOTE_COLUMNS =
-  "id, owner_id, project_key, slug, type, title, summary, body_md, tags, status, origin, capture_id, source, stale, dedupe_key, content_hash, token_estimate, version, created_at, updated_at";
-const INDEX_COLUMNS = "id, slug, title, summary, project_key, type, status, origin, tags, stale, token_estimate, updated_at, origin_repo:source->>repo_key";
+  "id, owner_id, project_key, slug, type, title, summary, body_md, tags, status, reuse_status, origin, capture_id, source, stale, dedupe_key, content_hash, token_estimate, version, created_at, updated_at, deleted_at";
+const INDEX_COLUMNS = "id, slug, title, summary, project_key, type, status, reuse_status, origin, tags, stale, token_estimate, updated_at, origin_repo:source->>repo_key";
 const CAPTURE_COLUMNS = "id, kind, source, raw_text, transcript, status, proposal, error, retry_count, created_at";
 export const OPEN_CAPTURE_STATUSES: CaptureStatus[] = ["queued", "transcribing", "triaging", "proposed", "failed"];
 const LIVE_STATUSES: NoteStatus[] = ["inbox", "proposed", "draft", "active"];
@@ -85,7 +104,7 @@ export function cachedIndex(store: KeyValueStore = defaultStore()): NoteIndexRow
 export async function fetchNoteIndex(client: CortexClient, store: KeyValueStore = defaultStore()): Promise<NoteIndexRow[]> {
   try {
     const rows = check(
-      await client.from("notes").select(INDEX_COLUMNS).order("updated_at", { ascending: false }).limit(INDEX_CACHE_LIMIT),
+      await client.from("notes").select(INDEX_COLUMNS).is("deleted_at", null).order("updated_at", { ascending: false }).limit(INDEX_CACHE_LIMIT),
     );
     try {
       store.setItem(INDEX_CACHE_KEY, JSON.stringify(rows));
@@ -100,8 +119,29 @@ export async function fetchNoteIndex(client: CortexClient, store: KeyValueStore 
   }
 }
 
+export const isProven = (note: Pick<NoteIndexRow, "tags" | "reuse_status">): boolean =>
+  note.reuse_status === "proven" || note.tags.includes("proven");
+export const needsReuseReview = (note: Pick<NoteIndexRow, "status" | "reuse_status">): boolean =>
+  note.status === "done" && note.reuse_status === "unassessed";
+
+/** Done notes stay out of the live feed (like archived ones) and show only under a lifecycle lens. */
+export function matchesLifecycle(note: Pick<NoteIndexRow, "status" | "tags" | "reuse_status">, lifecycle: NoteLifecycle | null | undefined): boolean {
+  if (lifecycle === "done") return note.status === "done";
+  if (lifecycle === "review") return needsReuseReview(note);
+  if (lifecycle === "proven") return isProven(note);
+  return note.status !== "done";
+}
+
+/** Statuses the server search should return for a filter. */
+export function filterStatuses(filter: Pick<NoteFilter, "includeArchived" | "lifecycle">): NoteStatus[] {
+  if (filter.lifecycle === "done" || filter.lifecycle === "review") return ["done"];
+  const live: NoteStatus[] = filter.lifecycle === "proven" ? [...LIVE_STATUSES, "done"] : LIVE_STATUSES;
+  return filter.includeArchived ? [...live, "archived"] : live;
+}
+
 export function matchesNoteFilter(note: NoteIndexRow, filter: Omit<NoteFilter, "query">): boolean {
   if (!filter.includeArchived && note.status === "archived") return false;
+  if (!matchesLifecycle(note, filter.lifecycle)) return false;
   if (filter.project !== null && note.project_key !== filter.project) return false;
   if (filter.type !== null && note.type !== filter.type) return false;
   return true;
@@ -128,7 +168,7 @@ export async function searchNoteIds(client: CortexClient, filter: NoteFilter): P
       project_key: filter.project,
       include_shared: filter.project === null || filter.project === SHARED_PROJECT_KEY,
       types: filter.type ? [filter.type] : undefined,
-      statuses: filter.includeArchived ? [...LIVE_STATUSES, "archived"] : LIVE_STATUSES,
+      statuses: filterStatuses(filter),
       limit: 50,
     },
   });
@@ -147,7 +187,7 @@ export async function fetchNote(client: CortexClient, id: string): Promise<NoteR
 }
 
 export async function fetchNoteDetail(client: CortexClient, id: string): Promise<NoteDetail> {
-  const [note, attachments, links, promotions] = await Promise.all([
+  const [note, attachments, links, promotions, environments] = await Promise.all([
     client.from("notes").select(NOTE_COLUMNS).eq("id", id).single(),
     client.from("attachments").select("id, filename, mime, bytes, summary, status, storage_path, error").eq("note_id", id).order("created_at"),
     client.from("links").select("from_id, to_id, kind").or(`from_id.eq.${id},to_id.eq.${id}`),
@@ -156,17 +196,19 @@ export async function fetchNoteDetail(client: CortexClient, id: string): Promise
       .select("id, environment_key, status, card_status, error, created_at")
       .eq("note_id", id)
       .order("created_at", { ascending: false }),
+    client.from("tandem_environments").select("environment_key, label, last_seen"),
   ]);
   const linkRows = check(links);
   const otherIds = [...new Set(linkRows.map((link) => (link.from_id === id ? link.to_id : link.from_id)))];
   const titles = new Map<string, string>();
   if (otherIds.length > 0) {
-    for (const row of check(await client.from("notes").select("id, title").in("id", otherIds))) titles.set(row.id, row.title);
+    for (const row of check(await client.from("notes").select("id, title").in("id", otherIds).is("deleted_at", null))) titles.set(row.id, row.title);
   }
   return {
     note: check(note),
     attachments: check(attachments),
     promotions: check(promotions),
+    environments: check(environments),
     outgoing: linkRows.filter((link) => link.from_id === id),
     links: linkRows.flatMap((link) => {
       const out = link.from_id === id;
@@ -208,6 +250,36 @@ export async function addTagToNotes(client: CortexClient, notes: readonly Pick<N
     const { error } = await client.from("notes").update({ tags: [...note.tags, tag] }).eq("id", note.id);
     if (error) throw new Error(error.message);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Trash: `deleted_at` set. Not a versioned field, so trashing never conflicts with an open editor.
+// ---------------------------------------------------------------------------
+
+export type TrashRow = Pick<Tables<"notes">, "id" | "title" | "project_key" | "type" | "status" | "deleted_at">;
+
+export async function setNoteTrashed(client: CortexClient, id: string, trashed: boolean): Promise<void> {
+  const { error } = await client.from("notes").update({ deleted_at: trashed ? new Date().toISOString() : null }).eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
+export async function listTrash(client: CortexClient): Promise<TrashRow[]> {
+  return check(
+    await client
+      .from("notes")
+      .select("id, title, project_key, type, status, deleted_at")
+      .not("deleted_at", "is", null)
+      .order("deleted_at", { ascending: false })
+      .limit(INDEX_CACHE_LIMIT),
+  );
+}
+
+/** Hard delete; the server only deletes the caller's notes that are already in Trash. */
+export async function deleteNotesForever(client: CortexClient, ids: readonly string[]): Promise<number> {
+  if (ids.length === 0) return 0;
+  const { data, error } = await client.rpc("cortex_delete_notes_forever", { p_ids: [...ids] });
+  if (error) throw new Error(error.message);
+  return data ?? 0;
 }
 
 const UNIQUE_VIOLATION = "23505";
@@ -255,6 +327,7 @@ export async function fetchHarvestDrafts(client: CortexClient): Promise<HarvestD
       .select("id, project_key, type, title, summary, body_md, source, token_estimate, version, updated_at")
       .eq("status", "draft")
       .eq("origin", "harvest")
+      .is("deleted_at", null)
       .order("updated_at", { ascending: false })
       .limit(500),
   );
@@ -273,7 +346,8 @@ export async function countHarvestDrafts(client: CortexClient): Promise<number> 
     .from("notes")
     .select("id", { count: "exact", head: true })
     .eq("status", "draft")
-    .eq("origin", "harvest");
+    .eq("origin", "harvest")
+    .is("deleted_at", null);
   if (error) throw new Error(error.message);
   return count ?? 0;
 }
@@ -314,22 +388,24 @@ export function supabaseAcceptApi(client: CortexClient): AcceptApi {
 // Projects, promotions, attachments, settings
 // ---------------------------------------------------------------------------
 
+const PROJECT_COLUMNS = "key, title, aliases, summary, stack";
+
 export async function listProjects(client: CortexClient): Promise<ProjectRow[]> {
-  return check(await client.from("projects").select("key, title, aliases").order("key"));
+  return check(await client.from("projects").select(PROJECT_COLUMNS).order("key"));
 }
 
 export async function addProject(client: CortexClient, key: string, title: string): Promise<ProjectRow> {
   const cleanKey = key.trim();
   if (!cleanKey) throw new Error("Enter a project key");
   return check(
-    await client.from("projects").insert({ key: cleanKey, title: title.trim() || cleanKey }).select("key, title, aliases").single(),
+    await client.from("projects").insert({ key: cleanKey, title: title.trim() || cleanKey }).select(PROJECT_COLUMNS).single(),
   );
 }
 
 export async function renameProject(client: CortexClient, key: string, title: string): Promise<ProjectRow> {
   const clean = title.trim();
   if (!clean) throw new Error("Enter a project name");
-  return check(await client.from("projects").update({ title: clean }).eq("key", key).select("key, title, aliases").single());
+  return check(await client.from("projects").update({ title: clean }).eq("key", key).select(PROJECT_COLUMNS).single());
 }
 
 export async function loadPromotionTargets(client: CortexClient, projectKey: string | null): Promise<PromotionTargets> {

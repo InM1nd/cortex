@@ -18,6 +18,7 @@ const PATHS = {
   terminal: "M4 6l5 5-5 5M12 18h8",
   board: "M4 5h16v14H4zM9 5v14M15 5v9",
   archive: "M4 5h16v4H4zM6 9v10h12V9M10 13h4",
+  trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6",
   chevron: "M9 6l6 6-6 6",
   sidebar: "M4 5h16v14H4zM9 5v14",
   rows: "M4 5h16M4 9h10M4 14h16M4 18h10",

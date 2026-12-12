@@ -6,3 +6,5 @@ export * from "./outbox.ts";
 export * from "./database.ts";
 export * from "./url.ts";
 export * from "./version.ts";
+export * from "./trash.ts";
+export * from "./reviewQueue.ts";

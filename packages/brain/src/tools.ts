@@ -16,6 +16,7 @@ import {
 } from "@cortex/core";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { NotLoggedInError } from "./auth.ts";
 import { DEFAULT_GET_BYTES, errorMessage, OfflineError } from "./config.ts";
 import { projectDir, safeFileName } from "./mirror.ts";
 import { loadMirrorNotes, searchMirrorNotes, type MirrorNote } from "./offline.ts";
@@ -57,7 +58,7 @@ export const TOOL_DEFINITIONS: Tool[] = [
   {
     name: "brain_save",
     description:
-      "Save to Cortex. raw_text: inbox capture for triage. title+summary(<=160 chars)+body_md(<=6000 bytes): draft note, upserted by dedupe_key. file_path: attach file <=25MB.",
+      'Save to Cortex. raw_text: inbox capture for triage. title+summary(<=160 chars)+body_md(<=6000 bytes): draft note, upserted by dedupe_key. file_path: attach file <=25MB. Done task: reuse:"proven"+derived_from(task id)+title+body_md saves a reusable draft (default _shared) linked to it; reuse:"none"+derived_from marks no reuse.',
     inputSchema: {
       type: "object",
       properties: {
@@ -80,6 +81,8 @@ export const TOOL_DEFINITIONS: Tool[] = [
         },
         dedupe_key: { type: "string" },
         file_path: { type: "string" },
+        derived_from: { type: "string" },
+        reuse: { type: "string", enum: ["proven", "none"] },
       },
     },
   },
@@ -90,7 +93,7 @@ export type ToolName = "brain_search" | "brain_get" | "brain_save";
 export interface ToolContext {
   cwd: string;
   mirrorDir: string;
-  /** Connected store; throws `OfflineError` when the server is unreachable. */
+  /** Connected store; throws `OfflineError` when unreachable, `NotLoggedInError` without a session. */
   store: () => Promise<BrainStore>;
   uuid?: () => string;
 }
@@ -103,6 +106,19 @@ const text = (value: string, isError = false): ToolResult => ({
 });
 
 export const OFFLINE_NOTE = "(offline mirror)";
+
+/**
+ * Read-only tools fall back to the mirror: always when offline, and without a session only if a
+ * mirror exists, so an agent with nothing local still sees "not logged in". Anything else rethrows.
+ */
+async function mirrorFallback(error: unknown, mirrorDir: string): Promise<MirrorNote[]> {
+  if (error instanceof OfflineError) return loadMirrorNotes(mirrorDir);
+  if (error instanceof NotLoggedInError) {
+    const notes = await loadMirrorNotes(mirrorDir);
+    if (notes.length > 0) return notes;
+  }
+  throw error;
+}
 
 // ---------------------------------------------------------------------------
 // brain_search
@@ -118,10 +134,14 @@ const SearchArgs = z.object({
 export async function brainSearch(ctx: ToolContext, input: unknown): Promise<ToolResult> {
   const args = SearchArgs.parse(input);
   const repo = args.project ? null : detectRepo(ctx.cwd);
+  let mirror: MirrorNote[];
   try {
     const store = await ctx.store();
+    // Outside a git repo the default scope is `_shared` only: never every project's private notes.
     const projectKey =
-      args.project === "*" ? null : (args.project ?? (repo ? await ensureProjectRegistered(store, ctx.cwd) : null));
+      args.project === "*"
+        ? null
+        : (args.project ?? (repo ? await ensureProjectRegistered(store, ctx.cwd) : SHARED_PROJECT_KEY));
     const results = await store.search({
       query: args.query,
       projectKey,
@@ -130,11 +150,17 @@ export async function brainSearch(ctx: ToolContext, input: unknown): Promise<Too
     });
     return text(results.length === 0 ? "no results" : results.map(formatSearchLine).join("\n"));
   } catch (error) {
-    if (!(error instanceof OfflineError)) throw error;
+    mirror = await mirrorFallback(error, ctx.mirrorDir);
   }
   const projectKeys =
-    args.project === "*" ? null : args.project ? [args.project] : repo ? [...repoKeys(repo), SHARED_PROJECT_KEY] : null;
-  const hits = searchMirrorNotes(await loadMirrorNotes(ctx.mirrorDir), {
+    args.project === "*"
+      ? null
+      : args.project
+        ? [args.project]
+        : repo
+          ? [...repoKeys(repo), SHARED_PROJECT_KEY]
+          : [SHARED_PROJECT_KEY];
+  const hits = searchMirrorNotes(mirror, {
     query: args.query,
     projectKeys,
     type: args.type,
@@ -203,6 +229,7 @@ export function packForAgent(
 export async function brainGet(ctx: ToolContext, input: unknown): Promise<ToolResult> {
   const args = GetArgs.parse(input);
   const ids = [...new Set(args.ids)];
+  let mirror: MirrorNote[];
   try {
     const store = await ctx.store();
     const notes = new Map((await store.getNotes(ids)).map((n) => [n.id, n]));
@@ -216,9 +243,9 @@ export async function brainGet(ctx: ToolContext, input: unknown): Promise<ToolRe
     const missing = ids.filter((id) => !notes.has(id)).map((id) => ({ id, reason: "not found" }));
     return text(packForAgent(items, missing, args.max_bytes));
   } catch (error) {
-    if (!(error instanceof OfflineError)) throw error;
+    mirror = await mirrorFallback(error, ctx.mirrorDir);
   }
-  const byId = new Map((await loadMirrorNotes(ctx.mirrorDir)).map((n) => [n.id, n]));
+  const byId = new Map(mirror.map((n) => [n.id, n]));
   const items = ids.flatMap((id) => {
     const note = byId.get(id);
     return note ? [{ id, content: renderMirrorNote(note) }] : [];
@@ -243,6 +270,9 @@ const SaveArgs = z.object({
   source: NoteSourceSchema.optional(),
   dedupe_key: z.string().min(1).max(500).optional(),
   file_path: z.string().min(1).optional(),
+  /** The (done) note this save comes from; gets an inbound `implements` link and its reuse_status. */
+  derived_from: z.uuid().optional(),
+  reuse: z.enum(["proven", "none"]).optional(),
 });
 type SaveArgs = z.infer<typeof SaveArgs>;
 
@@ -395,7 +425,8 @@ async function saveNote(ctx: ToolContext, store: BrainStore, args: SaveArgs & { 
     tags: args.tags ?? [],
     source: args.source ?? {},
   };
-  const origin = args.dedupe_key?.startsWith("harvest:") ? "harvest" : "agent";
+  // Proven artifacts are harvested from finished work: origin harvest puts them in Cortex Drafts review.
+  const origin = args.dedupe_key?.startsWith("harvest:") || args.reuse === "proven" ? "harvest" : "agent";
   const where = projectKey ?? "unassigned";
 
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -411,8 +442,10 @@ async function saveNote(ctx: ToolContext, store: BrainStore, args: SaveArgs & { 
           tags: existing.tags,
           source: existing.source,
         };
-        if (stable(before) === stable(content)) return { id: existing.id, message: `unchanged ${existing.id} · ${where} · ${existing.slug}` };
-        await store.updateNote(existing.id, { ...content, status: "draft", origin });
+        const trashed = existing.deleted_at !== null;
+        if (!trashed && stable(before) === stable(content)) return { id: existing.id, message: `unchanged ${existing.id} · ${where} · ${existing.slug}` };
+        // Saving the same knowledge again brings a trashed note back instead of updating it out of sight.
+        await store.updateNote(existing.id, { ...content, status: "draft", origin, ...(trashed ? { deleted_at: null } : {}) });
         return { id: existing.id, message: `updated draft ${existing.id} · ${where} · ${existing.slug}` };
       }
     }
@@ -437,16 +470,57 @@ async function saveNote(ctx: ToolContext, store: BrainStore, args: SaveArgs & { 
   throw new Error("could not save note: repeated unique conflicts");
 }
 
+async function requireNote(store: BrainStore, id: string): Promise<void> {
+  if ((await store.getNotes([id])).length === 0) throw new UserError(`derived_from note ${id} not found`);
+}
+
 export async function brainSave(ctx: ToolContext, input: unknown): Promise<ToolResult> {
   const args = SaveArgs.parse(input);
   const uuid = ctx.uuid ?? randomUUID;
+  // A title without raw_text saves a note; anything else is an inbox capture.
+  const title = args.raw_text === undefined ? args.title : undefined;
+  const isNote = title !== undefined;
+  if (args.reuse === "none" && !args.derived_from) throw new UserError('reuse:"none" requires derived_from');
+  if (args.reuse === "proven" && (!isNote || args.body_md === undefined)) {
+    throw new UserError('reuse:"proven" requires title + body_md');
+  }
+  if (args.derived_from && args.reuse !== "none" && !isNote) throw new UserError("derived_from requires title + body_md");
   const file = args.file_path ? await readLocalFile(ctx.cwd, args.file_path) : null;
   const store = await ctx.store();
   const lines: string[] = [];
 
-  if (args.title !== undefined && args.raw_text === undefined) {
-    const { id, message } = await saveNote(ctx, store, { ...args, title: args.title });
+  if (args.reuse === "none" && args.derived_from) {
+    await requireNote(store, args.derived_from);
+    await store.updateNote(args.derived_from, { reuse_status: "none" });
+    return text(`marked ${args.derived_from} reuse=none`);
+  }
+
+  if (title !== undefined) {
+    if (args.derived_from) await requireNote(store, args.derived_from);
+    const proven = args.reuse === "proven";
+    const { id, message } = await saveNote(ctx, store, {
+      ...args,
+      title,
+      ...(proven
+        ? { project: args.project ?? SHARED_PROJECT_KEY, tags: [...new Set([...(args.tags ?? []), "proven"])] }
+        : {}),
+    });
     lines.push(message);
+    if (args.derived_from && args.derived_from !== id) {
+      await store.upsertLink({
+        from_id: id,
+        to_id: args.derived_from,
+        kind: "implements",
+        created_by: "agent",
+        confirmed: true,
+        reason: "Reusable artifact from completed task",
+      });
+      lines.push(`linked ${id} implements ${args.derived_from}`);
+      if (proven) {
+        await store.updateNote(args.derived_from, { reuse_status: "proven" });
+        lines.push(`marked ${args.derived_from} reuse=proven`);
+      }
+    }
     if (file) lines.push(await attach(store, file, { note_id: id }, uuid));
   } else {
     const raw = (args.raw_text ?? args.body_md ?? args.summary ?? "").trim() || (file ? `Attached file: ${file.filename}` : "");
