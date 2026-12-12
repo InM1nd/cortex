@@ -15,9 +15,24 @@ export interface TranscribeCaller {
   store: Pick<CortexStore, "getSettings" | "listProjects" | "topTags">;
 }
 
+/** The cloud proxy (workers/transcribe-proxy) that keeps dictation working while this server is off. */
+export interface TranscribeProxy {
+  url: string;
+  token: string;
+}
+
 export interface TranscribeDeps {
   authenticate(jwt: string): Promise<TranscribeCaller | null>;
   transcriber: Transcriber | null;
+  proxy: TranscribeProxy | null;
+}
+
+async function vocabularyFor(caller: TranscribeCaller): Promise<string[]> {
+  const [projects, tags] = await Promise.all([
+    caller.store.listProjects(caller.userId),
+    caller.store.topTags(caller.userId, 40),
+  ]);
+  return buildVocabulary(projects, tags);
 }
 
 /**
@@ -28,13 +43,16 @@ async function drainBody(req: Request): Promise<void> {
   await readBodyLimited(req, MAX_AUDIO_BYTES);
 }
 
-/** Dictation: POST raw audio (`Content-Type: audio/*`) with a user JWT, get `{ text }` back. Nothing is stored. */
+/**
+ * Dictation: POST raw audio (`Content-Type: audio/*`) with a user JWT, get `{ text }` back. Nothing is stored.
+ * GET returns `{ proxy, vocabulary }`: the apps cache it to transcribe through the cloud proxy instead.
+ */
 export function createTranscribeHandler(deps: TranscribeDeps): (req: Request) => Promise<Response> {
   const reply = (body: unknown, status = 200) => json(body, status, CORS_HEADERS);
 
   return async (req) => {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
-    if (req.method !== "POST") return reply({ error: "method not allowed" }, 405);
+    if (req.method !== "POST" && req.method !== "GET") return reply({ error: "method not allowed" }, 405);
 
     const jwt = bearerToken(req);
     const caller = jwt ? await deps.authenticate(jwt) : null;
@@ -42,6 +60,7 @@ export function createTranscribeHandler(deps: TranscribeDeps): (req: Request) =>
       await drainBody(req);
       return reply({ error: "unauthorized" }, 401);
     }
+    if (req.method === "GET") return reply({ proxy: deps.proxy, vocabulary: await vocabularyFor(caller) });
 
     const mimeType = (req.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
     if (!AUDIO_TYPE.test(mimeType)) {
@@ -58,16 +77,15 @@ export function createTranscribeHandler(deps: TranscribeDeps): (req: Request) =>
 
     const uploaded = Date.now();
     try {
-      const [settings, projects, tags] = await Promise.all([
+      const [settings, vocabulary] = await Promise.all([
         caller.store.getSettings(caller.userId),
-        caller.store.listProjects(caller.userId),
-        caller.store.topTags(caller.userId, 40),
+        vocabularyFor(caller),
       ]);
       const text = await deps.transcriber.transcribeAudio({
         audio,
         mimeType,
         model: settings.transcribe_model,
-        vocabulary: buildVocabulary(projects, tags),
+        vocabulary,
         multiSpeaker: settings.multi_speaker,
       });
       const modelMs = Date.now() - uploaded;

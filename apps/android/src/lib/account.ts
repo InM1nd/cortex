@@ -1,4 +1,5 @@
-import type { KeyValueStore } from "./secureStorage";
+import { createChunkedStorage, type KeyValueStore } from "./secureStorage";
+import { TRANSCRIBE_ROUTE_KEY } from "./transcribe";
 
 export const LAST_USER_KEY = "cortex.lastSignedInUserId";
 
@@ -44,7 +45,10 @@ export interface AccountCache {
  */
 export async function onSignedIn(kv: KeyValueStore, cache: AccountCache, userId: string): Promise<void> {
   const previous = await lastSignedInUserId(kv);
-  if (previous !== null && previous !== userId) await cache.wipe();
+  if (previous !== null && previous !== userId) {
+    await cache.wipe();
+    await createChunkedStorage(kv).removeItem(TRANSCRIBE_ROUTE_KEY);
+  }
   await rememberUser(kv, userId);
   cache.setUser(userId);
 }
@@ -59,5 +63,6 @@ export async function signOutAndWipe(
   cache.setUser(null);
   await cache.wipe();
   await forgetUser(kv);
+  await createChunkedStorage(kv).removeItem(TRANSCRIBE_ROUTE_KEY);
   await signOut().catch(() => undefined);
 }

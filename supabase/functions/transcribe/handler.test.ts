@@ -10,6 +10,7 @@ function setup(transcriber: Transcriber | null = fakeTranscriber([])) {
   store.tags = ["supabase"];
   const handler = createTranscribeHandler({
     transcriber,
+    proxy: { url: "https://proxy.example", token: "proxy-token" },
     authenticate: (jwt) => Promise.resolve(jwt === "user-jwt" ? { userId: OWNER, store } : null),
   });
   return handler;
@@ -73,7 +74,10 @@ Deno.test("transcribe: validates method, content type and body", async () => {
   );
   assertEquals(
     (await handler(
-      new Request("http://localhost/transcribe", { headers: { Authorization: "Bearer user-jwt" } }),
+      new Request("http://localhost/transcribe", {
+        method: "PUT",
+        headers: { Authorization: "Bearer user-jwt" },
+      }),
     ))
       .status,
     405,
@@ -82,6 +86,19 @@ Deno.test("transcribe: validates method, content type and body", async () => {
   assertEquals(wrongType.status, 400);
   assertEquals((await wrongType.json()).error, "expected an audio/* body");
   assertEquals((await handler(request(new Uint8Array()))).status, 400);
+});
+
+Deno.test("transcribe: GET hands the proxy config and vocabulary to signed-in users only", async () => {
+  const handler = setup();
+  assertEquals((await handler(new Request("http://localhost/transcribe"))).status, 401);
+  const response = await handler(
+    new Request("http://localhost/transcribe", { headers: { Authorization: "Bearer user-jwt" } }),
+  );
+  assertEquals(response.status, 200);
+  assertEquals(await response.json(), {
+    proxy: { url: "https://proxy.example", token: "proxy-token" },
+    vocabulary: ["Cortex", "supabase"],
+  });
 });
 
 Deno.test("transcribe: caps the audio size (declared and streamed)", async () => {

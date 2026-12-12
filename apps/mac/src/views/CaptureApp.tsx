@@ -10,7 +10,7 @@ import { micErrorMessage, startRecording, type Recording } from "../lib/recorder
 import { currentShortcut, prettyShortcut } from "../lib/shortcut.ts";
 import { defaultStore } from "../lib/storage.ts";
 import { createCortexClient, type CortexClient } from "../lib/supabase.ts";
-import { appendDictation, transcribeRecording } from "../lib/transcribe.ts";
+import { appendDictation, refreshTranscribeRoute, transcribeRecording } from "../lib/transcribe.ts";
 import {
   CAPTURE_OPENED_EVENT,
   OUTBOX_CHANGED_EVENT,
@@ -214,6 +214,8 @@ export function CaptureApp() {
     if (recording) return stopRecording("text");
     try {
       setRecording(await startRecording());
+      const client = transcribeClient();
+      if (client) void refreshTranscribeRoute(client);
     } catch (e) {
       setError(micErrorMessage(e));
     }

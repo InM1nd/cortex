@@ -14,10 +14,15 @@ import { shareToDraft } from "../src/lib/deepLinks";
 import { fileSize, localFiles, persistToOutbox } from "../src/lib/files";
 import { useShareIntentContext } from "../src/lib/nativeShell";
 import { errorMessage, type NewAttachment } from "../src/lib/outboxSync";
-import { appendDictation, transcribeRecording } from "../src/lib/transcribe";
+import { createChunkedStorage } from "../src/lib/secureStorage";
+import { secureStore } from "../src/lib/secureStore";
+import { appendDictation, refreshTranscribeRoute, transcribeRecording } from "../src/lib/transcribe";
 import { useApp, useClient } from "../src/state/app";
 import { makeStyles, useTheme } from "../src/state/uiStyle";
 import { cardRadius, monoFamily, radius, space, touchLarge } from "../src/theme";
+
+/** Cached cloud-proxy route for dictation (see refreshTranscribeRoute). */
+const routeStore = createChunkedStorage(secureStore);
 
 async function persistFiles(files: readonly NewAttachment[]): Promise<NewAttachment[]> {
   const stored: NewAttachment[] = [];
@@ -126,17 +131,18 @@ function CaptureScreen() {
     try {
       await recorder.start();
       setRecording(true);
+      void refreshTranscribeRoute(client, routeStore);
     } catch (e) {
       setError(`Could not start recording: ${errorMessage(e)}`);
     }
-  }, [recorder]);
+  }, [client, recorder]);
 
   const transcribe = useCallback(
     async (uri: string) => {
       setDictation({ uri, status: "transcribing" });
       setError(null);
       try {
-        const transcript = await transcribeRecording(client, await localFiles.read(uri));
+        const transcript = await transcribeRecording(client, await localFiles.read(uri), routeStore);
         if (dictationRef.current?.uri !== uri) return; // closed or sent as a voice note meanwhile
         dictationRef.current = null;
         setDictation(null);

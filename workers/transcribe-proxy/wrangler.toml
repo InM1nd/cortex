@@ -1,0 +1,10 @@
+# Cloud dictation proxy (see src/index.ts). Deploy from this folder:
+#   npx wrangler@4 deploy
+#   npx wrangler@4 secret put GEMINI_API_KEY
+#   npx wrangler@4 secret put PROXY_TOKEN
+# Then set TRANSCRIBE_PROXY_URL / TRANSCRIBE_PROXY_TOKEN in the home functions env so the apps learn it.
+name = "cortex-transcribe"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
