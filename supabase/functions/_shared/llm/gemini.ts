@@ -10,6 +10,7 @@ import { z } from "npm:zod@4.6.7";
 import { bytesToBase64 } from "../budget.ts";
 import { EMBEDDING_DIMENSIONS, TRIAGE_JSON_SCHEMA } from "../schemas.ts";
 import type { TriageEffort, TriageResult } from "../schemas.ts";
+import { transcribePrompt, transcribeThinking } from "./transcribePrompt.ts";
 import { LlmOutputError, parseJsonText, parseTriagePayload } from "./types.ts";
 import type {
   Embedder,
@@ -68,6 +69,12 @@ export function thinkingConfigFor(model: string, effort: TriageEffort): Thinking
   };
 }
 
+export function transcribeThinkingConfig(model: string): ThinkingConfig | undefined {
+  const thinking = transcribeThinking(model);
+  if (!thinking || "thinkingBudget" in thinking) return thinking;
+  return { thinkingLevel: thinking.thinkingLevel === "MINIMAL" ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW };
+}
+
 export function createGeminiAdapter(options: GeminiAdapterOptions): GeminiAdapter {
   const client: GeminiClient = options.client ?? new GoogleGenAI({ apiKey: options.apiKey });
   const defaultEmbedModel = options.embedModel ?? "gemini-embedding-001";
@@ -112,15 +119,6 @@ export function createGeminiAdapter(options: GeminiAdapterOptions): GeminiAdapte
 
     async transcribeAudio(input: TranscribeInput): Promise<string> {
       const { part, cleanup } = await mediaPart(input.audio, input.mimeType);
-      const vocabulary = input.vocabulary.length > 0
-        ? `\nNames and terms that may occur, spelled as the speaker writes them: ${
-          input.vocabulary.join(", ")
-        }.`
-        : "";
-      const speakers = input.multiSpeaker
-        ? "When more than one person speaks, start each turn on a new line with a label like `Speaker 1:` " +
-          "(use a name instead once the speakers say it). "
-        : "It is one person dictating: no speaker labels. ";
       try {
         const response = await client.models.generateContent({
           model: input.model,
@@ -129,16 +127,11 @@ export function createGeminiAdapter(options: GeminiAdapterOptions): GeminiAdapte
               role: "user",
               parts: [
                 part,
-                {
-                  text:
-                    "Transcribe this recording verbatim. The speaker may mix Russian and English: keep every " +
-                    "word in the language it was spoken, do not translate, summarize or add commentary. " +
-                    "Use punctuation and paragraphs. " + speakers + "Output only the transcript." +
-                    vocabulary,
-                },
+                { text: transcribePrompt(input.vocabulary, input.multiSpeaker) },
               ],
             },
           ],
+          config: { thinkingConfig: transcribeThinkingConfig(input.model) },
         });
         const transcript = response.text?.trim() ?? "";
         if (!transcript) throw new LlmOutputError("gemini returned an empty transcript");

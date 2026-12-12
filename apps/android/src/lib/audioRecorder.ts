@@ -1,5 +1,6 @@
 import {
   RecordingPresets,
+  type RecordingOptions,
   requestRecordingPermissionsAsync,
   setAudioModeAsync,
   useAudioRecorder,
@@ -15,9 +16,20 @@ export interface VoiceRecorder {
   stop(): Promise<string | null>;
 }
 
+/**
+ * Speech-sized AAC: Gemini downmixes to 16 kHz mono anyway, so HIGH_QUALITY's 128 kbps stereo only made
+ * uploads ~3x bigger. 48 kbps mono stays fine for playing a voice note back.
+ */
+const SPEECH_RECORDING: RecordingOptions = {
+  ...RecordingPresets.HIGH_QUALITY,
+  sampleRate: 24000,
+  numberOfChannels: 1,
+  bitRate: 48000,
+};
+
 /** expo-audio m4a recorder (web: `audioRecorder.web.ts` simulates one). */
 export function useVoiceRecorder(): VoiceRecorder {
-  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const recorder = useAudioRecorder(SPEECH_RECORDING);
   const state = useAudioRecorderState(recorder, 500);
 
   const start = useCallback(async () => {
