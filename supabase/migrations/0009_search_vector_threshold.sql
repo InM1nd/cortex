@@ -11,8 +11,9 @@
 -- Measure related vs unrelated pairs on the real notes and tune; make it a parameter only if callers
 -- need different cut-offs (that changes the signature, core types and the search function).
 --
--- Body is 0003_security_hardening.sql verbatim except vector_ranked: the cortex_search_owner()
--- owner-spoofing guard, SECURITY INVOKER (RLS applies), pinned search_path and REVOKE/GRANT stay.
+-- Body is 0008_notes_trash.sql verbatim except vector_ranked: the `n.deleted_at IS NULL` trash
+-- filter, cortex_search_owner() owner-spoofing guard, SECURITY INVOKER (RLS applies), pinned
+-- search_path and REVOKE/GRANT stay.
 
 CREATE OR REPLACE FUNCTION public.search_notes(
   p_query          text,
@@ -70,6 +71,7 @@ scoped AS (
   SELECT n.id, n.fts, n.title, n.summary, n.embedding, n.updated_at
   FROM public.notes n, query qp
   WHERE n.owner_id = qp.owner
+    AND n.deleted_at IS NULL
     AND (p_types IS NULL OR n.type = ANY (p_types))
     AND (p_statuses IS NULL OR n.status = ANY (p_statuses))
     AND (qp.project IS NULL

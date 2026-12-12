@@ -1,5 +1,5 @@
 -- Schema contract checks for 0001_init.sql, 0002_user_defaults.sql, 0003_security_hardening.sql,
--- 0007_done_and_reuse.sql and 0008_notes_trash.sql. Run as the database owner (postgres):
+-- 0007_done_and_reuse.sql, 0008_notes_trash.sql and 0009_search_vector_threshold.sql. Run as the database owner (postgres):
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/verify_schema.sql
 -- Everything runs in one transaction and is rolled back. Any failed check raises and aborts.
 
