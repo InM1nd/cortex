@@ -16,6 +16,7 @@ Personal Second Brain & reusable solutions library across Android, Mac, CLI/MCP 
 - `supabase/migrations/0004_multi_speaker.sql` — `settings.multi_speaker` (default off): speaker labels in transcripts and meeting overviews.
 - `supabase/migrations/0005_gemini_35.sql` — `transcribe_model` default `gemini-3.5-flash`; rows still on the retired `gemini-2.5-flash` move to it.
 - `supabase/migrations/0006_shared_origin_links.sql` — `derived_from` links from each live `_shared` note to its origin repo's project card (`source->>'repo_key'`); idempotent.
+- `supabase/migrations/0009_search_vector_threshold.sql` — `search_notes` vector branch keeps only notes within cosine distance 0.65, so generic queries stop filling the limit with unrelated notes.
 - `supabase/tests/verify_schema.sql` — schema contract checks (rolled back after running).
 - `supabase/tests/verify_security.sql` — adversarial RLS, FK, storage-traversal, injection and constraint checks (rolled back after running).
 - `scripts/security-scan.mjs` — public-repo hygiene gate (keys, tokens, JWTs, tailnet hosts, home paths, personal emails, secret files).
@@ -35,7 +36,7 @@ A fake secret in a test fixture needs the marker `security-scan: allow` on the s
 
 ## Database setup
 
-After applying the migrations (`0001`–`0006`, in order), point triggers and pg_cron at the functions (values in `.env.example`):
+After applying the migrations (all of `supabase/migrations/`, in filename order), point triggers and pg_cron at the functions (values in `.env.example`):
 
 ```sql
 INSERT INTO public.cortex_internal_config (key, value) VALUES

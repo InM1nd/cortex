@@ -52,16 +52,19 @@ args = ["mcp"]
 }
 ```
 
-**Global instruction.** Add this line to `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` (or
+**Global instruction.** Add these lines to `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` (or
 `AGENTS.md` for OpenCode):
 
 ```md
-- **Cortex:** before solving a non-trivial problem, `brain_search` it (then `brain_get` only the ids you need); after solving something reusable, `brain_save` it as a draft (title, summary ≤160 chars, body_md ≤6000 bytes, `source` with repo_key/path/blob_sha).
+- **Search before solving:** before a new project, architecture choice, or non-trivial feature, `brain_search` with 1–2 exact stack tokens + problem word (e.g. `supabase rls`, `expo offline`, `nextjs i18n`) — never generic queries like "best practices", never long phrases (FTS is AND; generic queries return nearest-neighbour noise from any stack). Use `type:"rule"`/`"template"` to narrow; similar past repos: `type:"project", project:"*"`. Outside a git repo pass `project:"_shared"`.
+- **Gate on the line, not the body:** results always fill the limit and include other stacks. `brain_get` only ids whose title/summary `[stack]` prefix matches this repo's stack or says `any …`; ignore the rest silently. After get, drop the note if its `Skip when` matches.
+- **Save reusable wins:** `brain_save` as draft: title starts with the stack token, summary `[stack tokens] imperative…` ≤160 chars, 3–6 tags from the canonical list, body_md ≤6000 bytes, `source` with repo_key/path/blob_sha.
 ```
 
-The MCP server scopes searches to the repo in its working directory plus `_shared`.
-`project: "*"` searches everything. When the server is unreachable (for example the PC is asleep),
-search and get fall back to the local mirror `~/brain/`, and the output says `(offline mirror)`.
+The MCP server scopes searches to the repo in its working directory plus `_shared`; outside a git
+repo, to `_shared` only. `project: "*"` searches everything. When the server is unreachable (for
+example the PC is asleep), or there is no session but a mirror exists, search and get fall back to
+the local mirror `~/brain/`, and the output says `(offline mirror)`. Saving always needs the server.
 
 ## Which repos
 
@@ -168,7 +171,9 @@ Do not push or open a PR unless the user asks.
    idempotent; without database access, insert the one row into `links` through the REST API:
    `{ "from_id": "<shared note id>", "to_id": "<project card id>", "kind": "derived_from", "created_by": "agent" }`.
 2. Review the drafts in the Mac app under **«Ревью Harvest»**: accept (→ active), edit or discard,
-   one batch per repo. Search only returns active notes, so nothing pollutes agents before review.
+   one batch per repo. Drafts never show up in search, so nothing pollutes agents before review.
+   Online search returns `active` and `proposed` notes (the offline mirror holds `active` only), so
+   keep harvested notes `draft` until the batch is approved.
 3. Refresh the read-only mirror if no daemon runs it: `brain mirror` (or install
    `packages/brain/templates/cortex-mirror.service` / `dev.inm1nd.cortex.mirror.plist` for
    `brain mirror --watch`).

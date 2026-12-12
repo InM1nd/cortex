@@ -361,7 +361,11 @@ export function createMockClient(): CortexClient {
       const offs: (() => void)[] = [];
       const channel = {
         on: (_type: string, filter: { table: string }, cb: () => void) => (subs.push({ table: filter.table, cb }), channel),
-        subscribe: () => (subs.forEach((s) => offs.push(db.listen(s))), channel),
+        subscribe: (cb?: (status: string) => void) => {
+          subs.forEach((s) => offs.push(db.listen(s)));
+          if (cb) setTimeout(() => cb("SUBSCRIBED"), 0);
+          return channel;
+        },
         unsubscribe: () => offs.forEach((off) => off()),
       };
       return channel;

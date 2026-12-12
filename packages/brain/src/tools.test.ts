@@ -7,6 +7,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { estimateTokens, utf8ByteLength } from "@cortex/core";
 import { beforeEach, describe, expect, it } from "vitest";
+import { NotLoggedInError } from "./auth.ts";
 import { OfflineError } from "./config.ts";
 import { createMcpServer } from "./mcp.ts";
 import { renderMirror, writeMirror } from "./mirror.ts";
@@ -90,6 +91,20 @@ describe("brain_search", () => {
     expect(all).toContain("Retry elsewhere");
     expect(all).not.toContain("Retry archived");
     expect(all).not.toContain("Retry finished");
+  });
+  it("lists an empty offline query newest first from a real mirror", async () => {
+    const notes = [
+      makeNote({ slug: "alpha", title: "Alpha", project_key: APP, updated_at: "2026-01-01T10:00:00.000Z" }),
+      makeNote({ slug: "zulu", title: "Zulu", project_key: APP, updated_at: "2026-12-09T10:00:00.000Z" }),
+    ];
+    await writeMirror(
+      ctx.mirrorDir,
+      renderMirror({ projects: [{ key: APP, aliases: [], title: "app" }], notes, links: [], attachments: [] }),
+      async () => new Uint8Array(),
+    );
+    store.offline = true;
+    const lines = out(await callTool(ctx, "brain_search", { query: "" })).split("\n");
+    expect(lines.slice(1).map((l) => l.split(" · ")[3]?.split(" — ")[0])).toEqual(["Zulu", "Alpha"]);
   });
 });
 
@@ -323,6 +338,93 @@ describe("brain_save", () => {
     const result = await callTool(ctx, "brain_save", { raw_text: "x" });
     expect(result.isError).toBe(true);
     expect(out(result)).toContain("nothing was saved");
+  });
+});
+
+describe("outside a git repo", () => {
+  const writeTwoProjectMirror = async () => {
+    const notes = [
+      makeNote({ slug: "shared-retry", title: "Retry shared", project_key: "_shared" }),
+      makeNote({ slug: "private-retry", title: "Retry private", project_key: APP }),
+    ];
+    const projects = [
+      { key: "_shared", aliases: [], title: "Shared" },
+      { key: APP, aliases: [], title: "app" },
+    ];
+    await writeMirror(ctx.mirrorDir, renderMirror({ projects, notes, links: [], attachments: [] }), async () => new Uint8Array());
+    return notes;
+  };
+
+  it("scopes search to _shared online and offline, never to every project", async () => {
+    ctx.cwd = tempDir("nogit");
+    await callTool(ctx, "brain_search", { query: "retry" });
+    expect(store.searchCalls[0]?.projectKey).toBe("_shared");
+    expect(store.insertedProjects).toEqual([]);
+
+    await writeTwoProjectMirror();
+    store.offline = true;
+    const offline = out(await callTool(ctx, "brain_search", { query: "retry" }));
+    expect(offline).toContain("Retry shared");
+    expect(offline).not.toContain("Retry private");
+    expect(out(await callTool(ctx, "brain_search", { query: "retry", project: "*" }))).toContain("Retry private");
+  });
+
+  it('still searches everything with project: "*"', async () => {
+    ctx.cwd = tempDir("nogit");
+    await callTool(ctx, "brain_search", { query: "x", project: "*" });
+    expect(store.searchCalls[0]?.projectKey).toBeNull();
+  });
+});
+
+describe("not logged in", () => {
+  beforeEach(() => {
+    ctx.store = async () => {
+      throw new NotLoggedInError();
+    };
+  });
+
+  it("serves search and get from the mirror when one exists", async () => {
+    const notes = [
+      makeNote({ slug: "retry", title: "Retry with jitter", project_key: APP, body_md: "jitter body" }),
+      makeNote({ slug: "outbox", title: "Outbox", project_key: "_shared" }),
+    ];
+    const projects = [
+      { key: "_shared", aliases: [], title: "Shared" },
+      { key: APP, aliases: [], title: "app" },
+    ];
+    await writeMirror(ctx.mirrorDir, renderMirror({ projects, notes, links: [], attachments: [] }), async () => new Uint8Array());
+
+    const search = await callTool(ctx, "brain_search", { query: "retry" });
+    expect(search.isError).toBeUndefined();
+    expect(out(search).split("\n")).toEqual([OFFLINE_NOTE, expect.stringContaining("Retry with jitter")]);
+
+    const get = await callTool(ctx, "brain_get", { ids: [notes[0]!.id] });
+    expect(get.isError).toBeUndefined();
+    expect(out(get).startsWith(`${OFFLINE_NOTE}\n## Retry with jitter\n`)).toBe(true);
+    expect(out(get)).toContain("jitter body");
+  });
+
+  it("reports the login error when there is no mirror", async () => {
+    for (const [name, input] of [
+      ["brain_search", { query: "retry" }],
+      ["brain_get", { ids: ["x"] }],
+    ] as const) {
+      const result = await callTool(ctx, name, input);
+      expect(result.isError, name).toBe(true);
+      expect(out(result), name).toContain("not logged in");
+    }
+  });
+
+  it("never saves, even with a mirror", async () => {
+    await writeMirror(
+      ctx.mirrorDir,
+      renderMirror({ projects: [{ key: "_shared", aliases: [], title: "Shared" }], notes: [makeNote({ slug: "a", project_key: "_shared" })], links: [], attachments: [] }),
+      async () => new Uint8Array(),
+    );
+    const result = await callTool(ctx, "brain_save", { raw_text: "idea" });
+    expect(result.isError).toBe(true);
+    expect(out(result)).toContain("not logged in");
+    expect(store.captures).toEqual([]);
   });
 });
 
