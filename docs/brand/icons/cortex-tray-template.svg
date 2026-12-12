@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <g transform="translate(512 512) scale(1.18) translate(-512 -512)">
+    <!-- Left wing (solid crisp template shape) -->
+    <path d="M 476 222 C 476 204 460 194 444 200 L 280 264 C 246 277 224 310 224 346 L 224 678 C 224 714 246 747 280 760 L 444 824 C 460 830 476 820 476 802 Z" fill="#000000"/>
+    <!-- Right wing (crisp hollow-cutout accent so left/right duality stays unmistakable in monochrome!) -->
+    <path fill-rule="evenodd" d="M 548 222 C 548 204 564 194 580 200 L 744 264 C 778 277 800 310 800 346 L 800 678 C 800 714 778 747 744 760 L 580 824 C 564 830 548 820 548 802 Z M 616 284 L 722 325 C 728 328 732 336 732 346 L 732 678 C 732 688 728 696 722 699 L 616 740 Z" fill="#000000"/>
+  </g>
+</svg>
