@@ -159,9 +159,12 @@ export function createSupabaseStore(db: SupabaseClient): CortexStore {
 
     async topTags(ownerId, limit) {
       const data = check(
-        await db.from("notes").select("tags").eq("owner_id", ownerId).is("deleted_at", null).order("updated_at", {
-          ascending: false,
-        })
+        await db.from("notes").select("tags").eq("owner_id", ownerId).is("deleted_at", null).order(
+          "updated_at",
+          {
+            ascending: false,
+          },
+        )
           .limit(300),
         "load tags",
       );
