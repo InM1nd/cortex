@@ -5,6 +5,7 @@ import { Pressable, RefreshControl, ScrollView, Text, View } from "react-native"
 import { CaptureFab, FAB_CLEARANCE } from "../../src/components/CaptureFab";
 import { Markdown } from "../../src/components/Markdown";
 import { OutboxBanner } from "../../src/components/OutboxBanner";
+import { ReviewQueueBanner } from "../../src/components/ReviewQueueBanner";
 import { ProjectGlyph } from "../../src/components/ProjectGlyph";
 import { ProjectPicker } from "../../src/components/ProjectPicker";
 import {
@@ -27,6 +28,7 @@ import {
   acceptProposal,
   draftCounters,
   draftFromProposal,
+  draftsProblem,
   parseTags,
   validateDraft,
   type ProposalDraft,
@@ -179,6 +181,7 @@ export default function InboxScreen() {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} tintColor={colors.accent} />}
       >
         <OutboxBanner />
+        <ReviewQueueBanner />
         {inboxError ? <ErrorText>{inboxError}</ErrorText> : null}
         {body}
       </ScrollView>
@@ -296,7 +299,7 @@ function CaptureCard({
   const router = useRouter();
   const { colors } = useTheme();
   const styles = useStyles();
-  const { projectName } = useWorkspace();
+  const { projectName, queueReview } = useWorkspace();
   const [busy, setBusy] = useState<"accept" | "promote" | "discard" | "retry" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -315,9 +318,21 @@ function CaptureCard({
     }
   };
 
+  // Saved on the phone first and sent when the server answers, so a PC that is off can't lose them.
+  const decide = (decision: Parameters<typeof queueReview>[0]["decision"]) =>
+    queueReview({ captureId: capture.id, title: captureTitle(capture, drafts), decision });
+
   const accept = (promote: boolean) =>
     run(promote ? "promote" : "accept", async () => {
       if (!drafts) return;
+      const problem = draftsProblem(drafts);
+      if (problem) throw new Error(problem);
+      if (!promote) {
+        await decide({ kind: "accept", drafts });
+        onDone(true);
+        return;
+      }
+      // Promoting opens the new note, so it needs the server now.
       const result = await acceptProposal(supabaseAcceptApi(client), capture.id, drafts);
       onDone(true);
       const first = result.noteIds[0];
@@ -326,19 +341,14 @@ function CaptureCard({
 
   const discard = () =>
     run("discard", async () => {
-      const { error: updateError } = await client.from("captures").update({ status: "discarded" }).eq("id", capture.id);
-      if (updateError) throw new Error(updateError.message);
+      await decide({ kind: "discard" });
       onDone(false);
     });
 
   const retry = () =>
     run("retry", async () => {
-      // Back to `queued` re-fires the DB webhook (captures_notify_requeue).
-      const { error: updateError } = await client
-        .from("captures")
-        .update({ status: "queued", retry_count: 0, error: null })
-        .eq("id", capture.id);
-      if (updateError) throw new Error(updateError.message);
+      await decide({ kind: "requeue" });
+      onDone(false);
     });
 
   const updateDraft = (index: number, patch: Partial<ProposalDraft>) => {

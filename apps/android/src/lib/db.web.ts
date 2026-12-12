@@ -1,11 +1,15 @@
 import { SHARED_PROJECT_KEY } from "@cortex/core";
+import type { ReviewJob, ReviewQueueStore } from "@cortex/core";
+import type { ProposalDraft } from "./accept";
 import type { AccountCache } from "./account";
-import { FEED_LIMIT, type FeedFilter, type FeedNote, type NoteDetail, type ProjectRow } from "./notes";
+import { FEED_LIMIT, type CaptureRow, type FeedFilter, type FeedNote, type NoteDetail, type ProjectRow } from "./notes";
 import type { LocalCapture, OutboxStore } from "./outboxSync";
 
 /** Browser preview stand-in for the SQLite outbox + read cache in `db.ts`; lives for the page session. */
 const outbox = new Map<string, LocalCapture>();
 const notes = new Map<string, { card: FeedNote; detail: NoteDetail | null }>();
+const reviewQueue = new Map<string, ReviewJob<ProposalDraft>>();
+let cachedCaptures: CaptureRow[] = [];
 let projects: ProjectRow[] = [];
 let cacheUser: string | null = null;
 
@@ -15,6 +19,8 @@ export const accountCache: AccountCache = {
   },
   async wipe() {
     notes.clear();
+    reviewQueue.clear();
+    cachedCaptures = [];
     projects = [];
   },
 };
@@ -87,4 +93,26 @@ export async function cacheProjects(rows: readonly ProjectRow[]): Promise<void> 
 
 export async function getCachedProjects(): Promise<ProjectRow[]> {
   return cacheUser ? [...projects] : [];
+}
+
+export const sqliteReviewStore: ReviewQueueStore<ProposalDraft> = {
+  async list() {
+    return cacheUser ? [...reviewQueue.values()].map((job) => structuredClone(job)) : [];
+  },
+  async put(job) {
+    if (!cacheUser) throw new Error("Sign in to save this decision");
+    reviewQueue.set(job.captureId, structuredClone(job));
+  },
+  async remove(captureId) {
+    if (!cacheUser) return;
+    reviewQueue.delete(captureId);
+  },
+};
+
+export async function cacheCaptures(rows: readonly CaptureRow[]): Promise<void> {
+  if (cacheUser) cachedCaptures = rows.map((row) => structuredClone(row));
+}
+
+export async function getCachedCaptures(): Promise<CaptureRow[]> {
+  return cacheUser ? cachedCaptures.map((row) => structuredClone(row)) : [];
 }

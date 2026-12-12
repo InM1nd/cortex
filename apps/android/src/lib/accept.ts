@@ -147,17 +147,25 @@ export interface AcceptResult {
   skippedLinks: number;
 }
 
+/** Why these drafts can't be kept, or null. Checked before a decision is queued, not when it replays. */
+export function draftsProblem(drafts: readonly ProposalDraft[]): string | null {
+  const included = drafts.filter((draft) => draft.include);
+  if (included.length === 0) return "No items selected";
+  for (const draft of included) {
+    const problems = validateDraft(draft);
+    if (problems.length > 0) return `${draft.title || "Untitled"}: ${problems.join("; ")}`;
+  }
+  return null;
+}
+
 export async function acceptProposal(
   api: AcceptApi,
   captureId: string,
   drafts: readonly ProposalDraft[],
 ): Promise<AcceptResult> {
+  const problem = draftsProblem(drafts);
+  if (problem) throw new Error(problem);
   const included = drafts.map((draft, index) => ({ draft, index })).filter(({ draft }) => draft.include);
-  if (included.length === 0) throw new Error("No items selected");
-  for (const { draft } of included) {
-    const problems = validateDraft(draft);
-    if (problems.length > 0) throw new Error(`${draft.title || "Untitled"}: ${problems.join("; ")}`);
-  }
 
   const noteIds: string[] = [];
   let skippedLinks = 0;
