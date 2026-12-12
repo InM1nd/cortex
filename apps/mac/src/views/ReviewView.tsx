@@ -9,10 +9,11 @@ import { Icon, type IconName } from "../components/icons.tsx";
 import { Markdown } from "../components/Markdown.tsx";
 import { Button, Empty, ErrorText } from "../components/ui.tsx";
 import { linkKindLabel, noteTypeLabel, plural, projectColor, relativeTime, sourceLabel, timeAgo } from "../labels.ts";
-import { acceptProposal, draftFromProposal, validateDraft, type ProposalDraft } from "../lib/accept.ts";
+import { acceptProposal, draftFromProposal, draftsProblem, validateDraft, type ProposalDraft } from "../lib/accept.ts";
 import { batchPayload, formatSource, type HarvestDecision, type HarvestDraft } from "../lib/harvest.ts";
-import { applyBatchStatus, fetchHarvestDrafts, supabaseAcceptApi, updateCapture, type CaptureRow } from "../lib/notes.ts";
+import { applyBatchStatus, fetchHarvestDrafts, supabaseAcceptApi, type CaptureRow } from "../lib/notes.ts";
 import { errorMessage } from "../lib/outbox.ts";
+import type { MacReviewJob } from "../lib/reviewQueue.ts";
 import { currentShortcut, prettyShortcut } from "../lib/shortcut.ts";
 import { confirmAction } from "../lib/tauriBridge.ts";
 import { useClient } from "../state/app.tsx";
@@ -67,7 +68,7 @@ function ignoreKey(event: KeyboardEvent): boolean {
 
 export function ReviewView() {
   const client = useClient();
-  const { captures, projects, projectName, addProject, index, notesVersion, reload } = useWorkspace();
+  const { captures, projects, projectName, addProject, index, notesVersion, reload, reviewJobs, queueReview, retryReview, dropReview } = useWorkspace();
   const [code, setCode] = useState<HarvestDraft[]>([]);
   const [filter, setFilter] = useState<Filter>("all");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -191,17 +192,36 @@ export function ReviewView() {
     setToast(item.kind === "failed" ? (kind === "dismiss" ? `Dismissed “${short}”` : `Sorting “${short}” again`) : kind === "dismiss" ? `Dismissed “${short}”` : `Kept “${short}”`);
   };
 
+  const waitingPanel = (
+    <WaitingForServer
+      jobs={reviewJobs}
+      onRetry={(id) => void retryReview(id)}
+      onDrop={(id) => {
+        unhide(`c:${id}`); // the capture comes back to the list
+        void dropReview(id);
+      }}
+    />
+  );
+
   const decideCode = (item: Extract<Item, { kind: "code" }>, decision: HarvestDecision) => {
     const payload = batchPayload([item.draft], decision);
     return payload ? applyBatchStatus(client, payload).then(() => undefined) : Promise.resolve();
   };
 
+  // Capture decisions go through the local queue: saved first, so a server that is off can't undo them.
+  const queueDecision = (item: Extract<Item, { kind: "capture" | "failed" }>, decision: MacReviewJob["decision"]) =>
+    queueReview({ captureId: item.capture.id, title: itemTitle(item, drafts(item)), decision });
+
   const keep = (item: Item | null, board = false) => {
     if (!item || busy) return;
     if (item.kind === "code") return void run("keep", item, () => decideCode(item, "accept"));
-    if (item.kind === "failed") return void run("keep", item, () => updateCapture(client, item.capture.id, { status: "queued", retry_count: 0, error: null }));
+    if (item.kind === "failed") return void run("keep", item, () => queueDecision(item, { kind: "requeue" }));
     const list = drafts(item) ?? [];
-    void run(board ? "board" : "keep", item, async () => {
+    const problem = draftsProblem(list);
+    if (problem) return setError(problem);
+    if (!board) return void run("keep", item, () => queueDecision(item, { kind: "accept", drafts: list }));
+    // Opening the board needs the new note's id, so this one can't wait for the server.
+    void run("board", item, async () => {
       const result = await acceptProposal(supabaseAcceptApi(client), item.capture.id, list);
       const first = result.noteIds[0];
       if (board && first) navigate(noteHref(first, true));
@@ -211,7 +231,7 @@ export function ReviewView() {
   const dismiss = (item: Item | null) => {
     if (!item || busy) return;
     void run("dismiss", item, () =>
-      item.kind === "code" ? decideCode(item, "reject") : updateCapture(client, item.capture.id, { status: "discarded" }),
+      item.kind === "code" ? decideCode(item, "reject") : queueDecision(item, { kind: "discard" }),
     );
   };
 
@@ -336,6 +356,7 @@ export function ReviewView() {
               );
             })}
           </div>
+          {waitingPanel}
           <Sorting captures={sorting} />
         </aside>
         <Resizer target={body} storageKey="cortex.review.width" fallback={340} />
@@ -391,6 +412,7 @@ export function ReviewView() {
             </div>
           )}
           {layout === "cards" && next.length > 0 && <p className="review-next">Next: {next.map((item) => itemTitle(item, drafts(item))).join(" · ")}</p>}
+          {layout === "cards" && waitingPanel}
           {layout === "cards" && <Sorting captures={sorting} />}
         </div>
       </div>
@@ -551,6 +573,41 @@ function Sorting({ captures }: { captures: CaptureRow[] }) {
     <p className="review-sorting">
       <span className="sync-dot" /> Sorting {plural(captures.length, "capture")}…
     </p>
+  );
+}
+
+const DECISION_LABEL: Record<MacReviewJob["decision"]["kind"], string> = { accept: "Keep", discard: "Dismiss", requeue: "Try again" };
+
+/** Decisions saved on this Mac while the server was unreachable; they go out on their own when it answers. */
+function WaitingForServer({ jobs, onRetry, onDrop }: { jobs: MacReviewJob[]; onRetry(id: string): void; onDrop(id: string): void }) {
+  if (jobs.length === 0) return null;
+  const refused = jobs.filter((job) => job.error !== null).length;
+  const waiting = jobs.length - refused;
+  return (
+    <details className="review-waiting" open={refused > 0}>
+      <summary>
+        <span className="sync-dot" />
+        {[waiting > 0 && `${plural(waiting, "decision")} waiting for the server`, refused > 0 && `${refused} not saved`].filter(Boolean).join(" · ")}
+      </summary>
+      <ul>
+        {jobs.map((job) => (
+          <li key={job.captureId}>
+            <span className="grow">
+              <b>{DECISION_LABEL[job.decision.kind]}</b> <span className="truncate">{job.title}</span>
+              {job.error && <small className="review-waiting-error">{job.error}</small>}
+            </span>
+            {job.error && (
+              <button type="button" onClick={() => onRetry(job.captureId)}>
+                Retry
+              </button>
+            )}
+            <button type="button" onClick={() => onDrop(job.captureId)} title="Forget this decision; the capture comes back to Review">
+              Undo
+            </button>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 

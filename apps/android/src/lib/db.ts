@@ -1,8 +1,10 @@
 import * as SQLite from "expo-sqlite";
 import { SHARED_PROJECT_KEY } from "@cortex/core";
+import type { ReviewJob, ReviewQueueStore } from "@cortex/core";
+import type { ProposalDraft } from "./accept";
 import { captureToRow, rowToCapture, type OutboxRow, type OutboxStore } from "./outboxSync";
 import type { AccountCache } from "./account";
-import { FEED_LIMIT, matchesLifecycle, type FeedFilter, type FeedNote, type NoteDetail, type ProjectRow } from "./notes";
+import { FEED_LIMIT, matchesLifecycle, type CaptureRow, type FeedFilter, type FeedNote, type NoteDetail, type ProjectRow } from "./notes";
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -43,6 +45,16 @@ CREATE TABLE IF NOT EXISTS cached_projects (
   title TEXT NOT NULL,
   data TEXT NOT NULL,
   PRIMARY KEY (user_id, key)
+);
+CREATE TABLE IF NOT EXISTS review_queue (
+  user_id TEXT NOT NULL,
+  capture_id TEXT NOT NULL,
+  job TEXT NOT NULL,
+  PRIMARY KEY (user_id, capture_id)
+);
+CREATE TABLE IF NOT EXISTS cached_captures (
+  user_id TEXT PRIMARY KEY NOT NULL,
+  data TEXT NOT NULL
 );
 `;
 
@@ -86,7 +98,9 @@ export const accountCache: AccountCache = {
   },
   async wipe() {
     const db = await getDb();
-    await db.execAsync("DELETE FROM cached_notes; DELETE FROM cached_projects;");
+    await db.execAsync(
+      "DELETE FROM cached_notes; DELETE FROM cached_projects; DELETE FROM review_queue; DELETE FROM cached_captures;",
+    );
   },
 };
 
@@ -289,4 +303,48 @@ export async function getCachedProjects(): Promise<ProjectRow[]> {
   const db = await getDb();
   const rows = await db.getAllAsync<{ data: string }>("SELECT data FROM cached_projects WHERE user_id = ? ORDER BY key", user);
   return rows.map((row) => JSON.parse(row.data) as ProjectRow);
+}
+
+/** Review decisions waiting for the server (the home PC may be off), per user. */
+export const sqliteReviewStore: ReviewQueueStore<ProposalDraft> = {
+  async list() {
+    const user = cacheUser;
+    if (!user) return [];
+    const db = await getDb();
+    const rows = await db.getAllAsync<{ job: string }>("SELECT job FROM review_queue WHERE user_id = ?", user);
+    return rows.map((row) => JSON.parse(row.job) as ReviewJob<ProposalDraft>);
+  },
+  async put(job) {
+    const user = cacheUser;
+    if (!user) throw new Error("Sign in to save this decision");
+    const db = await getDb();
+    await db.runAsync(
+      "INSERT OR REPLACE INTO review_queue (user_id, capture_id, job) VALUES (?, ?, ?)",
+      user,
+      job.captureId,
+      JSON.stringify(job),
+    );
+  },
+  async remove(captureId) {
+    const user = cacheUser;
+    if (!user) return;
+    const db = await getDb();
+    await db.runAsync("DELETE FROM review_queue WHERE user_id = ? AND capture_id = ?", user, captureId);
+  },
+};
+
+/** The last loaded open captures, so Review still lists them after a restart while the server is off. */
+export async function cacheCaptures(rows: readonly CaptureRow[]): Promise<void> {
+  const user = cacheUser;
+  if (!user) return;
+  const db = await getDb();
+  await db.runAsync("INSERT OR REPLACE INTO cached_captures (user_id, data) VALUES (?, ?)", user, JSON.stringify(rows));
+}
+
+export async function getCachedCaptures(): Promise<CaptureRow[]> {
+  const user = cacheUser;
+  if (!user) return [];
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ data: string }>("SELECT data FROM cached_captures WHERE user_id = ?", user);
+  return row ? (JSON.parse(row.data) as CaptureRow[]) : [];
 }

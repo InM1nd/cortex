@@ -1,4 +1,4 @@
-import { projectDisplayName } from "@cortex/core";
+import { drainReviewQueue, projectDisplayName } from "@cortex/core";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   addProject as insertProject,
@@ -18,6 +18,7 @@ import {
   type TrashRow,
 } from "../lib/notes.ts";
 import { errorMessage } from "../lib/outbox.ts";
+import { cacheCaptures, cachedCaptures, reviewStore, supabaseReviewRemote, type MacReviewJob } from "../lib/reviewQueue.ts";
 import { useClient } from "./app.tsx";
 
 interface WorkspaceValue {
@@ -28,7 +29,13 @@ interface WorkspaceValue {
   renameProject(key: string, title: string): Promise<void>;
   index: NoteIndexRow[];
   links: LinkRow[];
+  /** Open captures, minus those with a review decision waiting in the queue. */
   captures: CaptureRow[];
+  /** Review decisions made while the server was unreachable; replayed when it answers again. */
+  reviewJobs: MacReviewJob[];
+  queueReview(job: Pick<MacReviewJob, "captureId" | "title" | "decision">): Promise<void>;
+  retryReview(captureId: string): Promise<void>;
+  dropReview(captureId: string): Promise<void>;
   harvestCount: number;
   /** Trashed notes, newest first; their links are left out of `links`. */
   trash: TrashRow[];
@@ -42,6 +49,8 @@ interface WorkspaceValue {
   reload(): Promise<void>;
 }
 
+const REVIEW_RETRY_MS = 30_000;
+
 const WorkspaceContext = createContext<WorkspaceValue | null>(null);
 const TOAST_MS = 6000;
 
@@ -51,7 +60,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [projects, setProjects] = useState<ProjectRow[]>([]);
   const [index, setIndex] = useState<NoteIndexRow[]>(() => cachedIndex());
   const [links, setLinks] = useState<LinkRow[]>([]);
-  const [captures, setCaptures] = useState<CaptureRow[]>([]);
+  const [captures, setCaptures] = useState<CaptureRow[]>(() => cachedCaptures());
+  const queue = useMemo(() => reviewStore(), []);
+  const [reviewJobs, setReviewJobs] = useState<MacReviewJob[]>(() => queue.listNow());
   const [harvestCount, setHarvestCount] = useState(0);
   const [trash, setTrash] = useState<TrashRow[]>([]);
   const [toast, setToast] = useState<WorkspaceValue["toast"]>(null);
@@ -59,7 +70,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
-  const loadCaptures = useCallback(async () => setCaptures(await fetchOpenCaptures(client)), [client]);
+  const loadCaptures = useCallback(async () => {
+    const rows = await fetchOpenCaptures(client);
+    cacheCaptures(rows);
+    setCaptures(rows);
+  }, [client]);
   const loadNotes = useCallback(async () => {
     const [nextIndex, nextLinks, count, nextTrash] = await Promise.all([fetchNoteIndex(client), listLinks(client), countHarvestDrafts(client), listTrash(client)]);
     const trashed = new Set(nextTrash.map((n) => n.id));
@@ -79,6 +94,84 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setError(errorMessage(e));
     }
   }, [loadCaptures, loadNotes, loadProjects]);
+
+  // One drain at a time; a decision queued meanwhile triggers another pass.
+  const draining = useRef<Promise<void> | null>(null);
+  const drainAgain = useRef(false);
+  const drainReviews = useCallback((): Promise<void> => {
+    if (draining.current) {
+      drainAgain.current = true;
+      return draining.current;
+    }
+    draining.current = (async () => {
+      try {
+        let changed = false;
+        let offline = false;
+        do {
+          drainAgain.current = false;
+          const result = await drainReviewQueue(queue, supabaseReviewRemote(client));
+          changed ||= result.applied + result.skipped > 0;
+          offline = result.offline;
+          setReviewJobs(queue.listNow());
+        } while (drainAgain.current && !offline);
+        if (changed) await reload();
+      } catch (e) {
+        setError(errorMessage(e));
+      } finally {
+        draining.current = null;
+      }
+    })();
+    return draining.current;
+  }, [client, queue, reload]);
+
+  const queueReview = useCallback(
+    async (job: Pick<MacReviewJob, "captureId" | "title" | "decision">) => {
+      await queue.put({ ...job, queuedAt: new Date().toISOString(), error: null });
+      setReviewJobs(queue.listNow());
+      void drainReviews();
+    },
+    [queue, drainReviews],
+  );
+  const retryReview = useCallback(
+    async (captureId: string) => {
+      const job = queue.listNow().find((j) => j.captureId === captureId);
+      if (job) await queue.put({ ...job, error: null });
+      setReviewJobs(queue.listNow());
+      void drainReviews();
+    },
+    [queue, drainReviews],
+  );
+  const dropReview = useCallback(
+    async (captureId: string) => {
+      await queue.remove(captureId);
+      setReviewJobs(queue.listNow());
+    },
+    [queue],
+  );
+
+  // Drain on start, focus and network changes; while something waits, poll too: "online" never fires
+  // when only the home PC comes back.
+  useEffect(() => {
+    void drainReviews();
+    const drain = () => void drainReviews();
+    window.addEventListener("focus", drain);
+    window.addEventListener("online", drain);
+    return () => {
+      window.removeEventListener("focus", drain);
+      window.removeEventListener("online", drain);
+    };
+  }, [drainReviews]);
+  const waiting = reviewJobs.some((job) => job.error === null);
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setInterval(() => void drainReviews(), REVIEW_RETRY_MS);
+    return () => clearInterval(timer);
+  }, [waiting, drainReviews]);
+
+  const openCaptures = useMemo(() => {
+    const queued = new Set(reviewJobs.map((job) => job.captureId));
+    return captures.filter((capture) => !queued.has(capture.id));
+  }, [captures, reviewJobs]);
 
   useEffect(() => {
     let cancelled = false;
@@ -163,7 +256,29 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [projects]);
 
   return (
-    <WorkspaceContext.Provider value={{ projects, projectName, addProject, renameProject, index, links, captures, harvestCount, trash, trashNote, setNoteTrashed: setTrashed, toast, notesVersion, error, reload }}>
+    <WorkspaceContext.Provider
+      value={{
+        projects,
+        projectName,
+        addProject,
+        renameProject,
+        index,
+        links,
+        captures: openCaptures,
+        reviewJobs,
+        queueReview,
+        retryReview,
+        dropReview,
+        harvestCount,
+        trash,
+        trashNote,
+        setNoteTrashed: setTrashed,
+        toast,
+        notesVersion,
+        error,
+        reload,
+      }}
+    >
       {children}
     </WorkspaceContext.Provider>
   );

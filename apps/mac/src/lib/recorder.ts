@@ -27,8 +27,9 @@ export async function startRecording(): Promise<Recording> {
   }
   const mime = pickAudioMime((type) => MediaRecorder.isTypeSupported(type));
   if (!mime) throw new Error("No supported audio format");
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-  const recorder = new MediaRecorder(stream, { mimeType: mime });
+  // Speech-sized: Gemini downmixes to 16 kHz mono anyway; 48 kbps mono still plays back fine as a voice note.
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+  const recorder = new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 48_000 });
   const chunks: Blob[] = [];
   recorder.ondataavailable = (event) => {
     if (event.data.size > 0) chunks.push(event.data);

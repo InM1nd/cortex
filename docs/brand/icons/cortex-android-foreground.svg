@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <g transform="translate(512 512) scale(0.76) translate(-512 -512)">
+    
+  <g>
+    <!-- Left wing (warm crisp bone-white + cool-silver lower fold) -->
+    <path d="M 484 222 C 484 204 468 194 452 200 L 288 264 C 254 277 232 310 232 346 L 232 678 C 232 714 254 747 288 760 L 452 824 C 468 830 484 820 484 802 Z" fill="#F6F6F7"/>
+    <path d="M 232 528 L 484 468 L 484 802 C 484 820 468 830 452 824 L 288 760 C 254 747 232 714 232 678 Z" fill="#D4D7DF"/>
+    <!-- Right wing (vivid bright vermilion-orange upper + deeper fiery orange lower) -->
+    <path d="M 540 222 C 540 204 556 194 572 200 L 736 264 C 770 277 792 310 792 346 L 792 678 C 792 714 770 747 736 760 L 572 824 C 556 830 540 820 540 802 Z" fill="#FF6B24"/>
+    <path d="M 792 528 L 540 468 L 540 802 C 540 820 556 830 572 824 L 736 760 C 770 747 792 714 792 678 Z" fill="#E63608"/>
+  </g>
+
+  </g>
+</svg>

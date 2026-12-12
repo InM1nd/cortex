@@ -27,3 +27,5 @@ apps/mac/src-tauri/gen/
 
 # Local tool state
 .serena/
+.wrangler/
+.dev.vars*
