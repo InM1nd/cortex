@@ -9,7 +9,7 @@ import { ConflictError, type AttachmentMeta, type BrainStore, type NoteDoc, type
 
 export const USER_ID = "00000000-0000-4000-8000-000000000001";
 
-export type FakeNote = NoteDoc & { origin: string; dedupe_key: string | null };
+export type FakeNote = NoteDoc & { origin: string; dedupe_key: string | null; deleted_at: string | null };
 
 let counter = 0;
 export const fakeId = () => `00000000-0000-4000-8000-${String(++counter).padStart(12, "0")}`;
@@ -31,6 +31,7 @@ export function makeNote(overrides: Partial<FakeNote> & Pick<FakeNote, "slug">):
     updated_at: "2026-12-01T10:00:00.000Z",
     origin: "manual",
     dedupe_key: null,
+    deleted_at: null,
     ...overrides,
     body_md: body,
   };
@@ -59,7 +60,7 @@ export class FakeStore implements BrainStore {
     this.searchCalls.push(params);
     const q = params.query.toLowerCase();
     return this.notes
-      .filter((n) => n.status === "active")
+      .filter((n) => n.status === "active" && n.deleted_at === null)
       .filter((n) => params.projectKey === null || n.project_key === params.projectKey || n.project_key === "_shared")
       .filter((n) => !params.types || params.types.includes(n.type as NoteType))
       .filter((n) => !q || `${n.title} ${n.summary} ${n.body_md}`.toLowerCase().includes(q))
@@ -82,7 +83,7 @@ export class FakeStore implements BrainStore {
 
   async getNotes(ids: readonly string[]): Promise<NoteDoc[]> {
     this.guard();
-    return this.notes.filter((n) => ids.includes(n.id));
+    return this.notes.filter((n) => ids.includes(n.id) && n.deleted_at === null);
   }
 
   async getAttachments(noteIds: readonly string[]): Promise<AttachmentMeta[]> {
@@ -168,7 +169,9 @@ export class FakeStore implements BrainStore {
   }
 
   async listSourcedNotes(repoKeys: readonly string[]): Promise<NoteDoc[]> {
-    return this.notes.filter((n) => n.source.repo_key !== undefined && repoKeys.includes(n.source.repo_key));
+    return this.notes.filter(
+      (n) => n.deleted_at === null && n.source.repo_key !== undefined && repoKeys.includes(n.source.repo_key),
+    );
   }
 
   async listProjects(): Promise<ProjectRef[]> {

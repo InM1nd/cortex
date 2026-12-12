@@ -1,7 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { createMockClient, MockBackend } from "../dev/mockClient";
 import { cardStatusLabel, noteStatusLabel, reuseOutcomeLabel } from "../labels";
-import { aggregateProjectStats, FEED_LIMIT, fetchFeed, fetchNoteDetail, fetchPages, filterStatuses, isOnBoard, matchesLifecycle, type FeedNote } from "./notes";
+import {
+  aggregateProjectStats,
+  createNote,
+  deleteNotesForever,
+  FEED_LIMIT,
+  fetchFeed,
+  fetchNoteDetail,
+  fetchPages,
+  fetchTrash,
+  filterStatuses,
+  isOnBoard,
+  matchesLifecycle,
+  setNoteTrashed,
+  updateNote,
+  type FeedNote,
+} from "./notes";
 
 const note = (
   project_key: string | null,
@@ -104,6 +119,30 @@ describe("done lifecycle", () => {
     expect(cardStatusLabel("cancelled").text).toBe("Cancelled on board");
     expect(cardStatusLabel("inReview").text).toBe("In review");
     expect(cardStatusLabel("todo").text).toBe("todo");
+  });
+});
+
+describe("trash", () => {
+  const all = { query: "", project: null, type: null, includeArchived: true } as const;
+
+  it("hides trashed notes from the feed and search, restores them and deletes them forever", async () => {
+    const client = createMockClient(new MockBackend());
+    const seeded = await fetchTrash(client);
+    expect(seeded.map((n) => n.title)).toEqual(["Tail a Supabase function log"]);
+    expect((await fetchFeed(client, all)).some((n) => n.id === seeded[0]?.id)).toBe(false);
+
+    const note = await createNote(client, null);
+    await setNoteTrashed(client, note.id, true);
+    expect((await fetchFeed(client, all)).some((n) => n.id === note.id)).toBe(false);
+    expect(await fetchFeed(client, { ...all, query: "Untitled" })).toEqual([]);
+    // Trashing is not an edit: the version an open editor holds still saves.
+    expect(await updateNote(client, note.id, note.version, { title: "Still mine" })).not.toBeNull();
+
+    await setNoteTrashed(client, note.id, false);
+    expect((await fetchFeed(client, all)).some((n) => n.id === note.id)).toBe(true);
+    // Delete forever skips live notes.
+    expect(await deleteNotesForever(client, [note.id, ...seeded.map((n) => n.id)])).toBe(1);
+    expect(await fetchTrash(client)).toEqual([]);
   });
 });
 

@@ -78,7 +78,7 @@ export interface NoteFilter {
 export type NoteLifecycle = "done" | "proven" | "review";
 
 const NOTE_COLUMNS =
-  "id, owner_id, project_key, slug, type, title, summary, body_md, tags, status, reuse_status, origin, capture_id, source, stale, dedupe_key, content_hash, token_estimate, version, created_at, updated_at";
+  "id, owner_id, project_key, slug, type, title, summary, body_md, tags, status, reuse_status, origin, capture_id, source, stale, dedupe_key, content_hash, token_estimate, version, created_at, updated_at, deleted_at";
 const INDEX_COLUMNS = "id, slug, title, summary, project_key, type, status, reuse_status, origin, tags, stale, token_estimate, updated_at, origin_repo:source->>repo_key";
 const CAPTURE_COLUMNS = "id, kind, source, raw_text, transcript, status, proposal, error, retry_count, created_at";
 export const OPEN_CAPTURE_STATUSES: CaptureStatus[] = ["queued", "transcribing", "triaging", "proposed", "failed"];
@@ -104,7 +104,7 @@ export function cachedIndex(store: KeyValueStore = defaultStore()): NoteIndexRow
 export async function fetchNoteIndex(client: CortexClient, store: KeyValueStore = defaultStore()): Promise<NoteIndexRow[]> {
   try {
     const rows = check(
-      await client.from("notes").select(INDEX_COLUMNS).order("updated_at", { ascending: false }).limit(INDEX_CACHE_LIMIT),
+      await client.from("notes").select(INDEX_COLUMNS).is("deleted_at", null).order("updated_at", { ascending: false }).limit(INDEX_CACHE_LIMIT),
     );
     try {
       store.setItem(INDEX_CACHE_KEY, JSON.stringify(rows));
@@ -202,7 +202,7 @@ export async function fetchNoteDetail(client: CortexClient, id: string): Promise
   const otherIds = [...new Set(linkRows.map((link) => (link.from_id === id ? link.to_id : link.from_id)))];
   const titles = new Map<string, string>();
   if (otherIds.length > 0) {
-    for (const row of check(await client.from("notes").select("id, title").in("id", otherIds))) titles.set(row.id, row.title);
+    for (const row of check(await client.from("notes").select("id, title").in("id", otherIds).is("deleted_at", null))) titles.set(row.id, row.title);
   }
   return {
     note: check(note),
@@ -252,6 +252,36 @@ export async function addTagToNotes(client: CortexClient, notes: readonly Pick<N
   }
 }
 
+// ---------------------------------------------------------------------------
+// Trash: `deleted_at` set. Not a versioned field, so trashing never conflicts with an open editor.
+// ---------------------------------------------------------------------------
+
+export type TrashRow = Pick<Tables<"notes">, "id" | "title" | "project_key" | "type" | "status" | "deleted_at">;
+
+export async function setNoteTrashed(client: CortexClient, id: string, trashed: boolean): Promise<void> {
+  const { error } = await client.from("notes").update({ deleted_at: trashed ? new Date().toISOString() : null }).eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
+export async function listTrash(client: CortexClient): Promise<TrashRow[]> {
+  return check(
+    await client
+      .from("notes")
+      .select("id, title, project_key, type, status, deleted_at")
+      .not("deleted_at", "is", null)
+      .order("deleted_at", { ascending: false })
+      .limit(INDEX_CACHE_LIMIT),
+  );
+}
+
+/** Hard delete; the server only deletes the caller's notes that are already in Trash. */
+export async function deleteNotesForever(client: CortexClient, ids: readonly string[]): Promise<number> {
+  if (ids.length === 0) return 0;
+  const { data, error } = await client.rpc("cortex_delete_notes_forever", { p_ids: [...ids] });
+  if (error) throw new Error(error.message);
+  return data ?? 0;
+}
+
 const UNIQUE_VIOLATION = "23505";
 
 export async function createNote(
@@ -297,6 +327,7 @@ export async function fetchHarvestDrafts(client: CortexClient): Promise<HarvestD
       .select("id, project_key, type, title, summary, body_md, source, token_estimate, version, updated_at")
       .eq("status", "draft")
       .eq("origin", "harvest")
+      .is("deleted_at", null)
       .order("updated_at", { ascending: false })
       .limit(500),
   );
@@ -315,7 +346,8 @@ export async function countHarvestDrafts(client: CortexClient): Promise<number> 
     .from("notes")
     .select("id", { count: "exact", head: true })
     .eq("status", "draft")
-    .eq("origin", "harvest");
+    .eq("origin", "harvest")
+    .is("deleted_at", null);
   if (error) throw new Error(error.message);
   return count ?? 0;
 }

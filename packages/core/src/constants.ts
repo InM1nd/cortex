@@ -11,3 +11,5 @@ export const SHARED_PROJECT_KEY = "_shared";
 export const UNASSIGNED_PROJECT_LABEL = "unassigned";
 export const EMBEDDING_DIMENSIONS = 768;
 export const MAX_CAPTURE_RETRIES = 3;
+/** Trashed notes are purged this many days after `deleted_at`; mirrored by cortex_purge_trash() in 0008. */
+export const TRASH_RETENTION_DAYS = 30;

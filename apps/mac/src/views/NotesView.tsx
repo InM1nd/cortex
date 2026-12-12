@@ -27,7 +27,7 @@ import {
 } from "../lib/notes.ts";
 import { errorMessage } from "../lib/outbox.ts";
 import { useClient } from "../state/app.tsx";
-import { navigate, noteHref } from "../state/route.ts";
+import { navigate, noteHref, projectHref } from "../state/route.ts";
 import { useWorkspace } from "../state/workspace.tsx";
 import { NoteEditor } from "./NoteEditor.tsx";
 
@@ -481,7 +481,7 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
 
       <div className="notes-editor">
         {noteId ? (
-          <NoteEditor key={noteId} noteId={noteId} promote={promote} />
+          <NoteEditor key={noteId} noteId={noteId} promote={promote} backHref={projectHref(project)} />
         ) : (
           <Empty>
             <strong className="empty-title">Pick a note</strong>

@@ -47,6 +47,7 @@ function ThemedStack() {
           <Stack.Screen name="login" options={{ headerShown: false }} />
           <Stack.Screen name="capture" options={{ title: "Capture", headerBackVisible: false }} />
           <Stack.Screen name="note/[id]" options={{ title: "Note" }} />
+          <Stack.Screen name="trash" options={{ title: "Trash" }} />
         </Stack>
       </WebPreviewFrame>
     </>

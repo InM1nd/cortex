@@ -34,6 +34,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       { id: "notes", label: "Go to Notes", hint: "⌘2", section: "Commands", run: () => navigate("#/notes") },
       { id: "map", label: "Go to Map", hint: "⌘3", section: "Commands", run: () => navigate("#/map") },
       { id: "projects", label: "Go to All Projects", section: "Commands", run: () => navigate("#/projects") },
+      { id: "trash", label: "Open Trash", section: "Commands", run: () => navigate("#/trash") },
       { id: "settings", label: "Open Settings", hint: "⌘4", section: "Commands", run: () => navigate("#/settings") },
       { id: "sync", label: "Sync now", section: "Commands", run: async () => void (await syncNow()) },
       {

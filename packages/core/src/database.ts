@@ -92,6 +92,7 @@ type NotesRow = {
   embedding: PgVector | null;
   created_at: Timestamp;
   updated_at: Timestamp;
+  deleted_at: Timestamp | null;
 };
 
 type AttachmentsRow = {
@@ -257,7 +258,8 @@ export type Database = {
           | "version"
           | "embedding"
           | "created_at"
-          | "updated_at",
+          | "updated_at"
+          | "deleted_at",
           "token_estimate" | "fts"
         >,
         Updates<NotesRow, "token_estimate" | "fts">,
@@ -355,6 +357,10 @@ export type Database = {
       ensure_user_defaults: {
         Args: Record<PropertyKey, never>;
         Returns: undefined;
+      };
+      cortex_delete_notes_forever: {
+        Args: { p_ids: string[] };
+        Returns: number;
       };
       search_notes: {
         Args: {

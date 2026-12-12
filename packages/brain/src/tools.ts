@@ -417,8 +417,10 @@ async function saveNote(ctx: ToolContext, store: BrainStore, args: SaveArgs & { 
           tags: existing.tags,
           source: existing.source,
         };
-        if (stable(before) === stable(content)) return { id: existing.id, message: `unchanged ${existing.id} · ${where} · ${existing.slug}` };
-        await store.updateNote(existing.id, { ...content, status: "draft", origin });
+        const trashed = existing.deleted_at !== null;
+        if (!trashed && stable(before) === stable(content)) return { id: existing.id, message: `unchanged ${existing.id} · ${where} · ${existing.slug}` };
+        // Saving the same knowledge again brings a trashed note back instead of updating it out of sight.
+        await store.updateNote(existing.id, { ...content, status: "draft", origin, ...(trashed ? { deleted_at: null } : {}) });
         return { id: existing.id, message: `updated draft ${existing.id} · ${where} · ${existing.slug}` };
       }
     }

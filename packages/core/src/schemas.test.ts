@@ -90,10 +90,12 @@ describe("row schemas", () => {
     version: 1,
     created_at: TS,
     updated_at: TS,
+    deleted_at: null,
   };
 
   it("parses a note row", () => {
     expect(NoteSchema.parse(note).source.repo_key).toBe("github.com/a/b");
+    expect(NoteSchema.parse({ ...note, deleted_at: TS }).deleted_at).toBe(TS);
     expect(NoteSchema.safeParse({ ...note, version: 0 }).success).toBe(false);
     expect(NoteSchema.safeParse({ ...note, id: "nope" }).success).toBe(false);
     expect(NoteSchema.parse({ ...note, status: "done", reuse_status: "unassessed" }).reuse_status).toBe("unassessed");

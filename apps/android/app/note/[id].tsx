@@ -1,11 +1,11 @@
-import { MAX_NOTE_BYTES, MAX_SUMMARY_CHARS, utf8ByteLength } from "@cortex/core";
+import { MAX_NOTE_BYTES, MAX_SUMMARY_CHARS, trashDaysLeft, utf8ByteLength } from "@cortex/core";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Linking, Pressable, RefreshControl, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Markdown } from "../../src/components/Markdown";
 import { ProjectGlyph } from "../../src/components/ProjectGlyph";
-import { Badge, Button, Card, Empty, ErrorText, Field, Icon, PropertyRow, PropertyTable, Sheet, TagList } from "../../src/components/ui";
+import { Badge, Button, Card, Empty, ErrorText, Field, Icon, IconButton, PropertyRow, PropertyTable, Sheet, TagList } from "../../src/components/ui";
 import {
   attachmentStatusLabel,
   cardStatusLabel,
@@ -14,19 +14,21 @@ import {
   linkGroupLabel,
   noteStatusLabel,
   noteTypeLabel,
+  plural,
   promotionLabel,
   relativeTime,
   reuseOutcomeLabel,
   type Tone,
 } from "../../src/labels";
 import { parseTags } from "../../src/lib/accept";
-import { cacheNoteDetail, getCachedNote } from "../../src/lib/db";
+import { cacheNoteDetail, getCachedNote, uncacheNotes } from "../../src/lib/db";
 import { downloadAndOpen } from "../../src/lib/files";
 import {
   createPromotion,
   fetchNoteDetail,
   loadPromotionTargets,
   openAttachmentUrl,
+  setNoteTrashed,
   updateNote,
   type NoteDetail,
   type NoteRow,
@@ -114,12 +116,30 @@ export default function NoteScreen() {
     }
   };
 
+  // Trash right away, no confirm: Trash itself is the undo (restore from the Notes tab's Trash chip).
+  const setTrashed = async (trashed: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await setNoteTrashed(client, id, trashed);
+      bumpNotesVersion();
+      if (!trashed) return;
+      await uncacheNotes([id]);
+      router.back();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (!detail) {
     return <View style={styles.root}>{error ? <Empty icon="alert-triangle" title="Could not open" hint={error} /> : null}</View>;
   }
   const { note } = detail;
   const archived = note.status === "archived";
   const done = note.status === "done";
+  const trashed = note.deleted_at !== null;
   const latestPromotion = detail.promotions[0];
   const outcome = reuseOutcomeLabel(note);
   const implementedBy = detail.links.filter((link) => link.kind === "implements" && link.direction === "in");
@@ -168,6 +188,12 @@ export default function NoteScreen() {
             <Text style={[styles.alertText, { color: toneColor(colors, item.tone) }]}>{item.text}</Text>
           </View>
         ))}
+        {trashed ? (
+          <View style={styles.cached}>
+            <Icon name="trash-2" size={12} color={colors.warning} />
+            <Text style={styles.cachedText}>in Trash · deleted for good in {plural(trashDaysLeft(note.deleted_at ?? ""), "day")}</Text>
+          </View>
+        ) : null}
 
         {editing ? (
           <EditForm note={note} busy={busy} onCancel={() => setEditing(false)} onSave={(patch) => void save(patch)} />
@@ -336,14 +362,21 @@ export default function NoteScreen() {
       {!editing ? (
         <View style={[styles.dock, { paddingBottom: space.md + insets.bottom }]}>
           <Button label="Edit" icon="edit-2" disabled={cached} onPress={() => setEditing(true)} />
-          <Button
-            label={archived ? "Restore" : "Archive"}
-            icon={archived ? "rotate-ccw" : "archive"}
-            disabled={cached}
-            busy={busy}
-            accessibilityLabel={archived ? "Restore from archive" : "Archive note"}
-            onPress={() => void save({ status: archived ? "active" : "archived" })}
-          />
+          {trashed ? (
+            <Button label="Restore" icon="rotate-ccw" disabled={cached} busy={busy} accessibilityLabel="Restore from Trash" onPress={() => void setTrashed(false)} />
+          ) : (
+            <>
+              <Button
+                label={archived ? "Restore" : "Archive"}
+                icon={archived ? "rotate-ccw" : "archive"}
+                disabled={cached}
+                busy={busy}
+                accessibilityLabel={archived ? "Restore from archive" : "Archive note"}
+                onPress={() => void save({ status: archived ? "active" : "archived" })}
+              />
+              <IconButton icon="trash-2" size={touchLarge} color={colors.danger} accessibilityLabel="Move to Trash" onPress={() => !cached && !busy && void setTrashed(true)} />
+            </>
+          )}
           <Button
             label="To board"
             variant="primary"

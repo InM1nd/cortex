@@ -109,7 +109,7 @@ async function searchNotes(db: SupabaseClient, ownerId: string | null, params: S
 
 async function getNotes(db: SupabaseClient, ownerId: string | null, ids: readonly string[]) {
   if (ids.length === 0) return [];
-  let query = db.from("notes").select(NOTE_CONTENT_COLUMNS).in("id", [...ids]);
+  let query = db.from("notes").select(NOTE_CONTENT_COLUMNS).in("id", [...ids]).is("deleted_at", null);
   if (ownerId) query = query.eq("owner_id", ownerId);
   const rows = z.array(NoteContentSchema).parse(check(await query, "load notes") ?? []);
   const byId = new Map(rows.map((row) => [row.id, row]));
@@ -159,7 +159,7 @@ export function createSupabaseStore(db: SupabaseClient): CortexStore {
 
     async topTags(ownerId, limit) {
       const data = check(
-        await db.from("notes").select("tags").eq("owner_id", ownerId).order("updated_at", {
+        await db.from("notes").select("tags").eq("owner_id", ownerId).is("deleted_at", null).order("updated_at", {
           ascending: false,
         })
           .limit(300),

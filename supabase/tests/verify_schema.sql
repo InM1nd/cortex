@@ -1,5 +1,5 @@
--- Schema contract checks for 0001_init.sql, 0002_user_defaults.sql, 0003_security_hardening.sql and
--- 0007_done_and_reuse.sql. Run as the database owner (postgres):
+-- Schema contract checks for 0001_init.sql, 0002_user_defaults.sql, 0003_security_hardening.sql,
+-- 0007_done_and_reuse.sql and 0008_notes_trash.sql. Run as the database owner (postgres):
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/verify_schema.sql
 -- Everything runs in one transaction and is rolled back. Any failed check raises and aborts.
 
@@ -325,6 +325,61 @@ BEGIN
   DELETE FROM projects WHERE key = 'other';
   ASSERT (SELECT project_key IS NULL AND owner_id = auth.uid() FROM notes WHERE slug = 'other-pooling'),
     'deleting a project must unassign its notes and keep owner_id';
+END $$;
+
+-- ---------------------------------------------------------------- trash (0008)
+DO $$
+DECLARE
+  v_id uuid := (SELECT id FROM notes WHERE slug = 'pg-pooling');
+  v_before notes;
+  v_slugs text[];
+BEGIN
+  SELECT * INTO v_before FROM notes WHERE id = v_id;
+  UPDATE notes SET deleted_at = now() WHERE id = v_id;
+  ASSERT (SELECT version = v_before.version AND updated_at = v_before.updated_at FROM notes WHERE id = v_id),
+    'trashing must not bump version or updated_at';
+  SELECT array_agg(slug ORDER BY slug) INTO v_slugs FROM search_notes('postgres pooling', NULL, '*');
+  ASSERT v_slugs = ARRAY['other-pooling'], format('search_notes must skip trashed notes, got %s', v_slugs);
+
+  UPDATE notes SET deleted_at = NULL WHERE id = v_id;
+  SELECT array_agg(slug ORDER BY slug) INTO v_slugs FROM search_notes('postgres pooling', NULL, '*');
+  ASSERT v_slugs = ARRAY['other-pooling', 'pg-pooling'], format('restored note must be searchable again, got %s', v_slugs);
+
+  -- Delete forever only touches notes already in Trash.
+  ASSERT cortex_delete_notes_forever(ARRAY[v_id]) = 0, 'delete forever must skip live notes';
+  UPDATE notes SET deleted_at = now() WHERE slug = 'max-body';
+  ASSERT cortex_delete_notes_forever(ARRAY[(SELECT id FROM notes WHERE slug = 'max-body'), v_id]) = 1,
+    'delete forever must delete the trashed note only';
+  ASSERT NOT EXISTS (SELECT 1 FROM notes WHERE slug = 'max-body'), 'deleted note must be gone';
+  ASSERT NOT EXISTS (SELECT 1 FROM attachments WHERE filename = 'max.pdf'), 'attachments must cascade';
+  ASSERT EXISTS (SELECT 1 FROM notes WHERE id = v_id), 'live note must survive delete forever';
+END $$;
+
+RESET ROLE;
+
+DO $$
+DECLARE
+  v_alice uuid := (SELECT id FROM t_users WHERE name = 'alice');
+  v_trashed uuid := (SELECT id FROM notes WHERE owner_id = v_alice AND slug = 'vector-only');
+BEGIN
+  ASSERT EXISTS (SELECT 1 FROM cortex_storage_cleanup WHERE owner_id = v_alice AND bucket = 'files'
+                   AND path = v_alice::text || '/max.pdf'), 'deleted attachment file must be queued for cleanup';
+
+  -- Bob cannot delete alice's trashed note through the RPC.
+  UPDATE notes SET deleted_at = now() WHERE id = v_trashed;
+  PERFORM pg_temp.act_as('bob');
+  SET LOCAL ROLE authenticated;
+  ASSERT cortex_delete_notes_forever(ARRAY[v_trashed]) = 0,
+    'delete forever must not see other users notes';
+  RESET ROLE;
+  ASSERT EXISTS (SELECT 1 FROM notes WHERE id = v_trashed), 'alice trashed note must survive bob';
+
+  -- Purge removes notes trashed more than 30 days ago, keeps younger trash and live notes.
+  UPDATE notes SET deleted_at = now() - interval '31 days' WHERE id = v_trashed;
+  UPDATE notes SET deleted_at = now() - interval '29 days' WHERE owner_id = v_alice AND slug = 'shared-rule';
+  ASSERT cortex_purge_trash() = 1, 'purge must delete exactly the expired note';
+  ASSERT NOT EXISTS (SELECT 1 FROM notes WHERE id = v_trashed), 'expired trash must be purged';
+  ASSERT EXISTS (SELECT 1 FROM notes WHERE owner_id = v_alice AND slug = 'shared-rule'), 'young trash must stay';
 END $$;
 
 RESET ROLE;

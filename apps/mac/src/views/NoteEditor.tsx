@@ -1,4 +1,4 @@
-import { MAX_NOTE_BYTES, MAX_SUMMARY_CHARS, NoteTypeSchema, estimateTokens, utf8ByteLength, type NoteType } from "@cortex/core";
+import { MAX_NOTE_BYTES, MAX_SUMMARY_CHARS, NoteTypeSchema, estimateTokens, trashDaysLeft, utf8ByteLength, type NoteType } from "@cortex/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { Dropdown } from "../components/Dropdown.tsx";
 import { TagInput } from "../components/TagInput.tsx";
@@ -18,7 +18,7 @@ import { pendingDeliveryHint } from "../lib/promotion.ts";
 import { extractWikilinks, resolveWikilinks, wikilinkInserts } from "../lib/wikilinks.ts";
 import { useClient, useUserId } from "../state/app.tsx";
 import { noteOpenMode, notesInspector, notesList, savedUiStyle } from "../state/uiStyle.ts";
-import { noteHref } from "../state/route.ts";
+import { navigate, noteHref } from "../state/route.ts";
 import { clearDraft, loadDraft, saveDraft, type NoteDraft } from "../lib/drafts.ts";
 import { outline } from "../lib/outline.ts";
 import { setPinned, usePinnedIds } from "../lib/pins.ts";
@@ -63,10 +63,11 @@ function isDirty(note: NoteRow, fields: Fields): boolean {
 
 type Layout = "edit" | "preview";
 
-export function NoteEditor({ noteId, promote }: { noteId: string; promote: boolean }) {
+/** `backHref`: the list this note was opened from; Delete returns there. */
+export function NoteEditor({ noteId, promote, backHref }: { noteId: string; promote: boolean; backHref: string }) {
   const client = useClient();
   const userId = useUserId();
-  const { index, projects, projectName, addProject, notesVersion, reload } = useWorkspace();
+  const { index, projects, projectName, addProject, notesVersion, reload, trashNote, setNoteTrashed } = useWorkspace();
   const [detail, setDetail] = useState<NoteDetail | null>(null);
   const [fields, setFields] = useState<Fields | null>(null);
   // Desk opens notes as a document to read; Console opens straight into the Markdown source.
@@ -130,6 +131,26 @@ export function NoteEditor({ noteId, promote }: { noteId: string; promote: boole
   }, [load, notesVersion]);
 
   const targets = useMemo(() => index.map(({ id, slug, title, project_key }) => ({ id, slug, title, project_key })), [index]);
+
+  const trash = async () => {
+    setBusy("trash");
+    setError(null);
+    try {
+      await trashNote(noteId);
+      navigate(backHref);
+    } catch (e) {
+      setError(errorMessage(e));
+      setBusy(null);
+    }
+  };
+
+  const restore = async () => {
+    try {
+      await setNoteTrashed(noteId, false);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
 
   const persist = async (base: { id: string; version: number }, patch: NotePatch, label: string) => {
     setBusy(label);
@@ -263,6 +284,9 @@ export function NoteEditor({ noteId, promote }: { noteId: string; promote: boole
         >
           <Icon name="archive" />
         </button>
+        <button type="button" className="icon-btn" title="Move to Trash" aria-label="Move to Trash" disabled={busy !== null || note.deleted_at !== null} onClick={() => void trash()}>
+          <Icon name="trash" />
+        </button>
         <button type="button" className="icon-btn" title={inspector === "open" ? "Hide details" : "Show details"} aria-pressed={inspector === "open"} onClick={() => notesInspector.set(inspector === "open" ? "closed" : "open")}>
           <Icon name="info" />
         </button>
@@ -273,6 +297,12 @@ export function NoteEditor({ noteId, promote }: { noteId: string; promote: boole
 
       <div className={`note-layout${inspector === "open" ? " with-inspector" : ""}`}>
         <div className="note-doc">
+          {note.deleted_at !== null && (
+            <div className="banner warn row between">
+              <span>In Trash — deleted for good in {plural(trashDaysLeft(note.deleted_at), "day")}.</span>
+              <Button onClick={() => void restore()}>Restore</Button>
+            </div>
+          )}
           {conflict !== undefined && (
             <div className="banner warn row between">
               <span>{conflict ? `This note was changed elsewhere (version ${conflict.version}).` : "This note was deleted elsewhere."}</span>

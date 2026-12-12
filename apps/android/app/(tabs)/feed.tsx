@@ -10,10 +10,11 @@ import { AddProjectModal } from "../../src/components/ProjectPicker";
 import { ProjectFilter, TypeFilter } from "../../src/components/ProjectFilter";
 import { Chip, Empty, ErrorText, Icon, IconButton, OptionRow, Sheet, type IconName } from "../../src/components/ui";
 import { cardStatusLabel, groupNotes, plural, promotionLabel, relativeTime, reuseOutcomeLabel, type NoteGroup } from "../../src/labels";
-import { cacheFeedNotes, searchCachedNotes } from "../../src/lib/db";
+import { cacheFeedNotes, searchCachedNotes, uncacheNotes } from "../../src/lib/db";
 import {
   createNote,
   fetchFeed,
+  fetchTrash,
   isOnBoard,
   NO_PROJECT_FILTER,
   type FeedFilter,
@@ -73,6 +74,7 @@ export default function FeedScreen() {
   const [editingProject, setEditingProject] = useState<ProjectRow | null>(null);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [trashCount, setTrashCount] = useState(0);
   const requestId = useRef(0);
   // "No project" asks the server for everything and narrows below.
   const serverProject = project === NO_PROJECT_FILTER ? null : project;
@@ -93,8 +95,12 @@ export default function FeedScreen() {
       let fromCache = false;
       try {
         if (!online) throw new Error("offline");
-        rows = await fetchFeed(client, filter);
+        let trash: Awaited<ReturnType<typeof fetchTrash>>;
+        [rows, trash] = await Promise.all([fetchFeed(client, filter), fetchTrash(client)]);
         void cacheFeedNotes(rows);
+        // Notes trashed on any device leave the offline cache too.
+        void uncacheNotes(trash.map((note) => note.id));
+        setTrashCount(trash.length);
       } catch {
         rows = await searchCachedNotes(filter);
         fromCache = true;
@@ -211,6 +217,7 @@ export default function FeedScreen() {
             onPress={() => setLifecycle((current) => (current === lens.value ? null : lens.value))}
           />
         ))}
+        <Chip label={trashCount > 0 ? `Trash ${trashCount}` : "Trash"} icon="trash-2" onPress={() => router.push("/trash")} />
       </HorizontalScroll>
       {offline ? (
         <View style={styles.offline}>

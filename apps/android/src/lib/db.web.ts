@@ -62,6 +62,10 @@ export async function cacheNoteDetail(detail: NoteDetail): Promise<void> {
   });
 }
 
+export async function uncacheNotes(ids: readonly string[]): Promise<void> {
+  for (const id of ids) notes.delete(id);
+}
+
 export async function getCachedNote(id: string): Promise<NoteDetail | null> {
   return cacheUser ? (notes.get(id)?.detail ?? null) : null;
 }
