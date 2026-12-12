@@ -2,7 +2,7 @@ import type { NoteIndexRow } from "./notes.ts";
 
 export interface ProjectActivity<P> {
   project: P;
-  /** Live (non-archived) notes in the project. */
+  /** Live (non-archived, non-done) notes in the project. */
   notes: number;
   /** Newest `updated_at` among those notes; `null` = no notes yet. */
   lastActive: string | null;
@@ -16,7 +16,7 @@ type IndexRow = Pick<NoteIndexRow, "id" | "title" | "project_key" | "status" | "
 export function rankProjects<P extends { key: string }>(projects: readonly P[], index: readonly IndexRow[], name: (key: string) => string): ProjectActivity<P>[] {
   const byProject = new Map<string, IndexRow[]>();
   for (const note of index) {
-    if (note.status === "archived" || note.project_key === null) continue;
+    if (note.status === "archived" || note.status === "done" || note.project_key === null) continue;
     const list = byProject.get(note.project_key);
     if (list) list.push(note);
     else byProject.set(note.project_key, [note]);

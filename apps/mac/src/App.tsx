@@ -122,7 +122,7 @@ const SIDEBAR_TOP = 10;
 function useSidebarProjects(activeProject: string | null | undefined) {
   const { projects, projectName, index } = useWorkspace();
   const ranked = useMemo(() => rankProjects(projects, index, projectName), [projects, index, projectName]);
-  const total = useMemo(() => index.filter((note) => note.status !== "archived").length, [index]);
+  const total = useMemo(() => index.filter((note) => note.status !== "archived" && note.status !== "done").length, [index]);
   const open = sidebarProjects.use() === "open";
   const top = ranked.slice(0, SIDEBAR_TOP);
   const active = ranked.find((r) => r.project.key === activeProject);

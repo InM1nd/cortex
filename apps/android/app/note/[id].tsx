@@ -8,11 +8,16 @@ import { ProjectGlyph } from "../../src/components/ProjectGlyph";
 import { Badge, Button, Card, Empty, ErrorText, Field, Icon, PropertyRow, PropertyTable, Sheet, TagList } from "../../src/components/ui";
 import {
   attachmentStatusLabel,
+  cardStatusLabel,
   formatBytes,
+  formatDateTime,
   linkGroupLabel,
+  noteStatusLabel,
   noteTypeLabel,
   promotionLabel,
   relativeTime,
+  reuseOutcomeLabel,
+  type Tone,
 } from "../../src/labels";
 import { parseTags } from "../../src/lib/accept";
 import { cacheNoteDetail, getCachedNote } from "../../src/lib/db";
@@ -27,7 +32,7 @@ import {
   type NoteRow,
 } from "../../src/lib/notes";
 import { errorMessage } from "../../src/lib/outboxSync";
-import type { PromotionTargets } from "../../src/lib/promotion";
+import { isEnvironmentOffline, pendingDeliveryHint, type PromotionTargets } from "../../src/lib/promotion";
 import { useApp, useClient } from "../../src/state/app";
 import { useWorkspace } from "../../src/state/workspace";
 import { makeStyles, useTheme } from "../../src/state/uiStyle";
@@ -114,7 +119,15 @@ export default function NoteScreen() {
   }
   const { note } = detail;
   const archived = note.status === "archived";
+  const done = note.status === "done";
   const latestPromotion = detail.promotions[0];
+  const outcome = reuseOutcomeLabel(note);
+  const implementedBy = detail.links.filter((link) => link.kind === "implements" && link.direction === "in");
+  const pendingHint = latestPromotion ? pendingDeliveryHint(latestPromotion, detail.environments ?? [], formatDateTime) : null;
+  const delivery: { text: string; tone: Tone }[] = [];
+  if (latestPromotion?.error) delivery.push({ text: `Board delivery failed: ${latestPromotion.error}`, tone: "danger" });
+  if (latestPromotion?.card_status === "cancelled") delivery.push({ text: "Cancelled on board. The note keeps its status.", tone: "danger" });
+  if (pendingHint) delivery.push({ text: pendingHint, tone: "warning" });
   const source = [note.source.repo_key, note.source.path, note.source.symbol, note.source.commit?.slice(0, 10)].filter(Boolean);
 
   return (
@@ -145,6 +158,16 @@ export default function NoteScreen() {
           </View>
         ) : null}
         {error ? <ErrorText>{error}</ErrorText> : null}
+        {delivery.map((item) => (
+          <View
+            key={item.text}
+            accessibilityRole={item.tone === "danger" ? "alert" : undefined}
+            style={[styles.alert, { backgroundColor: item.tone === "danger" ? colors.dangerSurface : colors.warningSurface }]}
+          >
+            <Icon name="layers" size={14} color={toneColor(colors, item.tone)} />
+            <Text style={[styles.alertText, { color: toneColor(colors, item.tone) }]}>{item.text}</Text>
+          </View>
+        ))}
 
         {editing ? (
           <EditForm note={note} busy={busy} onCancel={() => setEditing(false)} onSave={(patch) => void save(patch)} />
@@ -156,6 +179,32 @@ export default function NoteScreen() {
               </Text>
               {note.summary ? <Text style={styles.summary}>{note.summary}</Text> : null}
             </View>
+            {outcome ? (
+              <View style={styles.lifecycle}>
+                <View style={styles.lifecycleHead}>
+                  <Badge label={outcome.text} color={toneColor(colors, outcome.tone)} />
+                  <View style={styles.flex} />
+                  {done ? <Button label="Mark active" size="sm" disabled={cached} busy={busy} onPress={() => void save({ status: "active" })} /> : null}
+                </View>
+                {note.reuse_status === "proven" && implementedBy.length > 0 ? (
+                  <View style={{ gap: 2 }}>
+                    <Text style={styles.itemMeta}>Implemented by</Text>
+                    {implementedBy.map((link) => (
+                      <Pressable
+                        key={link.id}
+                        accessibilityRole="link"
+                        onPress={() => router.push({ pathname: "/note/[id]", params: { id: link.id } })}
+                      >
+                        <Text style={styles.link} numberOfLines={2}>
+                          {link.title}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                ) : null}
+                {done ? <Text style={styles.itemMeta}>Hidden from the live feed; kept as project history.</Text> : null}
+              </View>
+            ) : null}
             <PropertyTable>
               <PropertyRow label="type">{noteTypeLabel[note.type]}</PropertyRow>
               <PropertyRow label="project">
@@ -170,11 +219,11 @@ export default function NoteScreen() {
                   ~{note.token_estimate} tok · v{note.version} · {relativeTime(note.updated_at)}
                 </Text>
               </PropertyRow>
-              {archived || note.stale ? (
+              {archived || done || note.stale ? (
                 <PropertyRow label="status">
                   {note.stale ? <Icon name="alert-triangle" size={12} color={colors.warning} /> : null}
                   <Text style={[styles.mono, styles.shrink, { color: note.stale ? colors.warning : colors.textMuted }]}>
-                    {[archived ? "archived" : null, note.stale ? "stale" : null].filter(Boolean).join(" · ")}
+                    {[archived || done ? noteStatusLabel[note.status].toLowerCase() : null, note.stale ? "stale" : null].filter(Boolean).join(" · ")}
                   </Text>
                 </PropertyRow>
               ) : null}
@@ -182,7 +231,7 @@ export default function NoteScreen() {
                 <PropertyRow label="board">
                   <Text style={[styles.mono, styles.shrink, { color: toneColor(colors, promotionLabel[latestPromotion.status].tone) }]}>
                     {promotionLabel[latestPromotion.status].text}
-                    {latestPromotion.card_status ? ` · ${latestPromotion.card_status}` : ""}
+                    {latestPromotion.card_status ? ` · ${cardStatusLabel(latestPromotion.card_status).text}` : ""}
                   </Text>
                 </PropertyRow>
               ) : null}
@@ -269,7 +318,7 @@ export default function NoteScreen() {
                   <View style={styles.itemHead}>
                     <Icon name="layers" size={14} color={labelColor} />
                     <Text style={styles.itemTitle} numberOfLines={1}>
-                      {promotion.card_status ? `Card · ${promotion.card_status}` : "Tandem card"}
+                      {promotion.card_status ? `Card · ${cardStatusLabel(promotion.card_status).text}` : "Tandem card"}
                     </Text>
                     <Badge label={label.text} color={labelColor} />
                   </View>
@@ -464,6 +513,9 @@ function PromoteModal({
                   {env.environment_key}
                   {env.last_seen ? ` · seen ${relativeTime(env.last_seen)}` : ""}
                 </Text>
+                {isEnvironmentOffline(env.last_seen) ? (
+                  <Text style={[styles.itemMeta, { color: colors.warning }]}>Offline · the card is created when Tandem is back</Text>
+                ) : null}
               </View>
               <Text style={[styles.itemMeta, { color: colors.text }]}>{busy === env.environment_key ? "…" : "send"}</Text>
               <Icon name="arrow-up-right" size={14} color={colors.text} />
@@ -517,4 +569,9 @@ const useStyles = makeStyles((colors, font) => ({
   targets: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface, overflow: "hidden" },
   target: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: space.md, minHeight: 52 },
   targetDivider: { borderTopWidth: 1, borderTopColor: colors.border },
+  alert: { flexDirection: "row", alignItems: "flex-start", gap: 8, borderRadius: radius.md, paddingHorizontal: space.md, paddingVertical: 10 },
+  alertText: { flex: 1, fontSize: 13, lineHeight: 18 },
+  lifecycle: { gap: 6, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface, padding: space.md },
+  lifecycleHead: { flexDirection: "row", alignItems: "center", gap: 8 },
+  link: { fontSize: 14, color: colors.accent },
 }));

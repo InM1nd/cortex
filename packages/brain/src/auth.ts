@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { validateServerUrl, type Database } from "@cortex/core";
 import { z } from "zod";
-import { configDir, fetchOnline, NETWORK_TIMEOUT_MS } from "./config.ts";
+import { configDir, fetchOnline, NETWORK_TIMEOUT_MS, OfflineError } from "./config.ts";
 
 export type CortexClient = SupabaseClient<Database>;
 
@@ -39,6 +39,9 @@ export interface AuthOptions {
   fetch?: typeof fetch;
   now?: () => number;
 }
+
+/** `EX_CONFIG`: the CLI exits with it when login is needed, so supervisors stop restarting it. */
+export const AUTH_EXIT_CODE = 78;
 
 export class NotLoggedInError extends Error {
   constructor(message = "not logged in: run `brain login`") {
@@ -185,6 +188,19 @@ function sessionFromTokens(url: string, anonKey: string, body: unknown, nowMs: n
   };
 }
 
+/** GoTrue errors after which the refresh token can never work again. */
+const TERMINAL_REFRESH_ERRORS = new Set(["refresh_token_not_found", "refresh_token_already_used", "invalid_grant", "session_not_found", "session_expired"]);
+
+function isTerminalRefreshError(status: number, body: string): boolean {
+  if (status !== 400 && status !== 401) return false;
+  try {
+    const parsed = JSON.parse(body) as { error_code?: unknown; error?: unknown };
+    return [parsed.error_code, parsed.error].some((code) => typeof code === "string" && TERMINAL_REFRESH_ERRORS.has(code));
+  } catch {
+    return false;
+  }
+}
+
 const isFresh = (session: Session, nowMs: number) => session.expiresAt * 1000 - nowMs > REFRESH_MARGIN_MS;
 
 /**
@@ -206,8 +222,11 @@ export async function refreshSession(options: AuthOptions = {}): Promise<Session
       body: JSON.stringify({ refresh_token: current.refreshToken }),
     });
     if (!response.ok) {
-      const detail = (await response.text()).slice(0, 200);
-      throw new NotLoggedInError(`session refresh failed (${response.status} ${detail}): run \`brain login\``);
+      const body = await response.text();
+      const message = `session refresh failed (${response.status} ${body.slice(0, 200)})`;
+      if (isTerminalRefreshError(response.status, body)) throw new NotLoggedInError(`${message}: run \`brain login\``);
+      // Rate limits, timeouts and server errors pass; the session stays and the next call retries.
+      throw new OfflineError(message);
     }
     const next = sessionFromTokens(current.url, current.anonKey, await response.json(), now());
     await writeSession(dir, next);

@@ -15,7 +15,7 @@ import type { GraphLinkInput } from "./graph.ts";
 import type { BatchStatusUpdate, HarvestDraft } from "./harvest.ts";
 import type { NotePatch, NoteWriteApi } from "./noteSave.ts";
 import { attachmentStoragePath, sha256Hex } from "./outbox.ts";
-import { promotionTargets, type PromotionTargets } from "./promotion.ts";
+import { promotionTargets, type EnvironmentRow, type PromotionTargets } from "./promotion.ts";
 import { defaultStore, readJson, type KeyValueStore } from "./storage.ts";
 import type { CortexClient } from "./supabase.ts";
 
@@ -36,7 +36,19 @@ export type LinkRow = GraphLinkInput;
 /** Lightweight row for lists, wikilink completion, the graph and offline search. */
 export type NoteIndexRow = Pick<
   Tables<"notes">,
-  "id" | "slug" | "title" | "summary" | "project_key" | "type" | "status" | "origin" | "tags" | "stale" | "token_estimate" | "updated_at"
+  | "id"
+  | "slug"
+  | "title"
+  | "summary"
+  | "project_key"
+  | "type"
+  | "status"
+  | "reuse_status"
+  | "origin"
+  | "tags"
+  | "stale"
+  | "token_estimate"
+  | "updated_at"
 > & {
   /** `source->>repo_key`: the repo a harvested note came from (a Shared note's home project). Absent in caches from older builds. */
   origin_repo?: string | null;
@@ -48,6 +60,8 @@ export interface NoteDetail {
   links: { id: string; title: string; kind: string; direction: "out" | "in" }[];
   outgoing: LinkRow[];
   promotions: PromotionRow[];
+  /** Tandem environments, for "waiting for an offline connector" hints on pending promotions. */
+  environments: EnvironmentRow[];
 }
 
 export interface NoteFilter {
@@ -56,11 +70,16 @@ export interface NoteFilter {
   project: string | null;
   type: NoteType | null;
   includeArchived: boolean;
+  /** A lens over finished work; unset is the live feed, which hides done notes. */
+  lifecycle?: NoteLifecycle | null;
 }
 
+/** done: completed notes (project history) · proven: reusable artifacts · review: done, reuse not yet assessed. */
+export type NoteLifecycle = "done" | "proven" | "review";
+
 const NOTE_COLUMNS =
-  "id, owner_id, project_key, slug, type, title, summary, body_md, tags, status, origin, capture_id, source, stale, dedupe_key, content_hash, token_estimate, version, created_at, updated_at";
-const INDEX_COLUMNS = "id, slug, title, summary, project_key, type, status, origin, tags, stale, token_estimate, updated_at, origin_repo:source->>repo_key";
+  "id, owner_id, project_key, slug, type, title, summary, body_md, tags, status, reuse_status, origin, capture_id, source, stale, dedupe_key, content_hash, token_estimate, version, created_at, updated_at";
+const INDEX_COLUMNS = "id, slug, title, summary, project_key, type, status, reuse_status, origin, tags, stale, token_estimate, updated_at, origin_repo:source->>repo_key";
 const CAPTURE_COLUMNS = "id, kind, source, raw_text, transcript, status, proposal, error, retry_count, created_at";
 export const OPEN_CAPTURE_STATUSES: CaptureStatus[] = ["queued", "transcribing", "triaging", "proposed", "failed"];
 const LIVE_STATUSES: NoteStatus[] = ["inbox", "proposed", "draft", "active"];
@@ -100,8 +119,29 @@ export async function fetchNoteIndex(client: CortexClient, store: KeyValueStore 
   }
 }
 
+export const isProven = (note: Pick<NoteIndexRow, "tags" | "reuse_status">): boolean =>
+  note.reuse_status === "proven" || note.tags.includes("proven");
+export const needsReuseReview = (note: Pick<NoteIndexRow, "status" | "reuse_status">): boolean =>
+  note.status === "done" && note.reuse_status === "unassessed";
+
+/** Done notes stay out of the live feed (like archived ones) and show only under a lifecycle lens. */
+export function matchesLifecycle(note: Pick<NoteIndexRow, "status" | "tags" | "reuse_status">, lifecycle: NoteLifecycle | null | undefined): boolean {
+  if (lifecycle === "done") return note.status === "done";
+  if (lifecycle === "review") return needsReuseReview(note);
+  if (lifecycle === "proven") return isProven(note);
+  return note.status !== "done";
+}
+
+/** Statuses the server search should return for a filter. */
+export function filterStatuses(filter: Pick<NoteFilter, "includeArchived" | "lifecycle">): NoteStatus[] {
+  if (filter.lifecycle === "done" || filter.lifecycle === "review") return ["done"];
+  const live: NoteStatus[] = filter.lifecycle === "proven" ? [...LIVE_STATUSES, "done"] : LIVE_STATUSES;
+  return filter.includeArchived ? [...live, "archived"] : live;
+}
+
 export function matchesNoteFilter(note: NoteIndexRow, filter: Omit<NoteFilter, "query">): boolean {
   if (!filter.includeArchived && note.status === "archived") return false;
+  if (!matchesLifecycle(note, filter.lifecycle)) return false;
   if (filter.project !== null && note.project_key !== filter.project) return false;
   if (filter.type !== null && note.type !== filter.type) return false;
   return true;
@@ -128,7 +168,7 @@ export async function searchNoteIds(client: CortexClient, filter: NoteFilter): P
       project_key: filter.project,
       include_shared: filter.project === null || filter.project === SHARED_PROJECT_KEY,
       types: filter.type ? [filter.type] : undefined,
-      statuses: filter.includeArchived ? [...LIVE_STATUSES, "archived"] : LIVE_STATUSES,
+      statuses: filterStatuses(filter),
       limit: 50,
     },
   });
@@ -147,7 +187,7 @@ export async function fetchNote(client: CortexClient, id: string): Promise<NoteR
 }
 
 export async function fetchNoteDetail(client: CortexClient, id: string): Promise<NoteDetail> {
-  const [note, attachments, links, promotions] = await Promise.all([
+  const [note, attachments, links, promotions, environments] = await Promise.all([
     client.from("notes").select(NOTE_COLUMNS).eq("id", id).single(),
     client.from("attachments").select("id, filename, mime, bytes, summary, status, storage_path, error").eq("note_id", id).order("created_at"),
     client.from("links").select("from_id, to_id, kind").or(`from_id.eq.${id},to_id.eq.${id}`),
@@ -156,6 +196,7 @@ export async function fetchNoteDetail(client: CortexClient, id: string): Promise
       .select("id, environment_key, status, card_status, error, created_at")
       .eq("note_id", id)
       .order("created_at", { ascending: false }),
+    client.from("tandem_environments").select("environment_key, label, last_seen"),
   ]);
   const linkRows = check(links);
   const otherIds = [...new Set(linkRows.map((link) => (link.from_id === id ? link.to_id : link.from_id)))];
@@ -167,6 +208,7 @@ export async function fetchNoteDetail(client: CortexClient, id: string): Promise
     note: check(note),
     attachments: check(attachments),
     promotions: check(promotions),
+    environments: check(environments),
     outgoing: linkRows.filter((link) => link.from_id === id),
     links: linkRows.flatMap((link) => {
       const out = link.from_id === id;

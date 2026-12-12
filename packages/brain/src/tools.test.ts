@@ -70,6 +70,7 @@ describe("brain_search", () => {
       makeNote({ slug: "outbox", title: "Outbox pattern", project_key: "_shared", summary: "Retry queue", stale: true }),
       makeNote({ slug: "elsewhere", title: "Retry elsewhere", project_key: "github.com/x/y" }),
       makeNote({ slug: "gone", title: "Retry archived", project_key: APP, status: "archived" }),
+      makeNote({ slug: "finished", title: "Retry finished", project_key: APP, status: "done", reuse_status: "proven" }),
     ];
     const projects = [
       { key: "_shared", aliases: [], title: "Shared" },
@@ -88,6 +89,7 @@ describe("brain_search", () => {
     const all = out(await callTool(ctx, "brain_search", { query: "retry", project: "*" }));
     expect(all).toContain("Retry elsewhere");
     expect(all).not.toContain("Retry archived");
+    expect(all).not.toContain("Retry finished");
   });
 });
 
@@ -217,6 +219,88 @@ describe("brain_save", () => {
     const result = await callTool(ctx, "brain_save", { raw_text: "x", file_path: "/nonexistent/file.pdf" });
     expect(result.isError).toBe(true);
     expect(store.captures).toHaveLength(0);
+  });
+
+  describe("reuse", () => {
+    const artifact = { title: "Retry helper", summary: "Backoff with jitter", body_md: "Use `retry()`.", type: "snippet" };
+
+    it('reuse:"proven" saves a _shared draft tagged proven, links it to the task and marks the task', async () => {
+      const task = makeNote({ slug: "ship-retry", project_key: APP, status: "done", reuse_status: "unassessed" });
+      store.notes.push(task);
+      const result = out(await callTool(ctx, "brain_save", { ...artifact, tags: ["network", "proven"], reuse: "proven", derived_from: task.id }));
+      const saved = store.notes.find((n) => n.slug === "retry-helper");
+      expect(saved).toMatchObject({ status: "draft", project_key: "_shared", tags: ["network", "proven"], origin: "harvest" });
+      expect(store.links).toEqual([
+        {
+          from_id: saved?.id,
+          to_id: task.id,
+          kind: "implements",
+          created_by: "agent",
+          confirmed: true,
+          reason: "Reusable artifact from completed task",
+        },
+      ]);
+      expect(task.reuse_status).toBe("proven");
+      expect(result.split("\n")).toEqual([
+        `saved draft ${saved?.id} · _shared · retry-helper`,
+        `linked ${saved?.id} implements ${task.id}`,
+        `marked ${task.id} reuse=proven`,
+      ]);
+
+      // Re-saving by dedupe_key updates the same note and keeps a single link.
+      await callTool(ctx, "brain_save", { ...artifact, dedupe_key: "k", reuse: "proven", derived_from: task.id });
+      await callTool(ctx, "brain_save", { ...artifact, dedupe_key: "k", reuse: "proven", derived_from: task.id });
+      expect(store.links.filter((l) => l.from_id === store.notes.find((n) => n.dedupe_key === "k")?.id)).toHaveLength(1);
+    });
+
+    it('reuse:"proven" keeps an explicit project and adds the proven tag', async () => {
+      store.projects.push({ key: APP, aliases: [] });
+      await callTool(ctx, "brain_save", { ...artifact, project: APP, reuse: "proven" });
+      expect(store.notes[0]).toMatchObject({ project_key: APP, tags: ["proven"], status: "draft" });
+      expect(store.links).toHaveLength(0);
+    });
+
+    it('reuse:"none" only marks the task, without a note or capture', async () => {
+      const task = makeNote({ slug: "one-off", status: "done", reuse_status: "unassessed" });
+      store.notes.push(task);
+      expect(out(await callTool(ctx, "brain_save", { reuse: "none", derived_from: task.id }))).toBe(`marked ${task.id} reuse=none`);
+      expect(task.reuse_status).toBe("none");
+      expect(store.notes).toHaveLength(1);
+      expect(store.captures).toHaveLength(0);
+      expect(store.links).toHaveLength(0);
+    });
+
+    it("derived_from without reuse links the new note but leaves reuse_status alone", async () => {
+      store.projects.push({ key: APP, aliases: [] });
+      const task = makeNote({ slug: "task", project_key: APP, status: "done", reuse_status: "unassessed" });
+      store.notes.push(task);
+      await callTool(ctx, "brain_save", { ...artifact, derived_from: task.id });
+      expect(store.links).toMatchObject([{ to_id: task.id, kind: "implements" }]);
+      expect(task.reuse_status).toBe("unassessed");
+    });
+
+    it("rejects bad reuse arguments before writing anything", async () => {
+      const missing = "dddddddd-0000-4000-8000-000000000000";
+      const cases = [
+        [{ reuse: "none" }, "requires derived_from"],
+        [{ reuse: "none", derived_from: "not-a-uuid" }, "derived_from"],
+        [{ reuse: "none", derived_from: missing }, `derived_from note ${missing} not found`],
+        [{ reuse: "proven", title: "T" }, "requires title + body_md"],
+        [{ reuse: "proven", raw_text: "x", title: "T", body_md: "b" }, "requires title + body_md"],
+        [{ ...artifact, reuse: "proven", derived_from: missing }, "not found"],
+        [{ raw_text: "x", derived_from: missing }, "derived_from requires title + body_md"],
+        [{ reuse: "maybe", derived_from: missing }, "reuse"],
+      ] as const;
+      for (const [args, message] of cases) {
+        const result = await callTool(ctx, "brain_save", args);
+        expect(result.isError, JSON.stringify(args)).toBe(true);
+        expect(out(result)).toContain(message);
+      }
+      expect(store.notes).toHaveLength(0);
+      expect(store.captures).toHaveLength(0);
+      expect(store.updates).toHaveLength(0);
+      expect(store.links).toHaveLength(0);
+    });
   });
 
   it("reports offline saves as errors", async () => {

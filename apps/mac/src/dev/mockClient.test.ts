@@ -24,8 +24,9 @@ describe("dev mock client", () => {
     expect(index.length).toBeGreaterThan(15);
     // `origin_repo:source->>repo_key`: a Shared note knows the project it was harvested from.
     expect(index.find((n) => n.slug === "exponential-backoff-with-jitter")).toMatchObject({ project_key: "_shared", origin_repo: "github.com/inm1nd/jobber" });
-    expect(await countHarvestDrafts(client)).toBe(6);
-    expect((await fetchHarvestDrafts(client)).length).toBe(6);
+    // Six harvest drafts plus one proven artifact from a done task.
+    expect(await countHarvestDrafts(client)).toBe(7);
+    expect((await fetchHarvestDrafts(client)).length).toBe(7);
     expect((await fetchOpenCaptures(client)).map((c) => c.status)).toContain("proposed");
     expect((await listLinks(client)).length).toBeGreaterThan(10);
     expect(await fetchSettings(client)).toMatchObject({ triage_effort: "medium" });

@@ -13,6 +13,7 @@ Deno.test("parity: constants and enums match @cortex/core", () => {
   assertEquals(shared.EMBEDDING_DIMENSIONS, core.EMBEDDING_DIMENSIONS);
   assertEquals(shared.NoteTypeSchema.options, core.NoteTypeSchema.options);
   assertEquals(shared.NoteStatusSchema.options, core.NoteStatusSchema.options);
+  assertEquals(shared.NoteReuseStatusSchema.options, core.NoteReuseStatusSchema.options);
   assertEquals(shared.CaptureStatusSchema.options, core.CaptureStatusSchema.options);
   assertEquals(shared.CaptureSourceSchema.options, core.CaptureSourceSchema.options);
   assertEquals(shared.LinkKindSchema.options, core.LinkKindSchema.options);

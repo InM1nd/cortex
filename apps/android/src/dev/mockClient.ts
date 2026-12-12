@@ -134,7 +134,7 @@ export class MockBackend {
   private runPromotion(id: string): void {
     this.later(1200, () => this.patch("promotions", id, { status: "claimed", claimed_at: new Date().toISOString() }));
     this.later(2600, () =>
-      this.patch("promotions", id, { status: "created", card_status: "todo", completed_at: new Date().toISOString() }),
+      this.patch("promotions", id, { status: "created", card_status: "backlog", completed_at: new Date().toISOString() }),
     );
   }
 }
@@ -392,6 +392,7 @@ function withDefaults(table: string, input: Row, now: string): Row {
         ...base,
         id,
         status: "active",
+        reuse_status: null,
         origin: "manual",
         source: {},
         stale: false,

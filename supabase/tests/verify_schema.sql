@@ -1,4 +1,5 @@
--- Schema contract checks for 0001_init.sql, 0002_user_defaults.sql and 0003_security_hardening.sql. Run as the database owner (postgres):
+-- Schema contract checks for 0001_init.sql, 0002_user_defaults.sql, 0003_security_hardening.sql and
+-- 0007_done_and_reuse.sql. Run as the database owner (postgres):
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/verify_schema.sql
 -- Everything runs in one transaction and is rolled back. Any failed check raises and aborts.
 
@@ -244,6 +245,52 @@ BEGIN
 
   UPDATE notes SET version = 99, tags = ARRAY['x'] WHERE id = v_id;
   ASSERT (SELECT version FROM notes WHERE id = v_id) = 3, 'callers cannot set version directly';
+
+  UPDATE notes SET reuse_status = 'none' WHERE id = v_id;
+  ASSERT (SELECT version FROM notes WHERE id = v_id) = 4, 'reuse_status change must bump version';
+  UPDATE notes SET reuse_status = NULL WHERE id = v_id;
+  BEGIN
+    UPDATE notes SET reuse_status = 'maybe' WHERE id = v_id;
+    RAISE EXCEPTION 'invalid reuse_status must fail';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+END $$;
+
+-- ---------------------------------------------------------------- done lifecycle (0007)
+DO $$
+DECLARE
+  v_id uuid;
+  v_promo uuid;
+BEGIN
+  INSERT INTO tandem_environments (environment_key, label) VALUES ('verify-env', 'Verify env');
+  INSERT INTO notes (project_key, slug, type, title, status)
+  VALUES ('cortex', 'done-task', 'task', 'Ship the done lifecycle', 'active') RETURNING id INTO v_id;
+  INSERT INTO promotions (note_id, environment_key, project_key, status, card_status)
+  VALUES (v_id, 'verify-env', 'cortex', 'created', 'inProgress') RETURNING id INTO v_promo;
+  ASSERT (SELECT status = 'active' AND reuse_status IS NULL FROM notes WHERE id = v_id),
+    'an open card must not touch the note';
+
+  UPDATE promotions SET card_status = 'cancelled' WHERE id = v_promo;
+  ASSERT (SELECT status FROM notes WHERE id = v_id) = 'active', 'a cancelled card must not change note status';
+
+  UPDATE promotions SET card_status = 'completed' WHERE id = v_promo;
+  ASSERT (SELECT status = 'done' AND reuse_status = 'unassessed' FROM notes WHERE id = v_id),
+    'a completed card must mark the note done / unassessed';
+
+  UPDATE notes SET reuse_status = 'proven' WHERE id = v_id;
+  UPDATE promotions SET card_status = 'done' WHERE id = v_promo;
+  ASSERT (SELECT reuse_status FROM notes WHERE id = v_id) = 'proven', 'a re-finished card must keep reuse_status';
+
+  UPDATE notes SET status = 'archived', reuse_status = NULL WHERE id = v_id;
+  UPDATE promotions SET card_status = 'completed' WHERE id = v_promo;
+  ASSERT (SELECT status = 'archived' AND reuse_status IS NULL FROM notes WHERE id = v_id),
+    'a finished card must not revive an archived note';
+
+  UPDATE notes SET status = 'done' WHERE id = v_id;
+  ASSERT NOT EXISTS (SELECT 1 FROM search_notes('lifecycle', NULL, 'cortex') WHERE id = v_id),
+    'search_notes must skip done notes by default';
+  ASSERT EXISTS (SELECT 1 FROM search_notes('lifecycle', NULL, 'cortex', true, NULL, ARRAY['done']) WHERE id = v_id),
+    'search_notes must return done notes when asked';
 END $$;
 
 -- ---------------------------------------------------------------- captures, links, settings, FKs

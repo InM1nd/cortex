@@ -57,7 +57,7 @@ export const TOOL_DEFINITIONS: Tool[] = [
   {
     name: "brain_save",
     description:
-      "Save to Cortex. raw_text: inbox capture for triage. title+summary(<=160 chars)+body_md(<=6000 bytes): draft note, upserted by dedupe_key. file_path: attach file <=25MB.",
+      'Save to Cortex. raw_text: inbox capture for triage. title+summary(<=160 chars)+body_md(<=6000 bytes): draft note, upserted by dedupe_key. file_path: attach file <=25MB. Done task: reuse:"proven"+derived_from(task id)+title+body_md saves a reusable draft (default _shared) linked to it; reuse:"none"+derived_from marks no reuse.',
     inputSchema: {
       type: "object",
       properties: {
@@ -80,6 +80,8 @@ export const TOOL_DEFINITIONS: Tool[] = [
         },
         dedupe_key: { type: "string" },
         file_path: { type: "string" },
+        derived_from: { type: "string" },
+        reuse: { type: "string", enum: ["proven", "none"] },
       },
     },
   },
@@ -243,6 +245,9 @@ const SaveArgs = z.object({
   source: NoteSourceSchema.optional(),
   dedupe_key: z.string().min(1).max(500).optional(),
   file_path: z.string().min(1).optional(),
+  /** The (done) note this save comes from; gets an inbound `implements` link and its reuse_status. */
+  derived_from: z.uuid().optional(),
+  reuse: z.enum(["proven", "none"]).optional(),
 });
 type SaveArgs = z.infer<typeof SaveArgs>;
 
@@ -395,7 +400,8 @@ async function saveNote(ctx: ToolContext, store: BrainStore, args: SaveArgs & { 
     tags: args.tags ?? [],
     source: args.source ?? {},
   };
-  const origin = args.dedupe_key?.startsWith("harvest:") ? "harvest" : "agent";
+  // Proven artifacts are harvested from finished work: origin harvest puts them in Cortex Drafts review.
+  const origin = args.dedupe_key?.startsWith("harvest:") || args.reuse === "proven" ? "harvest" : "agent";
   const where = projectKey ?? "unassigned";
 
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -437,16 +443,57 @@ async function saveNote(ctx: ToolContext, store: BrainStore, args: SaveArgs & { 
   throw new Error("could not save note: repeated unique conflicts");
 }
 
+async function requireNote(store: BrainStore, id: string): Promise<void> {
+  if ((await store.getNotes([id])).length === 0) throw new UserError(`derived_from note ${id} not found`);
+}
+
 export async function brainSave(ctx: ToolContext, input: unknown): Promise<ToolResult> {
   const args = SaveArgs.parse(input);
   const uuid = ctx.uuid ?? randomUUID;
+  // A title without raw_text saves a note; anything else is an inbox capture.
+  const title = args.raw_text === undefined ? args.title : undefined;
+  const isNote = title !== undefined;
+  if (args.reuse === "none" && !args.derived_from) throw new UserError('reuse:"none" requires derived_from');
+  if (args.reuse === "proven" && (!isNote || args.body_md === undefined)) {
+    throw new UserError('reuse:"proven" requires title + body_md');
+  }
+  if (args.derived_from && args.reuse !== "none" && !isNote) throw new UserError("derived_from requires title + body_md");
   const file = args.file_path ? await readLocalFile(ctx.cwd, args.file_path) : null;
   const store = await ctx.store();
   const lines: string[] = [];
 
-  if (args.title !== undefined && args.raw_text === undefined) {
-    const { id, message } = await saveNote(ctx, store, { ...args, title: args.title });
+  if (args.reuse === "none" && args.derived_from) {
+    await requireNote(store, args.derived_from);
+    await store.updateNote(args.derived_from, { reuse_status: "none" });
+    return text(`marked ${args.derived_from} reuse=none`);
+  }
+
+  if (title !== undefined) {
+    if (args.derived_from) await requireNote(store, args.derived_from);
+    const proven = args.reuse === "proven";
+    const { id, message } = await saveNote(ctx, store, {
+      ...args,
+      title,
+      ...(proven
+        ? { project: args.project ?? SHARED_PROJECT_KEY, tags: [...new Set([...(args.tags ?? []), "proven"])] }
+        : {}),
+    });
     lines.push(message);
+    if (args.derived_from && args.derived_from !== id) {
+      await store.upsertLink({
+        from_id: id,
+        to_id: args.derived_from,
+        kind: "implements",
+        created_by: "agent",
+        confirmed: true,
+        reason: "Reusable artifact from completed task",
+      });
+      lines.push(`linked ${id} implements ${args.derived_from}`);
+      if (proven) {
+        await store.updateNote(args.derived_from, { reuse_status: "proven" });
+        lines.push(`marked ${args.derived_from} reuse=proven`);
+      }
+    }
     if (file) lines.push(await attach(store, file, { note_id: id }, uuid));
   } else {
     const raw = (args.raw_text ?? args.body_md ?? args.summary ?? "").trim() || (file ? `Attached file: ${file.filename}` : "");

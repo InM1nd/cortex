@@ -8,12 +8,13 @@ import { ProjectSelect } from "../components/ProjectSelect.tsx";
 import { PromoteModal } from "../components/PromoteModal.tsx";
 import { Icon } from "../components/icons.tsx";
 import { Button, Counter, ErrorText, LineField } from "../components/ui.tsx";
-import { attachmentStatusLabel, formatBytes, formatDate, linkGroupLabel, noteTypeLabel, plural, projectColor, promotionLabel, timeAgo } from "../labels.ts";
+import { attachmentStatusLabel, cardStatusLabel, formatBytes, formatDate, linkGroupLabel, noteTypeLabel, plural, projectColor, promotionLabel, reuseOutcomeLabel, timeAgo, type Tone } from "../labels.ts";
 import { parseTags } from "../lib/accept.ts";
 import { readFiles } from "../lib/files.ts";
 import { saveNoteVersioned, type NotePatch } from "../lib/noteSave.ts";
 import { attachmentUrl, fetchNoteDetail, insertLinks, noteWriteApi, uploadNoteAttachment, type NoteDetail, type NoteRow } from "../lib/notes.ts";
 import { errorMessage } from "../lib/outbox.ts";
+import { pendingDeliveryHint } from "../lib/promotion.ts";
 import { extractWikilinks, resolveWikilinks, wikilinkInserts } from "../lib/wikilinks.ts";
 import { useClient, useUserId } from "../state/app.tsx";
 import { noteOpenMode, notesInspector, notesList, savedUiStyle } from "../state/uiStyle.ts";
@@ -196,6 +197,14 @@ export function NoteEditor({ noteId, promote }: { noteId: string; promote: boole
   const summaryChars = Array.from(fields.summary).length;
   const archived = note.status === "archived";
   const board = detail.promotions[0];
+  const outcome = reuseOutcomeLabel(note);
+  const implementedBy = detail.links.filter((link) => link.kind === "implements" && link.direction === "in");
+  // Delivery problems stay visible with the inspector closed.
+  const pendingHint = board ? pendingDeliveryHint(board, detail.environments, formatDate) : null;
+  const delivery: { text: string; tone: Tone }[] = [];
+  if (board?.error) delivery.push({ text: `Board delivery failed: ${board.error}`, tone: "danger" });
+  if (board?.card_status === "cancelled") delivery.push({ text: "Cancelled on board. The note keeps its status.", tone: "danger" });
+  if (pendingHint) delivery.push({ text: pendingHint, tone: "warning" });
   // An empty note has nothing to read: show the editor.
   const effectiveLayout = layout === "preview" && !fields.body_md.trim() ? "edit" : layout;
 
@@ -305,6 +314,35 @@ export function NoteEditor({ noteId, promote }: { noteId: string; promote: boole
             </div>
           )}
           {archived && <p className="note-archived">Archived — hidden from the note list unless you show archived notes. The archive button brings it back.</p>}
+          {delivery.map((item) => (
+            <p key={item.text} className={`note-delivery tone-${item.tone}`} role={item.tone === "danger" ? "alert" : "status"}>
+              <Icon name="board" />
+              <span className="grow">{item.text}</span>
+            </p>
+          ))}
+          {outcome && (
+            <div className="note-lifecycle">
+              <span className={`note-lifecycle-badge tone-${outcome.tone}`}>{outcome.text}</span>
+              {note.reuse_status === "proven" && implementedBy.length > 0 && (
+                <span className="truncate">
+                  Implemented by{" "}
+                  {implementedBy.map((link, i) => (
+                    <span key={link.id}>
+                      {i > 0 && ", "}
+                      <a href={noteHref(link.id)}>{link.title}</a>
+                    </span>
+                  ))}
+                </span>
+              )}
+              {note.status === "done" && <span className="muted">Hidden from the live note list; kept as project history.</span>}
+              <span className="grow" />
+              {note.status === "done" && (
+                <button type="button" className="link-btn" disabled={busy !== null} onClick={() => void persist(note, { status: "active" }, "status")}>
+                  Mark active
+                </button>
+              )}
+            </div>
+          )}
 
           <LineField
             className="title-input"
@@ -380,7 +418,7 @@ export function NoteEditor({ noteId, promote }: { noteId: string; promote: boole
                   {board && (
                     <span className={`tone-${promotionLabel[board.status].tone}`} title={board.error ?? `${board.environment_key} · ${formatDate(board.created_at)}`}>
                       {promotionLabel[board.status].text}
-                      {board.card_status && ` · ${board.card_status}`}
+                      {board.card_status && ` · ${cardStatusLabel(board.card_status).text}`}
                     </span>
                   )}
                   <button type="button" className="chip-btn" title="Create a card on this project's Tandem board" onClick={() => setPromoting(true)}>
