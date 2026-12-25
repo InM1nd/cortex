@@ -1,4 +1,6 @@
-import { SHARED_PROJECT_KEY, type TablesInsert } from "@cortex/core";
+import { extractWikilinks, resolveWikilinkSlugs, SHARED_PROJECT_KEY, type TablesInsert } from "@cortex/core";
+
+export { extractWikilinks };
 
 export interface WikiTarget {
   id: string;
@@ -98,37 +100,14 @@ export function wikilinkEdit(query: WikilinkQuery, target: Pick<WikiTarget, "slu
   return { from: query.from, to: query.to, insert: `[[${target.slug}]]` };
 }
 
-const WIKILINK = /\[\[([^[\]\n|]+)(?:\|[^[\]\n]*)?\]\]/g;
-
-/** Unique slugs referenced as `[[slug]]` or `[[slug|label]]`, in order of appearance. */
-export function extractWikilinks(body: string): string[] {
-  const slugs = new Set<string>();
-  for (const match of body.matchAll(WIKILINK)) {
-    const slug = match[1]?.trim();
-    if (slug) slugs.add(slug);
-  }
-  return [...slugs];
-}
-
-/** Same slug may exist in several projects: prefer the note's own project, then `_shared`, then any. */
+/** Same slug may exist in several projects: prefer the note's own project, then `_shared`, then a unique match. */
 export function resolveWikilinks(
   slugs: readonly string[],
   targets: readonly WikiTarget[],
   project: string | null,
   selfId: string,
 ): { resolved: WikiTarget[]; unresolved: string[] } {
-  const resolved: WikiTarget[] = [];
-  const unresolved: string[] = [];
-  for (const slug of slugs) {
-    const candidates = targets.filter((t) => t.slug === slug && t.id !== selfId);
-    const pick =
-      candidates.find((t) => t.project_key === project) ??
-      candidates.find((t) => t.project_key === SHARED_PROJECT_KEY) ??
-      candidates[0];
-    if (pick) resolved.push(pick);
-    else unresolved.push(slug);
-  }
-  return { resolved, unresolved };
+  return resolveWikilinkSlugs(slugs, targets, project, selfId);
 }
 
 /** `relates` links for wikilinks not already linked from this note. */

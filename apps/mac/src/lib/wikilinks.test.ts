@@ -80,8 +80,9 @@ describe("edits and extraction", () => {
     expect(next).toBe("x [[tauri-global-shortcut]] y");
   });
 
-  it("extracts unique slugs, including [[slug|label]]", () => {
-    expect(extractWikilinks("[[rls]] and [[rust-errors|ошибки]] and [[rls]] [[ bad\n]]")).toEqual(["rls", "rust-errors"]);
+  it("extracts unique slugs, including [[slug|label]], while skipping code blocks and inline code", () => {
+    const body = "[[rls]] and [[rust-errors|ошибки]] and [[rls]] `[[inline]]`\n```bash\nif [[ -f foo ]]; then echo ok; fi\n```\n```toml\n[[bin]]\n```";
+    expect(extractWikilinks(body)).toEqual(["rls", "rust-errors"]);
   });
 
   it("resolves by project preference and reports unknown slugs", () => {
