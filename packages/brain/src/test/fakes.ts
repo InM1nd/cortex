@@ -2,10 +2,23 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { NoteType, SearchNoteResult, TablesInsert, TablesUpdate } from "@cortex/core";
+import type { NoteStatus, NoteType, SearchNoteResult, TablesInsert, TablesUpdate } from "@cortex/core";
 import { OfflineError } from "../config.ts";
 import type { ProjectRef } from "../repo.ts";
-import { ConflictError, type AttachmentMeta, type BrainStore, type NoteDoc, type SearchParams } from "../store.ts";
+import {
+  ConflictError,
+  planLinkWrites,
+  type AttachmentMeta,
+  type BrainStore,
+  type LinkDetailRow,
+  type LinkFullRow,
+  type LinkRef,
+  type NoteDoc,
+  type NoteGraphItem,
+  type NoteSummaryFilter,
+  type ProjectInput,
+  type SearchParams,
+} from "../store.ts";
 
 export const USER_ID = "00000000-0000-4000-8000-000000000001";
 
@@ -40,7 +53,7 @@ export function makeNote(overrides: Partial<FakeNote> & Pick<FakeNote, "slug">):
 /** In-memory BrainStore with the uniqueness rules of 0001_init.sql. */
 export class FakeStore implements BrainStore {
   readonly userId = USER_ID;
-  projects: (ProjectRef & { tabula_entry_path?: string | null })[] = [{ key: "_shared", aliases: [] }];
+  projects: (ProjectRef & { tabula_entry_path?: string | null; title?: string; summary?: string; stack?: string[] })[] = [{ key: "_shared", aliases: [] }];
   notes: FakeNote[] = [];
   attachments: (AttachmentMeta & { capture_id?: string | null })[] = [];
   captures: { id: string; raw_text: string; client_id: string }[] = [];
@@ -49,6 +62,8 @@ export class FakeStore implements BrainStore {
   insertedProjects: ProjectRef[] = [];
   updates: { id: string; patch: TablesUpdate<"notes"> }[] = [];
   links: TablesInsert<"links">[] = [];
+  /** Makes every link operation fail, for partial-failure tests. */
+  linksBroken = false;
   offline = false;
 
   private guard(): void {
@@ -134,11 +149,97 @@ export class FakeStore implements BrainStore {
     if (note) Object.assign(note, patch);
   }
 
-  async upsertLink(row: TablesInsert<"links">): Promise<void> {
+  async createProject({ aliases = [], ...input }: ProjectInput) {
     this.guard();
-    if (row.from_id === row.to_id) throw new Error("links_not_self");
-    if (this.links.some((l) => l.from_id === row.from_id && l.to_id === row.to_id && l.kind === row.kind)) return;
-    this.links.push(row);
+    const existing =
+      this.projects.find((p) => p.key === input.key) ?? this.projects.find((p) => p.aliases.includes(input.key));
+    const { key, ...fields } = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)) as typeof input;
+    if (existing) {
+      Object.assign(existing, fields, { aliases: [...new Set([...existing.aliases, ...aliases])] });
+      return { key: existing.key, created: false };
+    }
+    this.projects.push({ key, aliases, ...(fields as { title: string }) });
+    return { key, created: true };
+  }
+
+  async updateNotesStatus(ids: readonly string[], status: NoteStatus): Promise<string[]> {
+    this.guard();
+    const notes = this.notes.filter((n) => ids.includes(n.id) && n.deleted_at === null);
+    for (const note of notes) note.status = status;
+    return notes.map((n) => n.id);
+  }
+
+  async upsertLinks(rows: readonly TablesInsert<"links">[], options: { overwriteReason?: boolean } = {}): Promise<number> {
+    this.guard();
+    if (this.linksBroken) throw new Error("links unavailable");
+    if (rows.some((r) => r.from_id === r.to_id)) throw new Error("links_not_self");
+    const existing = this.links.map((l) => ({ ...l, reason: l.reason ?? null, confirmed: l.confirmed ?? false }));
+    const { inserts, updates } = planLinkWrites(rows, existing, options.overwriteReason);
+    this.links.push(...inserts);
+    for (const { link, patch } of updates) {
+      const stored = this.links.find((l) => l.from_id === link.from_id && l.to_id === link.to_id && l.kind === link.kind);
+      if (stored) Object.assign(stored, patch);
+    }
+    return inserts.length + updates.length;
+  }
+
+  async deleteLinks(items: readonly LinkRef[]): Promise<number> {
+    this.guard();
+    const before = this.links.length;
+    this.links = this.links.filter(
+      (l) => !items.some((i) => i.from_id === l.from_id && i.to_id === l.to_id && (!i.kind || i.kind === l.kind)),
+    );
+    return before - this.links.length;
+  }
+
+  private joinedLinks() {
+    const live = (id: string) => this.notes.find((n) => n.id === id && n.deleted_at === null);
+    return this.links.flatMap((l) => {
+      const from = live(l.from_id);
+      const to = live(l.to_id);
+      const link = {
+        from_id: l.from_id,
+        to_id: l.to_id,
+        kind: l.kind,
+        reason: l.reason ?? null,
+        confirmed: l.confirmed ?? false,
+        created_by: l.created_by ?? ("user" as const),
+      };
+      return from && to ? [{ link, from, to }] : [];
+    });
+  }
+
+  async listLinksForNotes(noteIds: readonly string[]): Promise<LinkDetailRow[]> {
+    this.guard();
+    const end = ({ slug, title, project_key }: FakeNote) => ({ slug, title, project_key });
+    return this.joinedLinks().flatMap(({ link, from, to }) => [
+      ...(noteIds.includes(from.id) ? [{ ...link, ...end(to), note_id: from.id, direction: "out" as const }] : []),
+      ...(noteIds.includes(to.id) ? [{ ...link, ...end(from), note_id: to.id, direction: "in" as const }] : []),
+    ]);
+  }
+
+  async listAllLinks({ projectKey }: { projectKey?: string } = {}): Promise<LinkFullRow[]> {
+    this.guard();
+    return this.joinedLinks()
+      .filter(({ from, to }) => projectKey === undefined || [from.project_key, to.project_key].includes(projectKey))
+      .map(({ link, from, to }) => ({
+        ...link,
+        from_slug: from.slug,
+        from_project_key: from.project_key,
+        to_slug: to.slug,
+        to_project_key: to.project_key,
+      }));
+  }
+
+  async listNoteSummaries(filter: NoteSummaryFilter = {}): Promise<NoteGraphItem[]> {
+    this.guard();
+    return this.notes
+      .filter((n) => n.deleted_at === null)
+      .filter((n) => filter.projectKey === undefined || n.project_key === filter.projectKey)
+      .filter((n) => filter.includeDrafts || n.status === "active" || n.status === "done")
+      .filter((n) => !filter.ids || filter.ids.includes(n.id))
+      .filter((n) => !filter.slugs || filter.slugs.includes(n.slug))
+      .map(({ id, project_key, slug, type, title, status }) => ({ id, project_key, slug, type, title, status }));
   }
 
   async insertCapture(rawText: string, clientId: string): Promise<string> {

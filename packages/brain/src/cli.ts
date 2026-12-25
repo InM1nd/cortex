@@ -4,14 +4,17 @@ import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import {
   AUTH_EXIT_CODE,
+  clearSession,
   createConnectionProvider,
   createCortexClient,
   loginWithPassword,
   NotLoggedInError,
+  readConfig,
   readSession,
   sendOtp,
   verifyOtp,
   type Session,
+  type StoredConfig,
 } from "./auth.ts";
 import { checkFreshness, formatCheckReport } from "./check.ts";
 import { validateServerUrl } from "@cortex/core";
@@ -19,6 +22,7 @@ import { configDir, DEFAULT_URL, errorMessage, fetchOnline, mirrorDir, OfflineEr
 import { runMcpServer } from "./mcp.ts";
 import { syncMirror, watchMirror } from "./mirror.ts";
 import { detectRepo } from "./repo.ts";
+import { backendLabel } from "./secretStore.ts";
 import { SupabaseStore } from "./store.ts";
 import { brainSearch } from "./tools.ts";
 
@@ -26,8 +30,10 @@ const HELP = `brain — Cortex CLI and MCP server
 
 Usage:
   brain login [--url <url>] [--anon-key <key>] [--email <email>] [--password <pw> | --otp]
+  brain logout                     remove the stored session (Keychain or file)
+  brain whoami                     account, server, credential store, token expiry (never the tokens)
   brain status                     session, server reachability, repo key for cwd
-  brain mcp                        MCP server on stdio (brain_search, brain_get, brain_save)
+  brain mcp                        MCP server on stdio (brain_* tools)
   brain mirror [--watch] [--dir <path>]
                                    read-only .md mirror (default ~/brain, or CORTEX_MIRROR_DIR)
   brain capture <text...>          inbox capture for LLM triage
@@ -35,7 +41,11 @@ Usage:
   brain check [dir]                flag notes whose source file changed (git hash-object)
   brain --help
 
-Environment: CORTEX_CONFIG_DIR (default ~/.config/cortex), CORTEX_MIRROR_DIR, CORTEX_ANON_KEY, CORTEX_PASSWORD.
+Agents: work with Cortex only through the brain_* tools of \`brain mcp\`. Never read files in
+~/.config/cortex or the Keychain item; they hold the user's credentials.
+
+Environment: CORTEX_CONFIG_DIR (default ~/.config/cortex), CORTEX_MIRROR_DIR, CORTEX_ANON_KEY, CORTEX_PASSWORD,
+CORTEX_SECRET_BACKEND=file (keep tokens in a 0600 file instead of the macOS Keychain).
 `;
 
 async function prompt(question: string, hidden = false): Promise<string> {
@@ -90,7 +100,8 @@ async function login(argv: string[]): Promise<void> {
       otp: { type: "boolean", default: false },
     },
   });
-  const previous = await readSession().catch(() => null);
+  // The config alone still has the defaults when the tokens are gone or the Keychain is locked.
+  const previous = (await readSession().catch(() => null)) ?? (await readConfig());
   const checked = validateServerUrl(values.url ?? previous?.url ?? (DEFAULT_URL || (await prompt("Server URL (https://…): "))));
   if (!checked.ok) throw new Error(`invalid --url: ${checked.error}`);
   const url = checked.url;
@@ -112,12 +123,46 @@ async function login(argv: string[]): Promise<void> {
   }
 
   const { error } = await createCortexClient(session).rpc("ensure_user_defaults");
-  if (error) console.error(`warning: ensure_user_defaults failed: ${error.message}`);
+  if (error) console.error(`warning: ensure_user_defaults failed: ${errorMessage(error)}`);
+  const config = await readConfig();
   console.log(`logged in as ${session.email ?? session.userId} at ${url}`);
+  if (config) console.log(credentialsLine(config));
+}
+
+const credentialsLine = (config: StoredConfig) => `credentials: ${backendLabel(config.storageBackend)}`;
+
+function tokenState(expiresAt: number): string {
+  const minutes = Math.round((expiresAt * 1000 - Date.now()) / 60_000);
+  return minutes >= 0 ? `valid ${minutes} min` : "expired, refreshes on use";
+}
+
+async function whoami(): Promise<void> {
+  // readSession migrates a legacy session.json; only the non-secret config is printed.
+  const config = (await readSession()) && (await readConfig());
+  if (!config) throw new NotLoggedInError();
+  console.log(
+    [
+      `user: ${config.email ? `${config.email} (${config.userId})` : config.userId}`,
+      `server: ${config.url}`,
+      credentialsLine(config),
+      `token: ${tokenState(config.expiresAt)} (${new Date(config.expiresAt * 1000).toISOString()})`,
+    ].join("\n"),
+  );
+}
+
+async function logout(): Promise<void> {
+  await clearSession();
+  console.log("logged out: stored credentials removed");
 }
 
 async function status(): Promise<void> {
-  const session = await readSession();
+  let session: StoredConfig | null = null;
+  let problem = "not logged in (brain login)";
+  try {
+    session = (await readSession()) && (await readConfig());
+  } catch (error) {
+    problem = errorMessage(error);
+  }
   const repo = detectRepo(process.cwd());
   const lines = [
     `config: ${configDir()}`,
@@ -125,10 +170,10 @@ async function status(): Promise<void> {
     `repo:   ${repo ? `${repo.key}${repo.aliases.length > 1 ? ` (aliases: ${repo.aliases.join(", ")})` : ""}` : "not a git repository"}`,
   ];
   if (!session) {
-    lines.push("session: not logged in (brain login)");
+    lines.push(`session: ${problem}`);
   } else {
-    const minutes = Math.round((session.expiresAt * 1000 - Date.now()) / 60_000);
-    lines.push(`session: ${session.email ?? session.userId} @ ${session.url} (token ${minutes >= 0 ? `valid ${minutes} min` : "expired, refreshes on use"})`);
+    lines.push(`session: ${session.email ?? session.userId} @ ${session.url} (token ${tokenState(session.expiresAt)})`);
+    lines.push(credentialsLine(session));
     try {
       const response = await fetchOnline(fetch, `${session.url}/auth/v1/health`, { headers: { apikey: session.anonKey } });
       lines.push(`server: ${response.ok ? "online" : `HTTP ${response.status}`}`);
@@ -149,6 +194,10 @@ async function main(argv: string[]): Promise<void> {
   switch (command) {
     case "login":
       return login(rest);
+    case "logout":
+      return logout();
+    case "whoami":
+      return whoami();
     case "status":
       return status();
     case "mcp":

@@ -32,6 +32,7 @@ export const FORBIDDEN_FILES = [
   /(^|\/)\.env(\.(?!example$)[^/]+)?$/,
   /\.(keystore|jks|p12|pfx|pem|key)$/i,
   /(^|\/)id_(rsa|dsa|ecdsa|ed25519)$/,
+  /(^|\/)\.credentials$/,
   /(^|\/)tauri-updater\.key$/,
   /(^|\/)google-services\.json$/,
 ];

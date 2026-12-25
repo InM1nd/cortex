@@ -16,13 +16,28 @@ export function mirrorDir(override?: string, env: NodeJS.ProcessEnv = process.en
   return resolve(dir.startsWith("~/") ? join(homedir(), dir.slice(2)) : dir);
 }
 
+const REDACTED = "[REDACTED]";
+
+/** Strips bearer credentials. Redact before truncating: a cut-off token no longer looks like one. */
+export function redactSecrets(text: string): string {
+  return (
+    text
+      // JSON fields, also inside an escaped JSON string (`\"access_token\":\"…`) or cut off before the closing quote.
+      .replace(/(\\*"(?:access_token|refresh_token|accessToken|refreshToken)\\*"\s*:\s*\\*")(?:\\.|[^"\\])*/g, `$1${REDACTED}`)
+      .replace(/\b(Bearer\s+)[^\s"',;]+/gi, `$1${REDACTED}`)
+      // Whole JWTs, truncated ones, and long base64url JSON.
+      .replace(/eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){1,2}|eyJ[A-Za-z0-9_-]{20,}/g, REDACTED)
+  );
+}
+
+/** The error's message without credentials; safe to print, log or hand to an agent. */
 export function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
+  if (error instanceof Error) return redactSecrets(error.message);
   if (typeof error === "object" && error !== null && "message" in error) {
     const { message } = error as { message: unknown };
-    if (typeof message === "string") return message;
+    if (typeof message === "string") return redactSecrets(message);
   }
-  return String(error);
+  return redactSecrets(String(error));
 }
 
 /** Raised when the server cannot be reached; callers fall back to the local mirror. */

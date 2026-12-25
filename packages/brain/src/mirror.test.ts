@@ -14,7 +14,7 @@ import {
   yamlScalar,
 } from "./mirror.ts";
 import { loadMirrorNotes } from "./offline.ts";
-import type { AttachmentMeta, MirrorData } from "./store.ts";
+import type { AttachmentMeta, MirrorData, NoteDoc } from "./store.ts";
 import { makeNote, tempDir } from "./test/fakes.ts";
 
 const APP = "github.com/me/app";
@@ -71,7 +71,7 @@ function fixture(): MirrorData {
       { key: APP, aliases: ["github.com/fork/app"], title: "app" },
     ],
     notes: [snippet, pattern, archived],
-    links: [{ from_id: snippet.id, to_id: pattern.id }],
+    links: [{ from_id: snippet.id, to_id: pattern.id, kind: "derived_from", reason: "Extracted\nfrom it" }],
     attachments: [attachment],
   };
 }
@@ -100,6 +100,10 @@ describe("renderMirror", () => {
         "const delay = base * 2 ** n;",
         "```",
         "",
+        "## Connections",
+        "",
+        "- → derived_from [[outbox-pattern]] Outbox pattern — Extracted from it",
+        "",
         "## Attachments",
         "",
         "- [spec.pdf](../_assets/spec.pdf) — Retry RFC excerpt",
@@ -120,7 +124,34 @@ describe("renderMirror", () => {
       tags: [],
       links: [],
     });
-    expect(parsed?.body.trim()).toBe("Body of outbox-pattern.");
+    expect(parsed?.body.trim()).toBe(
+      "Body of outbox-pattern.\n\n## Connections\n\n- ← derived_from [[retry-with-jitter]] Retry with jitter — Extracted from it",
+    );
+  });
+
+  it("sorts connections, hides the automatic wikilink reason and skips links to notes outside the mirror", () => {
+    const data = fixture();
+    const [snippet, pattern, archived] = data.notes as [NoteDoc, NoteDoc, NoteDoc];
+    data.links = [
+      { from_id: snippet.id, to_id: archived.id, kind: "relates", reason: "wikilink" },
+      { from_id: pattern.id, to_id: snippet.id, kind: "supersedes", reason: null },
+      { from_id: snippet.id, to_id: pattern.id, kind: "implements", reason: "Uses it" },
+      { from_id: snippet.id, to_id: "99999999-9999-4999-8999-999999999999", kind: "relates", reason: null },
+    ];
+    const render = (links: MirrorData["links"]) => renderMirror({ ...data, links }).files.get("me-app/snippet/retry-with-jitter.md");
+    expect(render(data.links)).toContain(
+      [
+        "## Connections",
+        "",
+        "- → implements [[outbox-pattern]] Outbox pattern — Uses it",
+        "- → relates [[old-idea]] old-idea",
+        "- ← supersedes [[outbox-pattern]] Outbox pattern",
+        "",
+        "## Attachments",
+      ].join("\n"),
+    );
+    expect(render([...data.links].reverse())).toBe(render(data.links));
+    expect(render([])).not.toContain("## Connections");
   });
 
   it("indexes active notes, routes archived ones to _archive.md and marks stale notes", () => {

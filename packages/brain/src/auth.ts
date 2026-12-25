@@ -1,24 +1,37 @@
 import { randomUUID } from "node:crypto";
-import { chmod, link, mkdir, open, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, open, readFile, rename, rm, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { validateServerUrl, type Database } from "@cortex/core";
 import { z } from "zod";
-import { configDir, fetchOnline, NETWORK_TIMEOUT_MS, OfflineError } from "./config.ts";
+import { configDir, fetchOnline, NETWORK_TIMEOUT_MS, OfflineError, redactSecrets } from "./config.ts";
+import {
+  createSecretStore,
+  readPrivateFile,
+  secretAccount,
+  SecretTokensSchema,
+  writePrivateFile,
+  type SecretStore,
+} from "./secretStore.ts";
 
 export type CortexClient = SupabaseClient<Database>;
 
-export const SessionSchema = z.object({
-  // A tampered session must not send tokens over cleartext or to a javascript:/file: URL.
+/** Non-secret half of a session, stored in `config.json`. */
+export const ConfigSchema = z.object({
+  // A tampered config must not send tokens over cleartext or to a javascript:/file: URL.
   url: z.string().refine((url) => validateServerUrl(url).ok, "server URL must be https:// (http:// only for localhost)"),
   anonKey: z.string().min(1),
-  accessToken: z.string().min(1),
-  refreshToken: z.string().min(1),
   /** Unix seconds, as GoTrue reports `expires_at`. */
   expiresAt: z.number(),
   userId: z.string().min(1),
   email: z.string().nullable(),
+  /** Where the last write put the tokens; informational, reads ask the `SecretStore`. */
+  storageBackend: z.enum(["keychain", "file"]),
 });
+export type StoredConfig = z.infer<typeof ConfigSchema>;
+
+/** A whole session; also the format of the pre-Keychain `session.json`. */
+export const SessionSchema = ConfigSchema.omit({ storageBackend: true }).extend(SecretTokensSchema.shape);
 export type Session = z.infer<typeof SessionSchema>;
 
 const TokenResponseSchema = z.object({
@@ -38,6 +51,8 @@ export interface AuthOptions {
   dir?: string;
   fetch?: typeof fetch;
   now?: () => number;
+  /** Defaults to the macOS Keychain on darwin and `.credentials` elsewhere. */
+  secretStore?: SecretStore;
 }
 
 /** `EX_CONFIG`: the CLI exits with it when login is needed, so supervisors stop restarting it. */
@@ -50,33 +65,89 @@ export class NotLoggedInError extends Error {
   }
 }
 
+export const configPath = (dir: string) => join(dir, "config.json");
+/** Legacy file that held the tokens in plain text; migrated and removed on first read. */
 export const sessionPath = (dir: string) => join(dir, "session.json");
 const lockPath = (dir: string) => join(dir, "session.lock");
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export async function readSession(dir = configDir()): Promise<Session | null> {
-  let text: string;
+type StoreOptions = Pick<AuthOptions, "secretStore">;
+const storeFor = (dir: string, options: StoreOptions) => options.secretStore ?? createSecretStore(dir);
+
+/** Null when missing or invalid; never throws a JSON.parse error, which would quote the file. */
+async function readJson<T>(path: string, schema: z.ZodType<T>): Promise<T | null> {
+  const text = await readPrivateFile(path);
   try {
-    text = await readFile(sessionPath(dir), "utf8");
-  } catch (error) {
-    if (isCode(error, "ENOENT")) return null;
-    throw error;
+    return text === null ? null : (schema.safeParse(JSON.parse(text)).data ?? null);
+  } catch {
+    return null;
   }
-  // Tokens are bearer credentials: tighten a session file another tool left group/world readable.
-  const info = await stat(sessionPath(dir));
-  if ((info.mode & 0o077) !== 0) await chmod(sessionPath(dir), 0o600);
-  const parsed = SessionSchema.safeParse(JSON.parse(text));
-  return parsed.success ? parsed.data : null;
 }
 
-/** Atomic replace: readers never see a half-written file. Callers hold the session lock. */
-export async function writeSession(dir: string, session: Session): Promise<void> {
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  await chmod(dir, 0o700);
-  const tmp = `${sessionPath(dir)}.${process.pid}.tmp`;
-  await unlink(tmp).catch(() => undefined);
-  await writeFile(tmp, `${JSON.stringify(session, null, 2)}\n`, { mode: 0o600, flag: "wx" });
-  await rename(tmp, sessionPath(dir));
+/** The non-secret half only: no Keychain access, no tokens in memory. */
+export function readConfig(dir = configDir()): Promise<StoredConfig | null> {
+  return readJson(configPath(dir), ConfigSchema);
+}
+
+/**
+ * Lock-free read. Writers store the tokens before the config and this reads the config first, so a
+ * config never pairs with older tokens; the second config read catches a login that replaced both.
+ */
+async function readStored(dir: string, store: SecretStore): Promise<Session | null> {
+  const config = await readConfig(dir);
+  if (!config) return null;
+  const tokens = await store.read(secretAccount(dir));
+  if (!tokens || JSON.stringify(await readConfig(dir)) !== JSON.stringify(config)) return null;
+  const { storageBackend: _, ...rest } = config;
+  return { ...rest, ...tokens };
+}
+
+/** Callers hold the session lock, which is not reentrant. Moves a legacy `session.json` over. */
+async function readSessionLocked(dir: string, store: SecretStore): Promise<Session | null> {
+  const stored = await readStored(dir, store);
+  if (stored) return stored;
+  const legacy = await readJson(sessionPath(dir), SessionSchema);
+  if (legacy) await writeSession(dir, legacy, { secretStore: store });
+  return legacy;
+}
+
+const exists = (path: string) => stat(path).then(() => true, () => false);
+
+export async function readSession(dir = configDir(), options: StoreOptions = {}): Promise<Session | null> {
+  const store = storeFor(dir, options);
+  const stored = await readStored(dir, store);
+  if (stored) return stored;
+  // Never logged in: do not create the directory or a lock just to find that out.
+  const present = await Promise.all([configPath(dir), sessionPath(dir), lockPath(dir)].map(exists));
+  if (!present.includes(true)) return null;
+  // A legacy file to migrate, or a login in progress: settle it under the lock.
+  return withSessionLock(dir, () => readSessionLocked(dir, store));
+}
+
+/** Callers hold the session lock. Tokens go first, see `readStored`. */
+export async function writeSession(dir: string, session: Session, options: StoreOptions = {}): Promise<void> {
+  const store = storeFor(dir, options);
+  const { accessToken, refreshToken, ...rest } = session;
+  const previous = await readConfig(dir);
+  if (previous && (previous.url !== rest.url || previous.userId !== rest.userId)) {
+    // Another account: no reader may pair the old server with the new tokens.
+    await rm(configPath(dir), { force: true });
+  }
+  await store.write(secretAccount(dir), { accessToken, refreshToken });
+  const config: StoredConfig = { ...rest, storageBackend: store.backend };
+  await writePrivateFile(configPath(dir), `${JSON.stringify(config, null, 2)}\n`);
+  await rm(sessionPath(dir), { force: true });
+}
+
+/** Logs this machine out: tokens from every backend, `config.json` and a leftover `session.json`. */
+export async function clearSession(dir = configDir(), options: StoreOptions = {}): Promise<void> {
+  const store = storeFor(dir, options);
+  await withSessionLock(dir, async () => {
+    // Files go first, so a Keychain failure still logs out, and is then reported.
+    await rm(configPath(dir), { force: true });
+    await rm(sessionPath(dir), { force: true });
+    await store.delete(secretAccount(dir));
+  });
 }
 
 interface LockInfo {
@@ -205,15 +276,16 @@ const isFresh = (session: Session, nowMs: number) => session.expiresAt * 1000 - 
 
 /**
  * GoTrue rotates refresh tokens and revokes the whole family when one is reused, so only one
- * process may refresh: take the lock, re-read the file (another process may have refreshed while
+ * process may refresh: take the lock, re-read the session (another process may have refreshed while
  * we waited), and only then spend the refresh token.
  */
 export async function refreshSession(options: AuthOptions = {}): Promise<Session> {
   const dir = options.dir ?? configDir();
   const now = options.now ?? Date.now;
   const fetchImpl = options.fetch ?? fetch;
+  const store = storeFor(dir, options);
   return withSessionLock(dir, async () => {
-    const current = await readSession(dir);
+    const current = await readSessionLocked(dir, store);
     if (!current) throw new NotLoggedInError();
     if (isFresh(current, now())) return current;
     const response = await fetchOnline(fetchImpl, `${current.url}/auth/v1/token?grant_type=refresh_token`, {
@@ -223,19 +295,19 @@ export async function refreshSession(options: AuthOptions = {}): Promise<Session
     });
     if (!response.ok) {
       const body = await response.text();
-      const message = `session refresh failed (${response.status} ${body.slice(0, 200)})`;
+      const message = `session refresh failed (${response.status} ${redactSecrets(body).slice(0, 200)})`;
       if (isTerminalRefreshError(response.status, body)) throw new NotLoggedInError(`${message}: run \`brain login\``);
       // Rate limits, timeouts and server errors pass; the session stays and the next call retries.
       throw new OfflineError(message);
     }
     const next = sessionFromTokens(current.url, current.anonKey, await response.json(), now());
-    await writeSession(dir, next);
+    await writeSession(dir, next, { secretStore: store });
     return next;
   });
 }
 
 export async function getValidSession(options: AuthOptions = {}): Promise<Session> {
-  const session = await readSession(options.dir ?? configDir());
+  const session = await readSession(options.dir ?? configDir(), options);
   if (!session) throw new NotLoggedInError();
   return isFresh(session, (options.now ?? Date.now)()) ? session : refreshSession(options);
 }
@@ -293,14 +365,14 @@ async function gotrue(target: LoginTarget, path: string, body: unknown, fetchImp
     body: JSON.stringify(body),
   });
   const text = await response.text();
-  if (!response.ok) throw new Error(`login failed (${response.status}): ${text.slice(0, 200)}`);
+  if (!response.ok) throw new Error(`login failed (${response.status}): ${redactSecrets(text).slice(0, 200)}`);
   return text ? JSON.parse(text) : {};
 }
 
 async function saveLogin(target: LoginTarget, body: unknown, options: AuthOptions): Promise<Session> {
   const dir = options.dir ?? configDir();
   const session = sessionFromTokens(target.url, target.anonKey, body, (options.now ?? Date.now)());
-  await withSessionLock(dir, () => writeSession(dir, session));
+  await withSessionLock(dir, () => writeSession(dir, session, options));
   return session;
 }
 

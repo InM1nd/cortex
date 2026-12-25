@@ -17,11 +17,18 @@ Each repo produces two things:
 pnpm install && pnpm --filter @cortex/brain build
 ln -sf "$PWD/packages/brain/dist/cli.js" ~/.local/bin/brain   # or any directory on PATH
 brain login --url https://cortex.example.ts.net:8443   # or set CORTEX_SUPABASE_URL
+brain whoami           # account, server, where the credentials are stored
 brain status           # session, server reachability, repo key of the cwd
 ```
 
-Register the MCP server. It has 3 tools (`brain_search`, `brain_get`, `brain_save`), and their schemas
-cost under 600 tokens.
+`brain login` keeps the tokens in the macOS Keychain, or in a 0600 file on Linux and WSL.
+
+**Agents work with Cortex only through the `brain_*` MCP tools.** Never read `~/.config/cortex/*` or
+the Keychain item, and never call the REST API with a token taken from them.
+
+Register the MCP server. It has 8 tools, and their schemas cost under 1400 tokens: `brain_search`,
+`brain_get`, `brain_save`, `brain_create_project`, `brain_update_status`, `brain_link`,
+`brain_unlink` and `brain_get_graph`.
 
 **Claude Code**
 
@@ -59,6 +66,7 @@ args = ["mcp"]
 - **Search before solving:** before a new project, architecture choice, or non-trivial feature, `brain_search` with 1–2 exact stack tokens + problem word (e.g. `supabase rls`, `expo offline`, `nextjs i18n`) — never generic queries like "best practices", never long phrases (FTS is AND; generic queries return nearest-neighbour noise from any stack). Use `type:"rule"`/`"template"` to narrow; similar past repos: `type:"project", project:"*"`. Outside a git repo pass `project:"_shared"`.
 - **Gate on the line, not the body:** results always fill the limit and include other stacks. `brain_get` only ids whose title/summary `[stack]` prefix matches this repo's stack or says `any …`; ignore the rest silently. After get, drop the note if its `Skip when` matches.
 - **Save reusable wins:** `brain_save` as draft: title starts with the stack token, summary `[stack tokens] imperative…` ≤160 chars, 3–6 tags from the canonical list, body_md ≤6000 bytes, `source` with repo_key/path/blob_sha.
+- **Cortex only through MCP:** use the `brain_*` tools for everything, including projects, statuses and links. Never read `~/.config/cortex/*` or the Keychain, never call the Cortex API directly.
 ```
 
 The MCP server scopes searches to the repo in its working directory plus `_shared`; outside a git
@@ -78,7 +86,7 @@ the local mirror `~/brain/`, and the output says `(offline mirror)`. Saving alwa
 
 Read; write nothing yet.
 
-If you create the repo's project yourself (instead of letting `brain` register it), its title is the
+If you create the repo's project yourself with `brain_create_project` (instead of letting `brain` register it), its title is the
 repo name, the last segment of the repo key (`jobber` for `github.com/me/jobber`), never the full key.
 
 1. Look at the structure: `git ls-files | head -200`, the manifests (`package.json`,
@@ -123,8 +131,12 @@ For each approved note:
    ```
    - `dedupe_key` is always `harvest:<repo_key>:<slug>`. A re-run updates the same note instead of
      duplicating it, and an unchanged note is left alone.
-   - The tool saves the note as `status: draft` with `origin: harvest`. Nothing becomes active
-     until you review it.
+   - The tool saves a new note as `status: draft` with `origin: harvest`. Leave `status` out:
+     nothing becomes active until the user reviews it. An update keeps the note's status, so
+     re-harvesting an accepted note changes it in place; pass `status: "draft"` to send it back to
+     review.
+   - Mention related notes as `[[slug]]` in `body_md`. Each becomes a `relates` link; `[[…]]` inside
+     code is ignored. Do not add a links section by hand, it is rendered from the links.
    - `body_md` ≤ 6000 UTF-8 bytes and `summary` ≤ 160 chars. The tool rejects larger values.
      Split a large topic into smaller notes, or link to the source path instead of pasting it.
 3. **Never** paste architecture overviews, directory tours or whole docs into Cortex. They belong
@@ -165,11 +177,11 @@ Do not push or open a PR unless the user asks.
    add repo-specific detail; otherwise mention them in the shared note's body for later archiving.
    Keep `source.repo_key` on the shared note pointing at the repo it came from: the apps list it
    under that project ("From this project in Shared").
-   Then link it to that repo's project card (the note with `type: "project"` and that `project_key`)
-   with a `derived_from` link, shared note → card. Re-running
-   `supabase/migrations/0006_shared_origin_links.sql` does this for every Shared note and is
-   idempotent; without database access, insert the one row into `links` through the REST API:
-   `{ "from_id": "<shared note id>", "to_id": "<project card id>", "kind": "derived_from", "created_by": "agent" }`.
+   Then link it to that repo's project card (`brain_get_graph` lists the card ids) with
+   `brain_link`: `from_id` the shared note, `to_id` the card, `kind: "derived_from"`. If the repo has
+   no card, `brain_create_project` with `create_card: true` adds one. To link every Shared note at
+   once, run `supabase/migrations/0010_shared_origin_links_aliases.sql`: it matches `source.repo_key`
+   against project keys and aliases, and re-running it is safe.
 2. Review the drafts in the Mac app under **«Ревью Harvest»**: accept (→ active), edit or discard,
    one batch per repo. Drafts never show up in search, so nothing pollutes agents before review.
    Online search returns `active` and `proposed` notes (the offline mirror holds `active` only), so
