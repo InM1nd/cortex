@@ -5,7 +5,7 @@
 #   # adjust ExecStart if `brain` is not in ~/.local/bin (see `command -v brain`)
 #   systemctl --user daemon-reload && systemctl --user enable --now cortex-mirror
 #   journalctl --user -u cortex-mirror -f
-# Requires a prior `brain login` (session in ~/.config/cortex/session.json).
+# Requires a prior `brain login` (credentials: file 0600 in ~/.config/cortex, see `brain whoami`).
 [Unit]
 Description=Cortex read-only markdown mirror (~/brain)
 After=network-online.target

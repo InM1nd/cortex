@@ -89,6 +89,9 @@ export function textTokens(text: string): Set<string> {
   return tokens;
 }
 
+/** The section `renderNoteFile` generates; a heading the user wrote has no `→`/`←` items under it. */
+const CONNECTIONS = /\n## Connections\n\n(?:- [→←] .*(?:\n|$))+/;
+
 /**
  * Whole-token ranking over active notes (title/tags weigh 3, summary 2, body 1), so `expo` never
  * matches `export` and `ui` never matches `build`. No prefix matching on purpose: any prefix rule
@@ -107,7 +110,8 @@ export function searchMirrorNotes(notes: readonly MirrorNote[], q: OfflineQuery)
       const title = textTokens(note.title);
       const tags = textTokens(note.tags.join(" "));
       const summary = textTokens(note.summary);
-      const body = textTokens(note.body);
+      // Neighbours' titles are not this note's content: a hub would match nearly every query.
+      const body = textTokens(note.body.replace(CONNECTIONS, "\n"));
       for (const term of terms) {
         if (title.has(term)) score += 3;
         if (tags.has(term)) score += 3;

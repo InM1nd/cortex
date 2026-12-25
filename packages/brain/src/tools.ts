@@ -4,28 +4,38 @@ import { basename, extname, join, resolve } from "node:path";
 import {
   MAX_ATTACHMENT_BYTES,
   MAX_NOTE_BYTES,
+  LinkKindSchema,
   MAX_SUMMARY_CHARS,
   NoteSourceSchema,
   NoteTypeSchema,
   SHARED_PROJECT_KEY,
+  extractWikilinks,
   formatSearchLine,
   packNotesWithinBudget,
+  resolveWikilinkSlugs,
   slugify,
   utf8ByteLength,
+  type NoteStatus,
   type PackOmission,
 } from "@cortex/core";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { NotLoggedInError } from "./auth.ts";
-import { DEFAULT_GET_BYTES, errorMessage, OfflineError } from "./config.ts";
-import { projectDir, safeFileName } from "./mirror.ts";
+import { DEFAULT_GET_BYTES, errorMessage, OfflineError, redactSecrets } from "./config.ts";
+import { connectionLine, projectDir, safeFileName, sortConnections, WIKILINK_REASON } from "./mirror.ts";
 import { loadMirrorNotes, searchMirrorNotes, type MirrorNote } from "./offline.ts";
 import { detectRepo, ensureProjectRegistered, repoKeys } from "./repo.ts";
-import { ConflictError, type AttachmentMeta, type BrainStore, type NoteDoc } from "./store.ts";
+import { ConflictError, type AttachmentMeta, type BrainStore, type LinkDetailRow, type NoteDoc, type NoteGraphItem } from "./store.ts";
+
+const str = { type: "string" };
+const strings = { type: "array", items: str };
+const bool = { type: "boolean" };
+const linkKinds = { type: "string", enum: [...LinkKindSchema.options] };
+const linkEnds = { from_id: str, to_id: str, kind: linkKinds };
 
 /**
  * Advertised verbatim by `tools/list`. Every byte here is paid in every agent's context, so the
- * whole list must stay within 600 tokens (asserted in tools.test.ts).
+ * whole list must stay within 1400 tokens (asserted in tools.test.ts).
  */
 export const TOOL_DEFINITIONS: Tool[] = [
   {
@@ -34,61 +44,116 @@ export const TOOL_DEFINITIONS: Tool[] = [
       'Search Cortex knowledge. Scope: current repo + _shared; project:"*" = all. Returns lines: id · type · project · title — summary (~tok).',
     inputSchema: {
       type: "object",
-      properties: {
-        query: { type: "string" },
-        project: { type: "string" },
-        type: { type: "string" },
-        limit: { type: "number" },
-      },
+      properties: { query: str, project: str, type: str, limit: { type: "number" } },
       required: ["query"],
     },
   },
   {
     name: "brain_get",
-    description: "Fetch whole notes by id, packed within max_bytes (default 16000); lists omitted ids.",
+    description: "Fetch whole notes by id with their connections, packed within max_bytes (default 16000); lists omitted ids.",
     inputSchema: {
       type: "object",
-      properties: {
-        ids: { type: "array", items: { type: "string" } },
-        max_bytes: { type: "number" },
-      },
+      properties: { ids: strings, max_bytes: { type: "number" } },
       required: ["ids"],
     },
   },
   {
     name: "brain_save",
     description:
-      'Save to Cortex. raw_text: inbox capture for triage. title+summary(<=160 chars)+body_md(<=6000 bytes): draft note, upserted by dedupe_key. file_path: attach file <=25MB. Done task: reuse:"proven"+derived_from(task id)+title+body_md saves a reusable draft (default _shared) linked to it; reuse:"none"+derived_from marks no reuse.',
+      'Save to Cortex. raw_text: inbox capture for triage. title+summary(<=160 chars)+body_md(<=6000 bytes): note, upserted by dedupe_key; status defaults to draft for a new note, unchanged on update. [[slug]] in body_md becomes a relates link (no manual links section needed); replace_links also drops wikilinks no longer in the body. file_path: attach file <=25MB. Done task: reuse:"proven"+derived_from(task id)+title+body_md saves a reusable draft (default _shared) linked to it; reuse:"none"+derived_from marks no reuse.',
     inputSchema: {
       type: "object",
       properties: {
-        title: { type: "string" },
-        summary: { type: "string" },
-        body_md: { type: "string" },
-        raw_text: { type: "string" },
+        title: str,
+        summary: str,
+        body_md: str,
+        raw_text: str,
         type: { type: "string", enum: [...NoteTypeSchema.options] },
-        project: { type: "string" },
-        tags: { type: "array", items: { type: "string" } },
+        status: { type: "string", enum: ["draft", "active"] },
+        project: str,
+        tags: strings,
         source: {
           type: "object",
-          properties: {
-            repo_key: { type: "string" },
-            path: { type: "string" },
-            symbol: { type: "string" },
-            commit: { type: "string" },
-            blob_sha: { type: "string" },
-          },
+          properties: { repo_key: str, path: str, symbol: str, commit: str, blob_sha: str },
         },
-        dedupe_key: { type: "string" },
-        file_path: { type: "string" },
-        derived_from: { type: "string" },
+        dedupe_key: str,
+        replace_links: bool,
+        file_path: str,
+        derived_from: str,
         reuse: { type: "string", enum: ["proven", "none"] },
       },
     },
   },
+  {
+    name: "brain_create_project",
+    description:
+      "Create or update a project (key: host/owner/repo). aliases: other repo keys, added to existing. create_card: also ensure its active type:project hub note.",
+    inputSchema: {
+      type: "object",
+      properties: { key: str, title: str, summary: str, stack: strings, aliases: strings, create_card: bool },
+      required: ["key", "title"],
+    },
+  },
+  {
+    name: "brain_update_status",
+    description: "Set the status of notes by id.",
+    inputSchema: {
+      type: "object",
+      properties: { ids: strings, status: { type: "string", enum: ["draft", "active", "done", "archived"] } },
+      required: ["ids", "status"],
+    },
+  },
+  {
+    name: "brain_link",
+    description: "Link notes by id: one link in the top-level fields, or many in links. Re-linking updates reason.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...linkEnds,
+        reason: str,
+        confirmed: bool,
+        links: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: { ...linkEnds, reason: str, confirmed: bool },
+            required: ["from_id", "to_id", "kind"],
+          },
+        },
+      },
+    },
+  },
+  {
+    name: "brain_unlink",
+    description: "Remove links, one or many as in brain_link. Without kind: every kind from from_id to to_id.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...linkEnds,
+        links: { type: "array", items: { type: "object", properties: linkEnds, required: ["from_id", "to_id"] } },
+      },
+    },
+  },
+  {
+    name: "brain_get_graph",
+    description:
+      "Map of all projects or one: projects (aliases, note count, card id), hub notes by link count, links as from_slug -> [kind] -> to_slug (reason). hubs_only: only links between hubs. limit (default 50) caps hubs and links.",
+    inputSchema: {
+      type: "object",
+      properties: { project: str, include_links: bool, hubs_only: bool, limit: { type: "number" } },
+    },
+  },
 ];
 
-export type ToolName = "brain_search" | "brain_get" | "brain_save";
+export type ToolName =
+  | "brain_search"
+  | "brain_get"
+  | "brain_save"
+  | "brain_create_project"
+  | "brain_update_status"
+  | "brain_link"
+  | "brain_unlink"
+  | "brain_get_graph";
 
 export interface ToolContext {
   cwd: string;
@@ -189,8 +254,24 @@ function attachmentLine(a: AttachmentMeta, dir: string, mirrorDir: string): stri
   return `- ${a.filename} (${a.mime})${a.summary ? ` — ${a.summary.replace(/\s+/g, " ").trim()}` : ""} · ${local}`;
 }
 
-export function renderNoteForAgent(note: NoteDoc, attachments: readonly AttachmentMeta[], mirrorDir: string): string {
+/** A hub can have hundreds of links; without a cap they would push the note itself over `max_bytes`. */
+const MAX_CONNECTIONS = 25;
+
+export function renderNoteForAgent(
+  note: NoteDoc,
+  attachments: readonly AttachmentMeta[],
+  mirrorDir: string,
+  links: readonly LinkDetailRow[] = [],
+): string {
   const parts = [`## ${note.title}`, formatSearchLine(note), "", note.body_md.trimEnd()];
+  if (links.length > 0) {
+    // The neighbour's id lets the agent brain_get or brain_unlink it.
+    const lines = sortConnections(links).map(
+      (l) => `${connectionLine(l)}${l.confirmed ? "" : " (unconfirmed)"} · ${l.direction === "out" ? l.to_id : l.from_id}`,
+    );
+    parts.push("", "Connections:", ...lines.slice(0, MAX_CONNECTIONS));
+    if (lines.length > MAX_CONNECTIONS) parts.push(`… ${lines.length - MAX_CONNECTIONS} more, see brain_get_graph`);
+  }
   if (attachments.length > 0) {
     const dir = projectDir(note.project_key);
     parts.push("", "Attachments:", ...attachments.map((a) => attachmentLine(a, dir, mirrorDir)));
@@ -233,12 +314,16 @@ export async function brainGet(ctx: ToolContext, input: unknown): Promise<ToolRe
   try {
     const store = await ctx.store();
     const notes = new Map((await store.getNotes(ids)).map((n) => [n.id, n]));
-    const attachments = await store.getAttachments([...notes.keys()]);
+    const [attachments, links] = await Promise.all([
+      store.getAttachments([...notes.keys()]),
+      store.listLinksForNotes([...notes.keys()]),
+    ]);
     const items = ids.flatMap((id) => {
       const note = notes.get(id);
       if (!note) return [];
       const own = attachments.filter((a) => a.note_id === id);
-      return [{ id, content: renderNoteForAgent(note, own, ctx.mirrorDir) }];
+      const connections = links.filter((l) => l.note_id === id);
+      return [{ id, content: renderNoteForAgent(note, own, ctx.mirrorDir, connections) }];
     });
     const missing = ids.filter((id) => !notes.has(id)).map((id) => ({ id, reason: "not found" }));
     return text(packForAgent(items, missing, args.max_bytes));
@@ -265,10 +350,12 @@ const SaveArgs = z.object({
   body_md: z.string().optional(),
   raw_text: z.string().optional(),
   type: NoteTypeSchema.optional(),
+  status: z.enum(["draft", "active"]).optional(),
   project: z.string().min(1).optional(),
   tags: z.array(z.string().trim().min(1)).max(30).optional(),
   source: NoteSourceSchema.optional(),
   dedupe_key: z.string().min(1).max(500).optional(),
+  replace_links: z.boolean().default(false),
   file_path: z.string().min(1).optional(),
   /** The (done) note this save comes from; gets an inbound `implements` link and its reuse_status. */
   derived_from: z.uuid().optional(),
@@ -317,8 +404,8 @@ interface LocalFile {
 }
 
 /** Credentials an injected prompt might ask an agent to "attach"; never uploaded. */
-const SECRET_FILE = /^(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|\.env(?:\..*)?|\.netrc|\.npmrc|\.pgpass|session\.json|credentials(?:\.json)?|.*\.(?:pem|key|p12|pfx|jks|keystore|kdbx))$/i;
-const SECRET_DIR = /(^|[\\/])\.(?:ssh|gnupg|aws|kube|docker)([\\/]|$)/;
+const SECRET_FILE = /^(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|\.env(?:\..*)?|\.netrc|\.npmrc|\.pgpass|session\.json|\.?credentials(?:\.json)?|.*\.(?:pem|key|p12|pfx|jks|keystore|kdbx))$/i;
+const SECRET_DIR = /(^|[\\/])\.(?:ssh|gnupg|aws|kube|docker|config[\\/]cortex)([\\/]|$)/;
 
 /** `path.basename` without control characters, ≤ 200 chars; the real name shown to users. */
 export function cleanFileName(name: string): string {
@@ -406,7 +493,17 @@ function stable(value: unknown): string {
   return JSON.stringify(value);
 }
 
-async function saveNote(ctx: ToolContext, store: BrainStore, args: SaveArgs & { title: string }): Promise<{ id: string; message: string }> {
+interface SavedNote {
+  id: string;
+  projectKey: string | null;
+  message: string;
+}
+
+type NoteArgs = Pick<SaveArgs, "summary" | "body_md" | "type" | "status" | "project" | "tags" | "source" | "dedupe_key" | "reuse"> & {
+  title: string;
+};
+
+async function saveNote(ctx: ToolContext, store: BrainStore, args: NoteArgs): Promise<SavedNote> {
   const body = args.body_md;
   if (body === undefined) throw new UserError("body_md is required with title");
   if (utf8ByteLength(body) > MAX_NOTE_BYTES) {
@@ -443,12 +540,18 @@ async function saveNote(ctx: ToolContext, store: BrainStore, args: SaveArgs & { 
           source: existing.source,
         };
         const trashed = existing.deleted_at !== null;
-        if (!trashed && stable(before) === stable(content)) return { id: existing.id, message: `unchanged ${existing.id} · ${where} · ${existing.slug}` };
+        // Only an explicit status moves a saved note: an update must not pull an active one back to draft.
+        const status = args.status ?? existing.status;
+        const line = `${existing.id} · ${where} · ${existing.slug}`;
+        if (!trashed && status === existing.status && stable(before) === stable(content)) {
+          return { id: existing.id, projectKey, message: `unchanged ${line}` };
+        }
         // Saving the same knowledge again brings a trashed note back instead of updating it out of sight.
-        await store.updateNote(existing.id, { ...content, status: "draft", origin, ...(trashed ? { deleted_at: null } : {}) });
-        return { id: existing.id, message: `updated draft ${existing.id} · ${where} · ${existing.slug}` };
+        await store.updateNote(existing.id, { ...content, status, origin, ...(trashed ? { deleted_at: null } : {}) });
+        return { id: existing.id, projectKey, message: `updated ${status} ${line}` };
       }
     }
+    const status = args.status ?? "draft";
     const base = slugify(args.title);
     const taken = new Set(await store.slugsInProject(projectKey, base));
     let slug = base;
@@ -457,17 +560,59 @@ async function saveNote(ctx: ToolContext, store: BrainStore, args: SaveArgs & { 
       const row = await store.insertNote({
         ...content,
         slug,
-        status: "draft",
+        status,
         origin,
         ...(args.dedupe_key ? { dedupe_key: args.dedupe_key } : {}),
       });
-      return { id: row.id, message: `saved draft ${row.id} · ${where} · ${row.slug}` };
+      return { id: row.id, projectKey, message: `saved ${status} ${row.id} · ${where} · ${row.slug}` };
     } catch (error) {
       // A concurrent writer took the slug or dedupe key: look again.
       if (!(error instanceof ConflictError)) throw error;
     }
   }
   throw new Error("could not save note: repeated unique conflicts");
+}
+
+/**
+ * Mirrors the body's `[[slug]]`s into `relates` links and reports them, or null when there is nothing
+ * to say. Only adds, unless `replace`: then it drops automatic links the body no longer has. A link
+ * with a reason of its own, or of another kind, is never touched.
+ */
+async function syncWikilinks(store: BrainStore, note: SavedNote, body: string, replace: boolean): Promise<string | null> {
+  const slugs = extractWikilinks(body);
+  if (slugs.length === 0 && !replace) return null;
+  const candidates = await store.listNoteSummaries({ slugs, includeDrafts: true });
+  const { resolved, unresolved } = resolveWikilinkSlugs(slugs, candidates, note.projectKey, note.id);
+  await store.upsertLinks(
+    resolved.map((target) => ({
+      from_id: note.id,
+      to_id: target.id,
+      kind: "relates" as const,
+      created_by: "agent" as const,
+      confirmed: true,
+      reason: WIKILINK_REASON,
+    })),
+  );
+  let removed = 0;
+  if (replace) {
+    const targets = new Set(resolved.map((target) => target.id));
+    const dropped = (await store.listLinksForNotes([note.id])).filter(
+      (l) =>
+        l.direction === "out" &&
+        l.kind === "relates" &&
+        (!l.reason?.trim() || l.reason === WIKILINK_REASON) &&
+        !targets.has(l.to_id) &&
+        // Still in the body, just ambiguous now.
+        !unresolved.includes(l.slug),
+    );
+    removed = await store.deleteLinks(dropped);
+  }
+  if (slugs.length === 0 && removed === 0) return null;
+  return [
+    `wikilinks: ${resolved.length} linked`,
+    ...(removed > 0 ? [`${removed} removed`] : []),
+    ...(unresolved.length > 0 ? [`not found or ambiguous: ${unresolved.map((slug) => `[[${slug}]]`).join(", ")}`] : []),
+  ].join("; ");
 }
 
 async function requireNote(store: BrainStore, id: string): Promise<void> {
@@ -498,23 +643,34 @@ export async function brainSave(ctx: ToolContext, input: unknown): Promise<ToolR
   if (title !== undefined) {
     if (args.derived_from) await requireNote(store, args.derived_from);
     const proven = args.reuse === "proven";
-    const { id, message } = await saveNote(ctx, store, {
+    const saved = await saveNote(ctx, store, {
       ...args,
       title,
       ...(proven
         ? { project: args.project ?? SHARED_PROJECT_KEY, tags: [...new Set([...(args.tags ?? []), "proven"])] }
         : {}),
     });
-    lines.push(message);
+    const { id } = saved;
+    lines.push(saved.message);
+    try {
+      // Also for an unchanged note: a target it names may exist only now.
+      const report = await syncWikilinks(store, saved, args.body_md ?? "", args.replace_links);
+      if (report) lines.push(report);
+    } catch (error) {
+      // The note is saved: failing the call would tell the agent otherwise.
+      lines.push(`warning: note saved, but wikilinks were not synced (${errorMessage(error)}); save again to retry`);
+    }
     if (args.derived_from && args.derived_from !== id) {
-      await store.upsertLink({
-        from_id: id,
-        to_id: args.derived_from,
-        kind: "implements",
-        created_by: "agent",
-        confirmed: true,
-        reason: "Reusable artifact from completed task",
-      });
+      await store.upsertLinks([
+        {
+          from_id: id,
+          to_id: args.derived_from,
+          kind: "implements",
+          created_by: "agent",
+          confirmed: true,
+          reason: "Reusable artifact from completed task",
+        },
+      ]);
       lines.push(`linked ${id} implements ${args.derived_from}`);
       if (proven) {
         await store.updateNote(args.derived_from, { reuse_status: "proven" });
@@ -534,24 +690,248 @@ export async function brainSave(ctx: ToolContext, input: unknown): Promise<ToolR
 }
 
 // ---------------------------------------------------------------------------
+// brain_create_project
+// ---------------------------------------------------------------------------
+
+const ProjectKey = z.string().trim().min(1).max(300).regex(/^[^\s*]+$/, "must not contain spaces or *");
+
+const CreateProjectArgs = z.object({
+  key: ProjectKey,
+  title: z.string().trim().min(1).max(200),
+  summary: z.string().trim().max(MAX_SUMMARY_CHARS).optional(),
+  stack: z.array(z.string().trim().min(1)).max(50).optional(),
+  aliases: z.array(ProjectKey).max(50).optional(),
+  create_card: z.boolean().default(false),
+});
+
+export async function brainCreateProject(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  const { create_card: createCard, ...project } = CreateProjectArgs.parse(input);
+  const store = await ctx.store();
+  const projects = await store.listProjects();
+  const own = projects.find((p) => p.key === project.key) ?? projects.find((p) => p.aliases.includes(project.key));
+  for (const alias of project.aliases ?? []) {
+    const taken = projects.find((p) => p !== own && (p.key === alias || p.aliases.includes(alias)));
+    if (taken) throw new UserError(`alias "${alias}" already belongs to project ${taken.key}`);
+  }
+  const { key, created } = await store.createProject(project);
+  const lines = [`${created ? "created" : "updated"} project ${key}`];
+  if (createCard) {
+    const cards = await store.listNoteSummaries({ projectKey: key, includeDrafts: true });
+    const card = cards.find((n) => n.type === "project" && n.status !== "archived");
+    const dedupeKey = `project-card:${key}`;
+    const old = card ? null : await store.findNoteByDedupe(dedupeKey);
+    if (card) {
+      lines.push(`card exists: ${card.id} · ${card.status} · ${card.slug}`);
+    } else if (old) {
+      // Archived or trashed: bring it back as it was, saving over it would replace the user's text.
+      await store.updateNote(old.id, { status: "active", deleted_at: null });
+      lines.push(`card restored: ${old.id} · active · ${old.slug}`);
+    } else {
+      const facts = [
+        project.summary,
+        `Repository: \`${key}\``,
+        project.stack?.length ? `Stack: ${project.stack.join(", ")}` : undefined,
+      ];
+      const saved = await saveNote(ctx, store, {
+        title: project.title,
+        summary: project.summary,
+        body_md: facts.filter(Boolean).join("\n\n"),
+        type: "project",
+        status: "active",
+        project: key,
+        dedupe_key: dedupeKey,
+      });
+      lines.push(`card: ${saved.message}`);
+    }
+  }
+  return text(lines.join("\n"));
+}
+
+// ---------------------------------------------------------------------------
+// brain_update_status
+// ---------------------------------------------------------------------------
+
+const UpdateStatusArgs = z.object({
+  ids: z.array(z.uuid()).min(1).max(100),
+  status: z.enum(["draft", "active", "done", "archived"]) satisfies z.ZodType<NoteStatus>,
+});
+
+export async function brainUpdateStatus(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  const args = UpdateStatusArgs.parse(input);
+  const ids = [...new Set(args.ids)];
+  const updated = new Set(await (await ctx.store()).updateNotesStatus(ids, args.status));
+  const missing = ids.filter((id) => !updated.has(id));
+  if (updated.size === 0) throw new UserError(`not found: ${missing.join(", ")}`);
+  return text(
+    [`${updated.size} note(s) now ${args.status}`, ...(missing.length > 0 ? [`not found: ${missing.join(", ")}`] : [])].join("\n"),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// brain_link / brain_unlink
+// ---------------------------------------------------------------------------
+
+/** Accepts `{ links: [...] }`, one link in the top-level fields, or both. */
+function linkItems(input: unknown): unknown {
+  if (typeof input !== "object" || input === null) return input;
+  const { links, ...single } = input as { links?: unknown };
+  if (links === undefined) return [single];
+  return Array.isArray(links) && Object.keys(single).length > 0 ? [...(links as unknown[]), single] : links;
+}
+
+const LinkTarget = z
+  .object({ from_id: z.uuid(), to_id: z.uuid() })
+  .refine((link) => link.from_id !== link.to_id, "a note cannot link to itself");
+const LinkArgs = z.preprocess(
+  linkItems,
+  z
+    .array(
+      LinkTarget.and(
+        z.object({
+          kind: LinkKindSchema,
+          reason: z.string().trim().max(500).optional(),
+          confirmed: z.boolean().optional(),
+        }),
+      ),
+    )
+    .min(1)
+    .max(50),
+);
+const UnlinkArgs = z.preprocess(
+  linkItems,
+  z.array(LinkTarget.and(z.object({ kind: LinkKindSchema.optional() }))).min(1).max(50),
+);
+
+export async function brainLink(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  const links = LinkArgs.parse(input);
+  const store = await ctx.store();
+  const ids = [...new Set(links.flatMap((l) => [l.from_id, l.to_id]))];
+  const slugs = new Map((await store.listNoteSummaries({ ids, includeDrafts: true })).map((n) => [n.id, n.slug]));
+  const missing = ids.filter((id) => !slugs.has(id));
+  if (missing.length > 0) throw new UserError(`notes not found, nothing linked: ${missing.join(", ")}`);
+  const changed = await store.upsertLinks(
+    links.map(({ from_id, to_id, kind, reason, confirmed }) => ({
+      from_id,
+      to_id,
+      kind,
+      created_by: "agent" as const,
+      ...(reason ? { reason } : {}),
+      ...(confirmed === undefined ? {} : { confirmed }),
+    })),
+    { overwriteReason: true },
+  );
+  return text(
+    [
+      `${links.length} link(s) in place, ${changed} new or changed`,
+      ...links.map((l) => `${slugs.get(l.from_id)} -> [${l.kind}] -> ${slugs.get(l.to_id)}`),
+    ].join("\n"),
+  );
+}
+
+export async function brainUnlink(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  const removed = await (await ctx.store()).deleteLinks(UnlinkArgs.parse(input));
+  return text(removed === 0 ? "no matching links" : `removed ${removed} link(s)`);
+}
+
+// ---------------------------------------------------------------------------
+// brain_get_graph
+// ---------------------------------------------------------------------------
+
+const GraphArgs = z.object({
+  project: z.string().min(1).optional(),
+  include_links: z.boolean().default(true),
+  hubs_only: z.boolean().default(false),
+  limit: z.number().int().min(1).max(500).default(50),
+});
+
+/** A note without a project card is a hub from this many links on. */
+const MIN_HUB_LINKS = 3;
+
+export async function brainGetGraph(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  const args = GraphArgs.parse(input);
+  const store = await ctx.store();
+  const all = await store.listProjects();
+  const wanted = args.project === "*" ? undefined : args.project;
+  const projects = wanted === undefined ? all : all.filter((p) => p.key === wanted || p.aliases.includes(wanted)).slice(0, 1);
+  const projectKey = wanted === undefined ? undefined : projects[0]?.key;
+  if (wanted !== undefined && projectKey === undefined) throw new UserError(`unknown project "${wanted}"`);
+  const scope = projectKey === undefined ? {} : { projectKey };
+  const [summaries, links] = await Promise.all([
+    store.listNoteSummaries({ ...scope, includeDrafts: true }),
+    store.listAllLinks(scope),
+  ]);
+  const notes = summaries.filter((n) => n.status !== "archived");
+
+  const degree = new Map<string, number>();
+  for (const id of links.flatMap((l) => [l.from_id, l.to_id])) degree.set(id, (degree.get(id) ?? 0) + 1);
+  const linksOf = (n: NoteGraphItem) => degree.get(n.id) ?? 0;
+  const hubs = notes
+    .filter((n) => n.type === "project" || linksOf(n) >= MIN_HUB_LINKS)
+    .sort((a, b) => Number(b.type === "project") - Number(a.type === "project") || linksOf(b) - linksOf(a) || a.slug.localeCompare(b.slug));
+  const hubIds = new Set(hubs.map((n) => n.id));
+
+  const capped = (title: string, lines: string[]) => [
+    `${title} (${lines.length}):`,
+    ...lines.slice(0, args.limit),
+    ...(lines.length > args.limit ? [`… ${lines.length - args.limit} more, raise limit`] : []),
+  ];
+  const projectLines = [...projects]
+    .sort((a, b) => a.key.localeCompare(b.key))
+    .map((p) => {
+      const card = hubs.find((n) => n.type === "project" && n.project_key === p.key);
+      const aliases = p.aliases.filter((alias) => alias !== p.key);
+      return [
+        p.key,
+        ...(p.title && p.title !== p.key ? [p.title] : []),
+        ...(aliases.length > 0 ? [`aliases: ${aliases.join(", ")}`] : []),
+        `${notes.filter((n) => n.project_key === p.key).length} notes`,
+        `card: ${card?.id ?? "none"}`,
+      ].join(" · ");
+    });
+  const hubLines = hubs.map(
+    (n) => `${n.id} · ${n.type}${n.status === "active" ? "" : ` (${n.status})`} · ${n.project_key ?? "unassigned"} · ${n.slug} — ${n.title} (${linksOf(n)} links)`,
+  );
+  const linkLines = links
+    .filter((l) => !args.hubs_only || (hubIds.has(l.from_id) && hubIds.has(l.to_id)))
+    .map((l) => `${l.from_slug} -> [${l.kind}] -> ${l.to_slug}${l.reason && l.reason !== WIKILINK_REASON ? ` (${l.reason.replace(/\s+/g, " ").trim()})` : ""}`);
+  // Projects are never capped: an agent that misses one here would create it again.
+  return text(
+    [
+      `Projects (${projectLines.length}):`,
+      ...projectLines,
+      "",
+      ...capped("Hubs", hubLines),
+      ...(args.include_links ? ["", ...capped("Links", linkLines)] : []),
+    ].join("\n"),
+  );
+}
+
+// ---------------------------------------------------------------------------
 
 const HANDLERS: Record<ToolName, (ctx: ToolContext, input: unknown) => Promise<ToolResult>> = {
   brain_search: brainSearch,
   brain_get: brainGet,
   brain_save: brainSave,
+  brain_create_project: brainCreateProject,
+  brain_update_status: brainUpdateStatus,
+  brain_link: brainLink,
+  brain_unlink: brainUnlink,
+  brain_get_graph: brainGetGraph,
 };
 
 /** Never throws: bad input, offline saves and auth problems come back as tool errors. */
 export async function callTool(ctx: ToolContext, name: string, input: unknown): Promise<ToolResult> {
   const handler = HANDLERS[name as ToolName] as ((ctx: ToolContext, input: unknown) => Promise<ToolResult>) | undefined;
-  if (!handler) return text(`unknown tool: ${name}`, true);
+  // Errors are redacted; successful output is not, or notes with `Bearer …` snippets would come back damaged.
+  const failure = (message: string) => text(redactSecrets(message), true);
+  if (!handler) return failure(`unknown tool: ${name}`);
   try {
     return await handler(ctx, input ?? {});
   } catch (error) {
     if (error instanceof z.ZodError) {
-      return text(`invalid arguments: ${error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ")}`, true);
+      return failure(`invalid arguments: ${error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ")}`);
     }
-    if (error instanceof OfflineError) return text(`offline: ${error.message}; nothing was saved, retry later`, true);
-    return text(errorMessage(error), true);
+    if (error instanceof OfflineError) return failure(`offline: ${error.message}; nothing was saved, retry later`);
+    return failure(errorMessage(error));
   }
 }

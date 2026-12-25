@@ -2,9 +2,11 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, 
 import { join, relative } from "node:path";
 import { estimateTokens, validateServerUrl } from "@cortex/core";
 import { describe, expect, it } from "vitest";
-import { readSession, sessionPath, writeSession, type Session } from "./auth.ts";
+import { configPath, readSession, sessionPath, writeSession, type Session } from "./auth.ts";
+import { errorMessage, redactSecrets } from "./config.ts";
 import { containedPath, projectDir, renderMirror, safeFileName, writeMirror } from "./mirror.ts";
 import { loadMirrorNotes, searchMirrorNotes } from "./offline.ts";
+import { credentialsPath } from "./secretStore.ts";
 import type { AttachmentMeta, MirrorData } from "./store.ts";
 import { makeNote, tempDir } from "./test/fakes.ts";
 import { cleanFileName, readLocalFile, TOOL_DEFINITIONS, UserError } from "./tools.ts";
@@ -151,7 +153,8 @@ describe("brain_save file_path safety", () => {
 
   it("refuses credential files an injected prompt might ask for", async () => {
     mkdirSync(join(cwd, ".ssh"));
-    for (const name of [".ssh/notes.txt", ".env", ".env.local", "id_ed25519", "server.pem", "release.keystore", "session.json"]) {
+    mkdirSync(join(cwd, ".config", "cortex"), { recursive: true });
+    for (const name of [".ssh/notes.txt", ".env", ".env.local", "id_ed25519", "server.pem", "release.keystore", "session.json", ".credentials", ".config/cortex/config.json"]) {
       writeFileSync(join(cwd, name), "secret");
       await rejects(name, /credential/);
     }
@@ -182,14 +185,15 @@ describe("login URL and session file", () => {
     }
   });
 
-  it("writes session.json as 0600 in a 0700 directory and tightens a loose file on read", async () => {
+  it("writes credentials and config as 0600 in a 0700 directory and tightens loose files on read", async () => {
     const dir = join(tempDir("session"), "cortex");
     await writeSession(dir, session("https://cortex.example.ts.net:8443"));
-    expect(statSync(sessionPath(dir)).mode & 0o777).toBe(0o600);
+    const files = [credentialsPath(dir), configPath(dir)];
+    for (const file of files) expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(statSync(dir).mode & 0o777).toBe(0o700);
-    chmodSync(sessionPath(dir), 0o644);
+    for (const file of files) chmodSync(file, 0o644);
     expect((await readSession(dir))?.url).toBe("https://cortex.example.ts.net:8443");
-    expect(statSync(sessionPath(dir)).mode & 0o777).toBe(0o600);
+    for (const file of files) expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
   it("ignores a session file pointing at a cleartext or non-http server", async () => {
@@ -198,13 +202,53 @@ describe("login URL and session file", () => {
       mkdirSync(dir, { recursive: true });
       writeFileSync(sessionPath(dir), JSON.stringify(session(url)), { mode: 0o600 });
       expect(await readSession(dir), url).toBeNull();
+      writeFileSync(credentialsPath(dir), JSON.stringify({ accessToken: "a", refreshToken: "r" }));
+      writeFileSync(configPath(dir), JSON.stringify({ ...session(url), storageBackend: "file" }));
+      expect(await readSession(dir), url).toBeNull();
     }
   });
 });
 
+describe("redactSecrets", () => {
+  const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJ1c2VyLTEifQ", "c2lnbmF0dXJl_-x"].join(".");
+
+  it("removes JWTs, bearer tokens and token fields, whole or cut off", () => {
+    const cases = [
+      `bad token ${jwt}`,
+      `cut ${jwt.slice(0, 35)}`,
+      "Authorization: Bearer opaque-token/+=",
+      '{"access_token": "opaque-token", "x": 1}',
+      '{"refreshToken":"opaque-token',
+      JSON.stringify({ body: JSON.stringify({ refresh_token: "opaque-token" }) }),
+      '{"accessToken":"opaque\\"-token"}',
+    ];
+    for (const text of cases) {
+      const clean = redactSecrets(text);
+      expect(clean, text).toContain("[REDACTED]");
+      expect(clean, text).not.toMatch(/eyJ|opaque|-token/);
+      expect(redactSecrets(clean), text).toBe(clean);
+    }
+    expect(redactSecrets('{"access_token": "opaque-token", "x": 1}')).toBe('{"access_token": "[REDACTED]", "x": 1}');
+  });
+
+  it("leaves ordinary text alone and covers every kind of thrown value", () => {
+    expect(redactSecrets("unknown project \"a\"; retry later")).toBe('unknown project "a"; retry later');
+    for (const thrown of [new Error(jwt), { message: jwt }, jwt]) expect(errorMessage(thrown)).toBe("[REDACTED]");
+  });
+});
+
 describe("MCP surface", () => {
-  it("keeps the three tool schemas within 600 tokens", () => {
-    expect(TOOL_DEFINITIONS.map((t) => t.name).sort()).toEqual(["brain_get", "brain_save", "brain_search"]);
-    expect(estimateTokens(JSON.stringify(TOOL_DEFINITIONS))).toBeLessThanOrEqual(600);
+  it("keeps the eight tool schemas within 1400 tokens", () => {
+    expect(TOOL_DEFINITIONS.map((t) => t.name).sort()).toEqual([
+      "brain_create_project",
+      "brain_get",
+      "brain_get_graph",
+      "brain_link",
+      "brain_save",
+      "brain_search",
+      "brain_unlink",
+      "brain_update_status",
+    ]);
+    expect(estimateTokens(JSON.stringify(TOOL_DEFINITIONS))).toBeLessThanOrEqual(1400);
   });
 });

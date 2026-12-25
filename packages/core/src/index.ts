@@ -8,3 +8,4 @@ export * from "./url.ts";
 export * from "./version.ts";
 export * from "./trash.ts";
 export * from "./reviewQueue.ts";
+export * from "./wikilinks.ts";
