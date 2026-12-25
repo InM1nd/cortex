@@ -11,8 +11,9 @@ import { Button, Counter, ErrorText, LineField } from "../components/ui.tsx";
 import { attachmentStatusLabel, cardStatusLabel, formatBytes, formatDate, linkGroupLabel, noteTypeLabel, plural, projectColor, promotionLabel, reuseOutcomeLabel, timeAgo, type Tone } from "../labels.ts";
 import { parseTags } from "../lib/accept.ts";
 import { readFiles } from "../lib/files.ts";
+import { linkReason } from "../lib/graph.ts";
 import { saveNoteVersioned, type NotePatch } from "../lib/noteSave.ts";
-import { attachmentUrl, fetchNoteDetail, insertLinks, noteWriteApi, uploadNoteAttachment, type NoteDetail, type NoteRow } from "../lib/notes.ts";
+import { attachmentUrl, deleteLink, fetchNoteDetail, insertLinks, noteWriteApi, uploadNoteAttachment, type NoteDetail, type NoteRow } from "../lib/notes.ts";
 import { errorMessage } from "../lib/outbox.ts";
 import { pendingDeliveryHint } from "../lib/promotion.ts";
 import { extractWikilinks, resolveWikilinks, wikilinkInserts } from "../lib/wikilinks.ts";
@@ -197,6 +198,21 @@ export function NoteEditor({ noteId, promote, backHref }: { noteId: string; prom
     try {
       for (const file of files) await uploadNoteAttachment(client, userId, noteId, file);
       await load();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const unlink = async (link: NoteDetail["links"][number]) => {
+    setBusy("unlink");
+    setError(null);
+    try {
+      const [from, to] = link.direction === "out" ? [noteId, link.id] : [link.id, noteId];
+      await deleteLink(client, from, to, link.kind);
+      // `links` has no realtime channel: refresh this note and the workspace (map, link counts) by hand.
+      await Promise.all([load(), reload()]);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -492,15 +508,20 @@ export function NoteEditor({ noteId, promote, backHref }: { noteId: string; prom
                   <h4>
                     {group.label} <small>{group.links.length}</small>
                   </h4>
-                  {group.links.map((link) => (
-                    <a
-                      key={`${link.direction}:${link.id}:${link.kind}`}
-                      className="inspector-link"
-                      href={noteHref(link.id)}
-                    >
-                      <span className="truncate">{link.title}</span>
-                    </a>
-                  ))}
+                  {group.links.map((link) => {
+                    const reason = linkReason(link.reason);
+                    return (
+                      <div key={`${link.direction}:${link.id}:${link.kind}`} className="inspector-connection">
+                        <a className="inspector-link" href={noteHref(link.id)} title={reason ? `${link.title}\n${reason}` : link.title}>
+                          <span className="truncate">{link.title}</span>
+                          {reason && <small>{reason}</small>}
+                        </a>
+                        <button type="button" className="icon-btn" title="Remove connection" aria-label={`Remove connection to ${link.title}`} disabled={busy !== null} onClick={() => void unlink(link)}>
+                          <Icon name="close" />
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               ))}
             </section>

@@ -44,7 +44,8 @@ idempotent (`client_id` upsert, attachment row id).
 ## Layout
 
 - `src/lib/` — platform-free logic with Vitest coverage: `outbox.ts` (sync engine + SQLite/memory
-  stores), `auth.ts`, `wikilinks.ts`, `harvest.ts`, `graph.ts`, `noteSave.ts` (optimistic
+  stores), `auth.ts`, `wikilinks.ts`, `harvest.ts`, `graph.ts`,
+  `mapLayout.ts` + `mapPaint.ts` (Map: deterministic layouts, canvas painters), `noteSave.ts` (optimistic
   concurrency), `accept.ts` / `promotion.ts` (kept in sync with `apps/android`), `notes.ts` (Supabase
   queries), `tauriBridge.ts` (no-ops outside Tauri).
 - `src/views/`, `src/components/`, `src/state/` — UI.

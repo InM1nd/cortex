@@ -9,6 +9,7 @@ import { Button, Empty, ErrorText } from "../components/ui.tsx";
 import { groupNotes, noteStatusLabel, noteTypeLabel, plural, projectColor, relativeTime, type NoteGrouping } from "../labels.ts";
 import { parseTags } from "../lib/accept.ts";
 import { useDraftIds } from "../lib/drafts.ts";
+import { projectByRef } from "../lib/graph.ts";
 import { rangeBetween, setPinned, usePinnedIds } from "../lib/pins.ts";
 import { notesDensity, notesGrouping, notesList } from "../state/uiStyle.ts";
 import {
@@ -126,8 +127,10 @@ export function NotesView({ noteId, promote, project }: { noteId: string | null;
   const fromShared = useMemo((): NoteIndexRow[] => {
     if (!project || project === SHARED_PROJECT_KEY || filter.query.trim()) return [];
     const sharedFilter = { ...filter, project: SHARED_PROJECT_KEY };
-    return sorted(index.filter((note) => note.origin_repo === project && matchesNoteFilter(note, sharedFilter) && (!tag || note.tags.includes(tag))));
-  }, [index, project, filter, tag, sorted]);
+    // A repo may be known to its project under an alias.
+    const isHome = (repo: string | null | undefined) => Boolean(repo) && (projectByRef(repo, projects)?.key ?? repo) === project;
+    return sorted(index.filter((note) => isHome(note.origin_repo) && matchesNoteFilter(note, sharedFilter) && (!tag || note.tags.includes(tag))));
+  }, [index, project, projects, filter, tag, sorted]);
 
   // Counts follow the lens: done notes count only while a lifecycle filter shows them.
   const counted = useCallback((note: NoteIndexRow) => note.status !== "archived" && matchesLifecycle(note, lifecycle), [lifecycle]);

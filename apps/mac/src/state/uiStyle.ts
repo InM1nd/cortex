@@ -139,3 +139,6 @@ export const notesList = pref("cortex.notes.list", ["shown", "hidden"] as const)
 /** Review: one big card at a time (quick triage) or a queue list beside the detail. */
 export const reviewLayout = pref("cortex.review.layout", ["cards", "list"] as const);
 export const mapFilters = pref("cortex.map.filters", ["shown", "hidden"] as const);
+/** Map: project islands, projects only, a grid of project blocks, or one note and its neighbours. */
+export type MapMode = "islands" | "overview" | "lanes" | "focus";
+export const mapMode = pref<MapMode>("cortex.map.mode", ["islands", "overview", "lanes", "focus"]);

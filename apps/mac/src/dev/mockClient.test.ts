@@ -3,6 +3,7 @@ import { saveNoteVersioned } from "../lib/noteSave.ts";
 import {
   countHarvestDrafts,
   createNote,
+  deleteLink,
   deleteNotesForever,
   fetchHarvestDrafts,
   fetchNoteDetail,
@@ -40,6 +41,18 @@ describe("dev mock client", () => {
     expect(detail.links.length).toBeGreaterThan(0);
 
     expect((await searchNoteIds(client, { query: "outbox", project: null, type: null, includeArchived: false })).length).toBeGreaterThan(0);
+  });
+
+  it("reads link reasons and removes one link, from either end", async () => {
+    const client = createMockClient();
+    const links = await listLinks(client);
+    const link = links.find((l) => l.reason === "Same offline-first reasoning")!;
+    expect(link).toMatchObject({ kind: "derived_from", created_by: "llm", confirmed: true });
+    const incoming = (await fetchNoteDetail(client, link.to_id)).links.find((l) => l.id === link.from_id);
+    expect(incoming).toMatchObject({ direction: "in", reason: "Same offline-first reasoning" });
+    await deleteLink(client, link.from_id, link.to_id, link.kind);
+    expect((await listLinks(client)).length).toBe(links.length - 1);
+    expect((await fetchNoteDetail(client, link.to_id)).links.some((l) => l.id === link.from_id)).toBe(false);
   });
 
   it("trashes, restores and deletes notes forever", async () => {
