@@ -100,7 +100,7 @@ export const providerLabel = (provider: string): string => PROVIDER[provider] ??
 
 // Stable project colors: the UI is neutral, so projects carry the only hue besides the accent.
 // A hue picked in the sidebar (projectStyle.ts) wins over the hashed one.
-export const PROJECT_HUES = [250, 160, 90, 300, 200, 130, 340, 60, 25, 280];
+export const PROJECT_HUES = [250, 160, 90, 300, 200, 130, 340, 60, 25, 280, 110, 180, 225, 320, 5, 75];
 export function projectColor(key: string | null): string {
   if (key === null) return "oklch(0.55 0 0)";
   const picked = projectStyles()[key]?.hue;
@@ -108,7 +108,7 @@ export function projectColor(key: string | null): string {
   if (key === "_shared") return "oklch(0.7 0 0)";
   let hash = 0;
   for (const ch of key) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
-  return `oklch(0.74 0.11 ${PROJECT_HUES[hash % 8]})`;
+  return `oklch(0.74 0.11 ${PROJECT_HUES[hash % PROJECT_HUES.length]})`;
 }
 
 /** Emoji picked for a project, if any. */

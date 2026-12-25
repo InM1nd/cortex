@@ -4,6 +4,7 @@ import {
   SearchNoteResultSchema,
   slugify,
   type CaptureStatus,
+  type LinkKind,
   type NoteStatus,
   type NoteType,
   type Tables,
@@ -57,7 +58,7 @@ export type NoteIndexRow = Pick<
 export interface NoteDetail {
   note: NoteRow;
   attachments: AttachmentRow[];
-  links: { id: string; title: string; kind: string; direction: "out" | "in" }[];
+  links: { id: string; title: string; kind: LinkKind; direction: "out" | "in"; reason: string | null }[];
   outgoing: LinkRow[];
   promotions: PromotionRow[];
   /** Tandem environments, for "waiting for an offline connector" hints on pending promotions. */
@@ -190,7 +191,7 @@ export async function fetchNoteDetail(client: CortexClient, id: string): Promise
   const [note, attachments, links, promotions, environments] = await Promise.all([
     client.from("notes").select(NOTE_COLUMNS).eq("id", id).single(),
     client.from("attachments").select("id, filename, mime, bytes, summary, status, storage_path, error").eq("note_id", id).order("created_at"),
-    client.from("links").select("from_id, to_id, kind").or(`from_id.eq.${id},to_id.eq.${id}`),
+    client.from("links").select("from_id, to_id, kind, reason").or(`from_id.eq.${id},to_id.eq.${id}`),
     client
       .from("promotions")
       .select("id, environment_key, status, card_status, error, created_at")
@@ -214,7 +215,7 @@ export async function fetchNoteDetail(client: CortexClient, id: string): Promise
       const out = link.from_id === id;
       const other = out ? link.to_id : link.from_id;
       const title = titles.get(other);
-      return title === undefined ? [] : [{ id: other, title, kind: link.kind, direction: out ? ("out" as const) : ("in" as const) }];
+      return title === undefined ? [] : [{ id: other, title, kind: link.kind, direction: out ? ("out" as const) : ("in" as const), reason: link.reason }];
     }),
   };
 }
@@ -307,12 +308,17 @@ export async function createNote(
 }
 
 export async function listLinks(client: CortexClient): Promise<LinkRow[]> {
-  return check(await client.from("links").select("from_id, to_id, kind").limit(10000));
+  return check(await client.from("links").select("from_id, to_id, kind, reason, created_by, confirmed").limit(10000));
 }
 
 export async function insertLinks(client: CortexClient, rows: TablesInsert<"links">[]): Promise<void> {
   if (rows.length === 0) return;
   const { error } = await client.from("links").upsert(rows, { onConflict: "from_id,to_id,kind", ignoreDuplicates: true });
+  if (error) throw new Error(error.message);
+}
+
+export async function deleteLink(client: CortexClient, fromId: string, toId: string, kind: LinkKind): Promise<void> {
+  const { error } = await client.from("links").delete().eq("from_id", fromId).eq("to_id", toId).eq("kind", kind);
   if (error) throw new Error(error.message);
 }
 
