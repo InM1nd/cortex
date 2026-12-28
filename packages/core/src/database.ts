@@ -11,6 +11,8 @@ import type {
   NoteStatus,
   NoteType,
   PromotionStatus,
+  SecretAction,
+  SecretKind,
   TriageEffort,
   TriageProvider,
   TriageResult,
@@ -152,6 +154,41 @@ type SettingsRow = {
   audio_retention_days: number;
   multi_speaker: boolean;
   updated_at: Timestamp;
+};
+
+type SecretVaultsRow = {
+  owner_id: string;
+  key_check: string;
+  nonce: string;
+  crypto_version: number;
+  created_at: Timestamp;
+};
+
+type SecretsRow = {
+  id: string;
+  owner_id: string;
+  name: string;
+  project_key: string | null;
+  kind: SecretKind;
+  description: string;
+  filename: string | null;
+  env_names: string[];
+  ciphertext: string;
+  nonce: string;
+  crypto_version: number;
+  agent_access: boolean;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+};
+
+type SecretAccessLogRow = {
+  id: number;
+  owner_id: string;
+  secret_id: string;
+  secret_name: string;
+  action: SecretAction;
+  client: string;
+  created_at: Timestamp;
 };
 
 type InternalConfigRow = { key: string; value: string };
@@ -344,6 +381,33 @@ export type Database = {
           | "updated_at"
         >,
         Updates<SettingsRow>
+      >;
+      // Clients hold no UPDATE grant on the vault row and the log, and cannot choose the log's owner or time.
+      secret_vaults: Table<
+        SecretVaultsRow,
+        Optionalize<SecretVaultsRow, "owner_id" | "created_at">,
+        Updates<SecretVaultsRow, keyof SecretVaultsRow>
+      >;
+      secrets: Table<
+        SecretsRow,
+        Optionalize<
+          SecretsRow,
+          | "owner_id"
+          | "project_key"
+          | "description"
+          | "filename"
+          | "env_names"
+          | "agent_access"
+          | "created_at"
+          | "updated_at"
+        >,
+        Updates<SecretsRow, "id" | "owner_id">,
+        [FK<"secrets_project_fk", ["owner_id", "project_key"], "projects", ["owner_id", "key"]>]
+      >;
+      secret_access_log: Table<
+        SecretAccessLogRow,
+        Optionalize<SecretAccessLogRow, never, "id" | "owner_id" | "created_at">,
+        Updates<SecretAccessLogRow, keyof SecretAccessLogRow>
       >;
       cortex_internal_config: Table<InternalConfigRow, InternalConfigRow, Updates<InternalConfigRow>>;
       cortex_storage_cleanup: Table<

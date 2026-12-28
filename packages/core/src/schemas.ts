@@ -42,6 +42,9 @@ export const LinkKindSchema = z.enum([
 export const LinkCreatorSchema = z.enum(["llm", "user", "agent"]);
 export const PromotionStatusSchema = z.enum(["pending", "claimed", "created", "failed"]);
 export const AttachmentStatusSchema = z.enum(["queued", "processing", "ready", "failed"]);
+/** `value`: one string; `env`: a .env file; `file`: any other file. */
+export const SecretKindSchema = z.enum(["value", "env", "file"]);
+export const SecretActionSchema = z.enum(["create", "update", "delete", "run", "write", "allow", "deny"]);
 export const TriageProviderSchema = z.enum(["anthropic", "gemini", "openai"]);
 export const TriageEffortSchema = z.enum(["low", "medium", "high"]);
 
@@ -58,6 +61,8 @@ export type LinkKind = z.infer<typeof LinkKindSchema>;
 export type LinkCreator = z.infer<typeof LinkCreatorSchema>;
 export type PromotionStatus = z.infer<typeof PromotionStatusSchema>;
 export type AttachmentStatus = z.infer<typeof AttachmentStatusSchema>;
+export type SecretKind = z.infer<typeof SecretKindSchema>;
+export type SecretAction = z.infer<typeof SecretActionSchema>;
 export type TriageProvider = z.infer<typeof TriageProviderSchema>;
 export type TriageEffort = z.infer<typeof TriageEffortSchema>;
 
