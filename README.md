@@ -138,3 +138,7 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
 ```
 
 Without `functions_base_url` the webhooks and the retry job are skipped. Expired audio paths are queued in `cortex_storage_cleanup` for deletion through the Storage API.
+
+## License
+
+[MIT](LICENSE)
