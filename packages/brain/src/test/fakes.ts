@@ -17,6 +17,10 @@ import {
   type NoteGraphItem,
   type NoteSummaryFilter,
   type ProjectInput,
+  type SecretLogRow,
+  type SecretMeta,
+  type SecretRow,
+  type VaultRow,
   type SearchParams,
 } from "../store.ts";
 
@@ -65,9 +69,63 @@ export class FakeStore implements BrainStore {
   /** Makes every link operation fail, for partial-failure tests. */
   linksBroken = false;
   offline = false;
+  vault: VaultRow | null = null;
+  secrets: SecretRow[] = [];
+  secretLog: SecretLogRow[] = [];
 
   private guard(): void {
     if (this.offline) throw new OfflineError("fetch failed");
+  }
+
+  async getVault() {
+    this.guard();
+    return this.vault;
+  }
+
+  async createVault(row: VaultRow) {
+    this.guard();
+    if (this.vault) throw new ConflictError("duplicate key value violates unique constraint \"secret_vaults_pkey\"");
+    this.vault = row;
+  }
+
+  async listSecrets(projectKey?: string): Promise<SecretMeta[]> {
+    this.guard();
+    return this.secrets
+      .filter((s) => projectKey === undefined || s.project_key === projectKey)
+      .map(({ ciphertext: _c, nonce: _n, crypto_version: _v, ...meta }) => meta);
+  }
+
+  async getSecret(name: string) {
+    this.guard();
+    return structuredClone(this.secrets.find((s) => s.name === name)) ?? null;
+  }
+
+  async insertSecret(row: TablesInsert<"secrets">) {
+    this.guard();
+    if (this.secrets.some((s) => s.name === row.name)) throw new ConflictError("duplicate key value violates unique constraint \"secrets_owner_name_key\"");
+    this.secrets.push({ project_key: null, description: "", filename: null, env_names: [], agent_access: false, updated_at: "2026-12-01T10:00:00Z", ...row });
+  }
+
+  async updateSecret(id: string, patch: TablesUpdate<"secrets">, whileAccessible = false) {
+    this.guard();
+    const secret = this.secrets.find((s) => s.id === id && (!whileAccessible || s.agent_access));
+    if (secret) Object.assign(secret, patch);
+    return secret !== undefined;
+  }
+
+  async deleteSecret(id: string) {
+    this.guard();
+    this.secrets = this.secrets.filter((s) => s.id !== id);
+  }
+
+  async logSecret({ secret_name, action, client }: TablesInsert<"secret_access_log">) {
+    this.guard();
+    this.secretLog.push({ secret_name, action, client, created_at: "2026-12-01T10:00:00Z" });
+  }
+
+  async listSecretLog(limit: number, name?: string) {
+    this.guard();
+    return this.secretLog.filter((l) => name === undefined || l.secret_name === name).reverse().slice(0, limit);
   }
 
   async search(params: SearchParams): Promise<SearchNoteResult[]> {

@@ -51,6 +51,32 @@ export type LinkFullRow = LinkFields & {
 export type LinkRef = { from_id: string; to_id: string; kind?: LinkKind | undefined };
 export type NoteGraphItem = Pick<Tables<"notes">, "id" | "project_key" | "slug" | "type" | "title" | "status">;
 
+/** What `brain secret list` and agents may see; never the ciphertext. */
+export type SecretMeta = Pick<
+  Tables<"secrets">,
+  "id" | "name" | "project_key" | "kind" | "description" | "filename" | "env_names" | "agent_access" | "updated_at"
+>;
+export type SecretRow = SecretMeta & Pick<Tables<"secrets">, "ciphertext" | "nonce" | "crypto_version">;
+export type VaultRow = Pick<Tables<"secret_vaults">, "key_check" | "nonce" | "crypto_version">;
+export type SecretLogRow = Pick<Tables<"secret_access_log">, "secret_name" | "action" | "client" | "created_at">;
+
+/** The tables of 0011_secrets.sql: ciphertext and metadata only, see secrets.ts. */
+export interface SecretRows {
+  readonly userId: string;
+  getVault(): Promise<VaultRow | null>;
+  /** Throws `ConflictError` when the user already has a vault. */
+  createVault(row: VaultRow): Promise<void>;
+  listSecrets(projectKey?: string): Promise<SecretMeta[]>;
+  getSecret(name: string): Promise<SecretRow | null>;
+  insertSecret(row: TablesInsert<"secrets">): Promise<void>;
+  /** With `whileAccessible`, only if agent access is still on. False when no row was changed. */
+  updateSecret(id: string, patch: TablesUpdate<"secrets">, whileAccessible?: boolean): Promise<boolean>;
+  deleteSecret(id: string): Promise<void>;
+  logSecret(row: TablesInsert<"secret_access_log">): Promise<void>;
+  /** Newest first. */
+  listSecretLog(limit: number, name?: string): Promise<SecretLogRow[]>;
+}
+
 export interface NoteSummaryFilter {
   projectKey?: string;
   /** Every status instead of just active and done. Trashed notes are never returned. */
@@ -72,6 +98,7 @@ export const NOTE_COLUMNS =
   "id, project_key, slug, type, title, summary, body_md, tags, status, reuse_status, stale, source, token_estimate, updated_at";
 const JOINED_LINK_COLUMNS =
   "from_id, to_id, kind, reason, confirmed, created_by, from:notes!links_from_fk(slug, title, project_key, deleted_at), to:notes!links_to_fk(slug, title, project_key, deleted_at)";
+const SECRET_COLUMNS = "id, name, project_key, kind, description, filename, env_names, agent_access, updated_at";
 const ATTACHMENT_COLUMNS = "id, note_id, filename, mime, bytes, sha256, summary, status, storage_path, created_at";
 
 export interface SearchParams {
@@ -133,7 +160,7 @@ export class ConflictError extends Error {
 }
 
 /** Everything the MCP tools, mirror and freshness check read or write. */
-export interface BrainStore extends ProjectStore {
+export interface BrainStore extends ProjectStore, SecretRows {
   readonly userId: string;
   search(params: SearchParams): Promise<SearchNoteResult[]>;
   getNotes(ids: readonly string[]): Promise<NoteDoc[]>;
@@ -450,6 +477,59 @@ export class SupabaseStore implements BrainStore, MirrorSource {
       .from("projects")
       .upsert({ owner_id: this.userId, ...project }, { onConflict: "owner_id,key", ignoreDuplicates: true });
     must({ ...result, data: result.error ? null : true });
+  }
+
+  async getVault(): Promise<VaultRow | null> {
+    return must(await this.db.from("secret_vaults").select("key_check, nonce, crypto_version").limit(1))[0] ?? null;
+  }
+
+  async createVault(row: VaultRow): Promise<void> {
+    const result = await this.db.from("secret_vaults").insert(row);
+    must({ ...result, data: result.error ? null : true });
+  }
+
+  async listSecrets(projectKey?: string): Promise<SecretMeta[]> {
+    return fetchAllPages((from, to) => {
+      const query = this.db.from("secrets").select(SECRET_COLUMNS);
+      return (projectKey === undefined ? query : query.eq("project_key", projectKey)).order("name").range(from, to);
+    });
+  }
+
+  async getSecret(name: string): Promise<SecretRow | null> {
+    const rows = must(
+      await this.db.from("secrets").select(`${SECRET_COLUMNS}, ciphertext, nonce, crypto_version`).eq("name", name).limit(1),
+    );
+    return rows[0] ?? null;
+  }
+
+  async insertSecret(row: TablesInsert<"secrets">): Promise<void> {
+    const result = await this.db.from("secrets").insert(row);
+    must({ ...result, data: result.error ? null : true });
+  }
+
+  async updateSecret(id: string, patch: TablesUpdate<"secrets">, whileAccessible = false): Promise<boolean> {
+    const query = this.db.from("secrets").update(patch).eq("id", id);
+    return must(await (whileAccessible ? query.eq("agent_access", true) : query).select("id")).length > 0;
+  }
+
+  async deleteSecret(id: string): Promise<void> {
+    const result = await this.db.from("secrets").delete().eq("id", id);
+    must({ ...result, data: result.error ? null : true });
+  }
+
+  async logSecret(row: TablesInsert<"secret_access_log">): Promise<void> {
+    const result = await this.db.from("secret_access_log").insert(row);
+    must({ ...result, data: result.error ? null : true });
+  }
+
+  async listSecretLog(limit: number, name?: string): Promise<SecretLogRow[]> {
+    const query = this.db.from("secret_access_log").select("secret_name, action, client, created_at");
+    return must(
+      await (name === undefined ? query : query.eq("secret_name", name))
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .limit(limit),
+    );
   }
 
   async fetchMirrorData(): Promise<MirrorData> {

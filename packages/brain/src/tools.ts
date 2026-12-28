@@ -8,6 +8,7 @@ import {
   MAX_SUMMARY_CHARS,
   NoteSourceSchema,
   NoteTypeSchema,
+  SecretKindSchema,
   SHARED_PROJECT_KEY,
   extractWikilinks,
   formatSearchLine,
@@ -21,10 +22,13 @@ import {
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { NotLoggedInError } from "./auth.ts";
-import { DEFAULT_GET_BYTES, errorMessage, OfflineError, redactSecrets } from "./config.ts";
+import { configDir, DEFAULT_GET_BYTES, errorMessage, OfflineError, redactSecrets } from "./config.ts";
 import { connectionLine, projectDir, safeFileName, sortConnections, WIKILINK_REASON } from "./mirror.ts";
 import { loadMirrorNotes, searchMirrorNotes, type MirrorNote } from "./offline.ts";
 import { detectRepo, ensureProjectRegistered, repoKeys } from "./repo.ts";
+import { readSecretFile, writeSecret } from "./secretFiles.ts";
+import { clientLabel, formatSecret, savedLine, saveSecret, trimNewline, writtenLine, type SecretContext } from "./secrets.ts";
+import { createVaultKeyStore, type VaultKeyStore } from "./secretStore.ts";
 import { ConflictError, type AttachmentMeta, type BrainStore, type LinkDetailRow, type NoteDoc, type NoteGraphItem } from "./store.ts";
 
 const str = { type: "string" };
@@ -143,6 +147,37 @@ export const TOOL_DEFINITIONS: Tool[] = [
       properties: { project: str, include_links: bool, hubs_only: bool, limit: { type: "number" } },
     },
   },
+  {
+    name: "brain_secret_list",
+    description:
+      "List stored secrets: metadata and variable names, never values. To use one, run in the shell: brain secret run <env-secret> VAR=<value-secret> -- <command>",
+    inputSchema: { type: "object", properties: { project: str } },
+  },
+  {
+    name: "brain_secret_save",
+    description:
+      "Encrypt a file from the working directory as a secret. Never pass a secret value to any tool, note or capture.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: str,
+        file_path: str,
+        kind: { type: "string", enum: [...SecretKindSchema.options] },
+        description: str,
+        project: str,
+      },
+      required: ["name", "file_path"],
+    },
+  },
+  {
+    name: "brain_secret_write",
+    description: "Write a secret to a git-ignored 0600 file and return only its path. Prefer brain secret run.",
+    inputSchema: {
+      type: "object",
+      properties: { name: str, path: str, overwrite: bool },
+      required: ["name", "path"],
+    },
+  },
 ];
 
 export type ToolName =
@@ -153,7 +188,10 @@ export type ToolName =
   | "brain_update_status"
   | "brain_link"
   | "brain_unlink"
-  | "brain_get_graph";
+  | "brain_get_graph"
+  | "brain_secret_list"
+  | "brain_secret_save"
+  | "brain_secret_write";
 
 export interface ToolContext {
   cwd: string;
@@ -161,6 +199,8 @@ export interface ToolContext {
   /** Connected store; throws `OfflineError` when unreachable, `NotLoggedInError` without a session. */
   store: () => Promise<BrainStore>;
   uuid?: () => string;
+  /** This device's vault key; defaults to the one of the config directory. */
+  vaultKeys?: (userId: string) => VaultKeyStore;
 }
 
 export type ToolResult = CallToolResult;
@@ -425,7 +465,7 @@ export async function readLocalFile(cwd: string, path: string): Promise<LocalFil
   if (info.isSymbolicLink()) throw new UserError(`refusing to attach a symlink: ${absolute}`);
   if (!info.isFile()) throw new UserError(`not a regular file: ${absolute}`);
   if (SECRET_FILE.test(basename(absolute)) || SECRET_DIR.test(absolute)) {
-    throw new UserError(`refusing to attach a credential file: ${absolute}`);
+    throw new UserError(`refusing to attach a credential file, use brain_secret_save: ${absolute}`);
   }
   if (info.size === 0) throw new UserError(`file is empty: ${absolute}`);
   if (info.size > MAX_ATTACHMENT_BYTES) throw new UserError(`file exceeds 25 MB: ${absolute}`);
@@ -471,7 +511,7 @@ export class UserError extends Error {
   }
 }
 
-async function resolveSaveProject(store: BrainStore, ctx: ToolContext, project: string | undefined): Promise<string | null> {
+async function resolveSaveProject(store: BrainStore, ctx: Pick<ToolContext, "cwd">, project: string | undefined): Promise<string | null> {
   if (project === undefined) return ensureProjectRegistered(store, ctx.cwd);
   const match = (await store.listProjects()).find((p) => p.key === project || p.aliases.includes(project));
   if (match) return match.key;
@@ -907,6 +947,65 @@ export async function brainGetGraph(ctx: ToolContext, input: unknown): Promise<T
 }
 
 // ---------------------------------------------------------------------------
+// brain_secret_*: no tool returns a value, changes agent access or deletes a secret
+// ---------------------------------------------------------------------------
+
+const SecretListArgs = z.object({ project: z.string().min(1).optional() });
+// Strict, so that a `value` argument is refused by name instead of being ignored.
+const SecretSaveArgs = z.strictObject({
+  name: z.string(),
+  file_path: z.string().min(1),
+  kind: SecretKindSchema.optional(),
+  description: z.string().trim().optional(),
+  project: z.string().min(1).optional(),
+});
+const SecretWriteArgs = z.object({ name: z.string(), path: z.string().min(1), overwrite: z.boolean().default(false) });
+
+async function secretContext(ctx: ToolContext): Promise<SecretContext & { store: BrainStore }> {
+  const store = await ctx.store();
+  const keys = ctx.vaultKeys?.(store.userId) ?? createVaultKeyStore(configDir(), store.userId);
+  return { store, keys, interactive: false, client: clientLabel("mcp") };
+}
+
+/** The named project; for a new secret without one, the repo of the working directory. */
+export const secretProject =
+  (store: BrainStore, ctx: Pick<ToolContext, "cwd">, project: string | undefined) => async (exists: boolean) =>
+    exists && project === undefined ? undefined : resolveSaveProject(store, ctx, project);
+
+export async function brainSecretList(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  const { project } = SecretListArgs.parse(input);
+  const secrets = await (await ctx.store()).listSecrets(project);
+  return text(secrets.length === 0 ? "no secrets" : secrets.map(formatSecret).join("\n"));
+}
+
+export async function brainSecretSave(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  const args = SecretSaveArgs.parse(input);
+  const file = await readSecretFile(ctx.cwd, args.file_path, ctx.cwd);
+  const secrets = await secretContext(ctx);
+  const kind = args.kind ?? file.kind;
+  const saved = await saveSecret(secrets, {
+    name: args.name,
+    kind,
+    data: kind === "value" ? trimNewline(file.data) : file.data,
+    description: args.description,
+    projectKey: secretProject(secrets.store, ctx, args.project),
+    filename: file.filename,
+  });
+  return text(
+    [
+      savedLine(args.name, saved),
+      `The plaintext file still exists: ${file.path}. Keep it out of git, or ask the user whether to delete it.`,
+    ].join("\n"),
+  );
+}
+
+export async function brainSecretWrite(ctx: ToolContext, input: unknown): Promise<ToolResult> {
+  const { name, ...target } = SecretWriteArgs.parse(input);
+  const { path, meta } = await writeSecret(await secretContext(ctx), name, { cwd: ctx.cwd, ...target });
+  return text(writtenLine(path, meta));
+}
+
+// ---------------------------------------------------------------------------
 
 const HANDLERS: Record<ToolName, (ctx: ToolContext, input: unknown) => Promise<ToolResult>> = {
   brain_search: brainSearch,
@@ -917,6 +1016,9 @@ const HANDLERS: Record<ToolName, (ctx: ToolContext, input: unknown) => Promise<T
   brain_link: brainLink,
   brain_unlink: brainUnlink,
   brain_get_graph: brainGetGraph,
+  brain_secret_list: brainSecretList,
+  brain_secret_save: brainSecretSave,
+  brain_secret_write: brainSecretWrite,
 };
 
 /** Never throws: bad input, offline saves and auth problems come back as tool errors. */

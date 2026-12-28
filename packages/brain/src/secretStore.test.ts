@@ -7,10 +7,13 @@ import {
   credentialsPath,
   FallbackSecretStore,
   FileSecretStore,
+  FileVaultKeyStore,
   KeychainError,
   KEYCHAIN_SERVICE,
+  KeychainVaultKeyStore,
   MacKeychainStore,
   secretAccount,
+  VAULT_KEYCHAIN_SERVICE,
   type ExecResult,
 } from "./secretStore.ts";
 import { tempDir } from "./test/fakes.ts";
@@ -30,6 +33,7 @@ function fakeSecurity() {
     const words = args[0] === "-i" ? (stdin ?? "").trim().split(" ") : args;
     const key = `${option(words, "-s")}/${option(words, "-a")}`;
     if (words[0] === "add-generic-password") {
+      if (items.has(key) && !words.includes("-U")) return { code: 45, stdout: "" };
       if (!state.dropWrites) items.set(key, option(words, "-w"));
       return { code: 0, stdout: "" };
     }
@@ -156,5 +160,53 @@ describe("createSecretStore", () => {
     expect(secretAccount("/tmp/a/../cfg")).toBe(account);
     expect(secretAccount("/tmp/other")).not.toBe(account);
     expect(account).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+describe("vault key stores", () => {
+  const key = new Uint8Array(32).fill(0xfb);
+  const other = new Uint8Array(32).fill(1);
+  const stores = () => {
+    const security = fakeSecurity();
+    const dir = join(tempDir("vault-key"), "cortex");
+    return { security, dir, both: [new KeychainVaultKeyStore(dir, "user-1", security.run), new FileVaultKeyStore(dir, "user-1")] };
+  };
+
+  it("round-trip a key and never replace a stored one", async () => {
+    for (const store of stores().both) {
+      expect(await store.read(), store.location).toBeNull();
+      await store.create(key);
+      expect(Buffer.from((await store.read())!).equals(key), store.location).toBe(true);
+      await expect(store.create(other), store.location).rejects.toThrow();
+      expect(Buffer.from((await store.read())!).equals(key), store.location).toBe(true);
+      await store.delete();
+      expect(await store.read(), store.location).toBeNull();
+    }
+  });
+
+  it("keep the key apart from the tokens and per user, over stdin or in a 0600 file", async () => {
+    const { security, dir, both } = stores();
+    for (const store of both) await store.create(key);
+    const hex = Buffer.from(key).toString("hex");
+    expect(security.calls.flatMap((c) => c.args).join(" ")).not.toContain(hex);
+    expect([...security.items.keys()].every((item) => item.startsWith(`${VAULT_KEYCHAIN_SERVICE}/`))).toBe(true);
+    expect(await new KeychainVaultKeyStore(dir, "user-2", security.run).read()).toBeNull();
+    expect(await new FileVaultKeyStore(dir, "user-2").read()).toBeNull();
+    expect(statSync(both[1]!.location).mode & 0o777).toBe(0o600);
+    // `brain logout` clears these; the vault key must survive.
+    await new FallbackSecretStore(new MacKeychainStore(security.run), new FileSecretStore(dir)).delete(secretAccount(dir));
+    for (const store of both) expect(await store.read(), store.location).not.toBeNull();
+  });
+
+  it("report a write that the Keychain dropped or refused, without the key", async () => {
+    const { security, dir } = stores();
+    const store = new KeychainVaultKeyStore(dir, "user-1", security.run);
+    security.state.dropWrites = true;
+    await expect(store.create(key)).rejects.toThrow(/read-back mismatch/);
+    security.state.failWith = 36;
+    const error = await store.create(key).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(KeychainError);
+    expect(String(error)).toMatch(/exit 36.*brain secret unlock/);
+    expect(String(error)).not.toContain(Buffer.from(key).toString("hex"));
   });
 });

@@ -238,7 +238,7 @@ describe("redactSecrets", () => {
 });
 
 describe("MCP surface", () => {
-  it("keeps the eight tool schemas within 1400 tokens", () => {
+  it("keeps the tool schemas within 1400 tokens", () => {
     expect(TOOL_DEFINITIONS.map((t) => t.name).sort()).toEqual([
       "brain_create_project",
       "brain_get",
@@ -246,6 +246,9 @@ describe("MCP surface", () => {
       "brain_link",
       "brain_save",
       "brain_search",
+      "brain_secret_list",
+      "brain_secret_save",
+      "brain_secret_write",
       "brain_unlink",
       "brain_update_status",
     ]);

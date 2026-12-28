@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
-import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import {
   AUTH_EXIT_CODE,
@@ -21,8 +20,12 @@ import { validateServerUrl } from "@cortex/core";
 import { configDir, DEFAULT_URL, errorMessage, fetchOnline, mirrorDir, OfflineError } from "./config.ts";
 import { runMcpServer } from "./mcp.ts";
 import { syncMirror, watchMirror } from "./mirror.ts";
+import { prompt } from "./prompt.ts";
 import { detectRepo } from "./repo.ts";
-import { backendLabel } from "./secretStore.ts";
+import { secretCommand } from "./secretCli.ts";
+import { exitLike } from "./secretRun.ts";
+import { isInteractive } from "./secrets.ts";
+import { backendLabel, createVaultKeyStore } from "./secretStore.ts";
 import { SupabaseStore } from "./store.ts";
 import { brainSearch } from "./tools.ts";
 
@@ -39,6 +42,7 @@ Usage:
   brain capture <text...>          inbox capture for LLM triage
   brain search <query...> [--project <key|*>] [--type <type>] [--limit <n>]
   brain check [dir]                flag notes whose source file changed (git hash-object)
+  brain secret <command>           encrypted passwords, API keys and .env files (brain secret --help)
   brain --help
 
 Agents: work with Cortex only through the brain_* tools of \`brain mcp\`. Never read files in
@@ -47,47 +51,6 @@ Agents: work with Cortex only through the brain_* tools of \`brain mcp\`. Never 
 Environment: CORTEX_CONFIG_DIR (default ~/.config/cortex), CORTEX_MIRROR_DIR, CORTEX_ANON_KEY, CORTEX_PASSWORD,
 CORTEX_SECRET_BACKEND=file (keep tokens in a 0600 file instead of the macOS Keychain).
 `;
-
-async function prompt(question: string, hidden = false): Promise<string> {
-  if (!process.stdin.isTTY) throw new Error(`missing ${question.replace(/:\s*$/, "")} (no TTY to prompt)`);
-  if (!hidden) {
-    const rl = createInterface({ input: process.stdin, output: process.stderr });
-    try {
-      return (await rl.question(question)).trim();
-    } finally {
-      rl.close();
-    }
-  }
-  process.stderr.write(question);
-  process.stdin.setRawMode(true);
-  process.stdin.resume();
-  process.stdin.setEncoding("utf8");
-  return new Promise((resolve, reject) => {
-    let value = "";
-    const onData = (chunk: string) => {
-      for (const char of chunk) {
-        if (char === "\r" || char === "\n") {
-          done();
-          resolve(value);
-          return;
-        }
-        if (char === "\u0003") {
-          done();
-          reject(new Error("cancelled"));
-          return;
-        }
-        value = char === "\u007f" ? value.slice(0, -1) : value + char;
-      }
-    };
-    const done = () => {
-      process.stdin.off("data", onData);
-      process.stdin.setRawMode(false);
-      process.stdin.pause();
-      process.stderr.write("\n");
-    };
-    process.stdin.on("data", onData);
-  });
-}
 
 async function login(argv: string[]): Promise<void> {
   const { values } = parseArgs({
@@ -151,8 +114,13 @@ async function whoami(): Promise<void> {
 }
 
 async function logout(): Promise<void> {
+  const config = await readConfig();
   await clearSession();
   console.log("logged out: stored credentials removed");
+  if (!config) return;
+  // It may be the only copy, so it stays; without a session it opens nothing.
+  const vaultKey = createVaultKeyStore(configDir(), config.userId);
+  if (await vaultKey.read().catch(() => null)) console.log(`the Cortex Secrets key stays on this device: ${vaultKey.location}`);
 }
 
 async function status(): Promise<void> {
@@ -248,6 +216,19 @@ async function main(argv: string[]): Promise<void> {
       const report = await checkFreshness(await connectStore(), rest[0] ?? process.cwd());
       console.log(formatCheckReport(report));
       return;
+    }
+    case "secret": {
+      const result = await secretCommand(rest, {
+        store: () => connectStore(),
+        keys: (userId) => createVaultKeyStore(configDir(), userId),
+        interactive: isInteractive(),
+        cwd: process.cwd(),
+        prompt,
+        stdin: process.stdin,
+        print: (line) => console.log(line),
+        streams: process,
+      });
+      return exitLike(result);
     }
     case undefined:
     case "help":

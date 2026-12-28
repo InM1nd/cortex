@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
-import { chmod, mkdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { chmod, link, mkdir, open, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { OfflineError } from "./config.ts";
@@ -39,13 +39,35 @@ export async function readPrivateFile(path: string): Promise<string | null> {
 
 /** Atomic replace, 0600 inside a 0700 directory: readers never see a half-written file. */
 export async function writePrivateFile(path: string, text: string): Promise<void> {
-  const dir = dirname(path);
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  await chmod(dir, 0o700);
+  await mkdirPrivate(dirname(path));
   const tmp = `${path}.${process.pid}.tmp`;
   await unlink(tmp).catch(() => undefined);
   await writeFile(tmp, text, { mode: 0o600, flag: "wx" });
   await rename(tmp, path);
+}
+
+async function mkdirPrivate(dir: string): Promise<void> {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await chmod(dir, 0o700);
+}
+
+/** Like `writePrivateFile`, in a directory that is not ours; fails with EEXIST unless `overwrite`. */
+export async function placePrivateFile(path: string, data: string | Uint8Array, overwrite = false): Promise<void> {
+  const tmp = join(dirname(path), `.cortex-${randomUUID()}.tmp`);
+  const file = await open(tmp, "wx", 0o600);
+  try {
+    try {
+      // drvfs and FAT ignore modes: do not leave a secret readable by everyone there.
+      if (((await file.stat()).mode & 0o077) !== 0) throw new Error(`the filesystem of ${path} does not support private (0600) files`);
+      await file.writeFile(data);
+    } finally {
+      await file.close();
+    }
+    // Neither follows a symlink at `path`; `link` also refuses to replace anything.
+    await (overwrite ? rename(tmp, path) : link(tmp, path));
+  } finally {
+    await rm(tmp, { force: true });
+  }
 }
 
 /** Null for anything that is not a token pair; never throws, because JSON.parse errors quote their input. */
@@ -113,8 +135,8 @@ const runSecurity: ExecRunner = (args, stdin) =>
 
 /** Never carries `security` output: it can contain the secret in a form redaction does not recognise. */
 export class KeychainError extends OfflineError {
-  constructor(action: string, detail: string) {
-    super(`macOS Keychain ${action} failed (${detail}); unlock it, or set CORTEX_SECRET_BACKEND=file and run \`brain login\``);
+  constructor(action: string, detail: string, command = "login") {
+    super(`macOS Keychain ${action} failed (${detail}); unlock it, or set CORTEX_SECRET_BACKEND=file and run \`brain ${command}\``);
     this.name = "KeychainError";
   }
 }
@@ -203,3 +225,90 @@ export function createSecretStore(
 }
 
 export const backendLabel = (backend: SecretBackend) => (backend === "keychain" ? "macOS Keychain" : "file (0600)");
+
+// ---------------------------------------------------------------------------
+// Vault key (Cortex Secrets): apart from the session tokens, so `brain logout` leaves it alone
+// ---------------------------------------------------------------------------
+
+export const VAULT_KEYCHAIN_SERVICE = "dev.inm1nd.cortex.vault";
+
+/** This device's copy of one account's vault key. There is no overwrite: losing the only copy loses the secrets. */
+export interface VaultKeyStore {
+  /** Where the key is, for messages. */
+  readonly location: string;
+  read(): Promise<Uint8Array | null>;
+  /** Fails when any key is already stored. */
+  create(key: Uint8Array): Promise<void>;
+  /** Only for undoing a `create`. */
+  delete(): Promise<void>;
+}
+
+export class FileVaultKeyStore implements VaultKeyStore {
+  readonly location: string;
+
+  constructor(dir: string, userId: string) {
+    this.location = join(dir, `.vault-key-${vaultAccount(dir, userId).slice(0, 16)}`);
+  }
+
+  async read(): Promise<Uint8Array | null> {
+    const text = await readPrivateFile(this.location);
+    return text === null ? null : Buffer.from(text.trim(), "hex");
+  }
+
+  async create(key: Uint8Array): Promise<void> {
+    await mkdirPrivate(dirname(this.location));
+    await placePrivateFile(this.location, `${Buffer.from(key).toString("hex")}\n`);
+  }
+
+  async delete(): Promise<void> {
+    await rm(this.location, { force: true });
+  }
+}
+
+/** No file fallback, unlike the tokens: a long-lived key must not end up in a file without the user's say. */
+export class KeychainVaultKeyStore implements VaultKeyStore {
+  readonly location: string;
+  private readonly account: string;
+  private readonly run: ExecRunner;
+
+  constructor(dir: string, userId: string, run: ExecRunner = runSecurity) {
+    this.account = vaultAccount(dir, userId);
+    this.location = `macOS Keychain, service ${VAULT_KEYCHAIN_SERVICE}, account ${this.account}`;
+    this.run = run;
+  }
+
+  async read(): Promise<Uint8Array | null> {
+    const { code, stdout } = await this.run(["find-generic-password", "-s", VAULT_KEYCHAIN_SERVICE, "-a", this.account, "-w"]);
+    if (code === ITEM_NOT_FOUND) return null;
+    if (code !== 0) throw new KeychainError("read", `exit ${code}`, "secret unlock");
+    return Buffer.from(stdout.trim(), "hex");
+  }
+
+  async create(key: Uint8Array): Promise<void> {
+    // Without -U, `security` refuses to replace an existing item.
+    const secret = Buffer.from(key).toString("hex");
+    const { code } = await this.run(["-i"], `add-generic-password -s ${VAULT_KEYCHAIN_SERVICE} -a ${this.account} -w ${secret}\n`);
+    // `security -i` can report success for a failed command, so the read-back decides.
+    if (code !== 0 || !Buffer.from(key).equals((await this.read()) ?? Buffer.alloc(0))) {
+      throw new KeychainError("write", code === 0 ? "read-back mismatch" : `exit ${code}`, "secret unlock");
+    }
+  }
+
+  async delete(): Promise<void> {
+    const { code } = await this.run(["delete-generic-password", "-s", VAULT_KEYCHAIN_SERVICE, "-a", this.account]);
+    if (code !== 0 && code !== ITEM_NOT_FOUND) throw new KeychainError("delete", `exit ${code}`, "secret unlock");
+  }
+}
+
+/** Per config directory and user: another account on this device gets its own key. */
+const vaultAccount = (dir: string, userId: string) => createHash("sha256").update(`${resolve(dir)}\0${userId}`).digest("hex");
+
+export function createVaultKeyStore(
+  dir: string,
+  userId: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): VaultKeyStore {
+  if (platform !== "darwin" || env.CORTEX_SECRET_BACKEND === "file") return new FileVaultKeyStore(dir, userId);
+  return new KeychainVaultKeyStore(dir, userId);
+}

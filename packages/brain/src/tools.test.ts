@@ -25,6 +25,9 @@ const TOOL_NAMES = [
   "brain_link",
   "brain_unlink",
   "brain_get_graph",
+  "brain_secret_list",
+  "brain_secret_save",
+  "brain_secret_write",
 ];
 const out = (result: ToolResult) => result.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
 
@@ -47,7 +50,7 @@ beforeEach(() => {
 });
 
 describe("TOOL_DEFINITIONS", () => {
-  it("exposes exactly eight tools within a 1400-token budget", () => {
+  it("exposes exactly these tools within a 1400-token budget", () => {
     expect(TOOL_DEFINITIONS.map((t) => t.name)).toEqual(TOOL_NAMES);
     expect(estimateTokens(JSON.stringify(TOOL_DEFINITIONS))).toBeLessThanOrEqual(1400);
   });
