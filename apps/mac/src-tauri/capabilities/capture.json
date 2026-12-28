@@ -6,6 +6,8 @@
     "capture"
   ],
   "permissions": [
+    "allow-hide-capture-window",
+    "allow-show-main-window",
     "core:event:default",
     "core:window:allow-start-dragging",
     "sql:allow-load",

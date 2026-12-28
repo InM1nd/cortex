@@ -1,13 +1,18 @@
 //! Cortex menu bar shell: tray, global capture hotkey, spotlight capture window, and a main
 //! window that hides to the tray instead of quitting.
 
+#[cfg(target_os = "macos")]
+mod clipboard;
+mod vault_key;
+
 use std::sync::Mutex;
 
 use tauri::{
     image::Image,
+    ipc::Response,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, State, WindowEvent, Wry,
+    AppHandle, Emitter, Manager, Runtime, State, WindowEvent, Wry,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
@@ -140,6 +145,59 @@ fn update_global_shortcut(
     Ok(())
 }
 
+/// Runs `action` for the signed-in user's vault key item, off the main thread: macOS may be asking for a password.
+async fn with_vault_key<T: Send + 'static>(
+    app: AppHandle,
+    user_id: String,
+    action: impl FnOnce(&str) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let home = app.path().home_dir().map_err(|e| e.to_string())?;
+    let account = vault_key::account(&home, &user_id)?;
+    tauri::async_runtime::spawn_blocking(move || action(&account))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// The raw key of this Mac, or an empty body when it has none. Main window only (capabilities/main.json).
+#[tauri::command]
+async fn vault_key_read(app: AppHandle, user_id: String) -> Result<Response, String> {
+    let key = with_vault_key(app, user_id, |account| {
+        vault_key::read(&vault_key::run_security, account)
+    })
+    .await?;
+    Ok(Response::new(key.unwrap_or_default()))
+}
+
+/// Stores the key after unlocking with the recovery code; refuses when this Mac holds another one.
+#[tauri::command]
+async fn vault_key_create(app: AppHandle, user_id: String, key: Vec<u8>) -> Result<(), String> {
+    with_vault_key(app, user_id, move |account| {
+        vault_key::create(&vault_key::run_security, account, &key)
+    })
+    .await
+}
+
+/// Puts a secret on the clipboard for a minute. Not async, so it runs on the main thread, as AppKit wants.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn copy_secret(app: AppHandle, text: String) -> Result<(), String> {
+    if text.len() > clipboard::MAX_BYTES {
+        return Err("the value is too large to copy".into());
+    }
+    let change = clipboard::copy(&text)?;
+    std::thread::spawn(move || {
+        std::thread::sleep(clipboard::KEEP);
+        let _ = app.run_on_main_thread(move || clipboard::clear(change));
+    });
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+fn copy_secret(_text: String) -> Result<(), String> {
+    Err("copying secrets works only on macOS".into())
+}
+
 fn build_tray(app: &AppHandle) -> tauri::Result<MenuItem<Wry>> {
     let capture = MenuItem::with_id(
         app,
@@ -179,6 +237,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<MenuItem<Wry>> {
         })
         .build(app)?;
     Ok(capture)
+}
+
+/// Expanded once: on macOS the macro also defines a symbol, which must stay unique.
+fn context<R: Runtime>() -> tauri::Context<R> {
+    tauri::generate_context!()
 }
 
 pub fn run() {
@@ -235,28 +298,30 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            copy_secret,
             hide_capture_window,
             show_capture_window,
             show_main_window,
-            update_global_shortcut
+            update_global_shortcut,
+            vault_key_create,
+            vault_key_read
         ])
-        .build(tauri::generate_context!())
+        .build(context())
         .expect("error while building Cortex");
 
     app.run(on_run_event);
 }
 
-/// Dock icon click with every window hidden brings the workspace back.
+/// Dock icon click with every window hidden brings the workspace back; quitting takes a copied secret along.
 #[cfg(target_os = "macos")]
 fn on_run_event(app: &AppHandle, event: tauri::RunEvent) {
-    if let tauri::RunEvent::Reopen {
-        has_visible_windows,
-        ..
-    } = event
-    {
-        if !has_visible_windows {
-            show_main(app);
-        }
+    match event {
+        tauri::RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } => show_main(app),
+        tauri::RunEvent::Exit => clipboard::clear_latest(),
+        _ => {}
     }
 }
 
@@ -277,5 +342,58 @@ mod tests {
     fn default_shortcut_parses() {
         assert!(DEFAULT_SHORTCUT.parse::<Shortcut>().is_ok());
         assert!("Alt+Shift+Nope".parse::<Shortcut>().is_err());
+    }
+
+    /// Runs the real access list (build.rs + capabilities) with a stand-in for the commands themselves.
+    #[test]
+    fn each_window_reaches_only_its_commands() {
+        use tauri::{
+            ipc::{CallbackFn, InvokeBody},
+            test::{get_ipc_response, mock_builder, INVOKE_KEY},
+            webview::InvokeRequest,
+        };
+        let app = mock_builder()
+            .invoke_handler(|invoke| {
+                invoke.resolver.resolve("reached");
+                true
+            })
+            .build(context())
+            .unwrap();
+        // The mock runtime does not open the configured windows by itself.
+        let open = |label| {
+            tauri::WebviewWindowBuilder::new(&app, label, Default::default())
+                .build()
+                .unwrap()
+        };
+        let windows = [open(MAIN), open(CAPTURE)];
+        let reaches = |window: &tauri::WebviewWindow<_>, command: &str| {
+            let request = InvokeRequest {
+                cmd: command.into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: "tauri://localhost".parse().unwrap(),
+                body: InvokeBody::default(),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.to_string(),
+            };
+            get_ipc_response(window, request).is_ok()
+        };
+        for (command, main, capture) in [
+            ("copy_secret", true, false),
+            ("vault_key_create", true, false),
+            ("vault_key_read", true, false),
+            ("show_capture_window", true, false),
+            ("update_global_shortcut", true, false),
+            ("hide_capture_window", false, true),
+            ("show_main_window", false, true),
+            ("not_listed_in_build_rs", false, false),
+        ] {
+            assert_eq!(reaches(&windows[0], command), main, "{MAIN}: {command}");
+            assert_eq!(
+                reaches(&windows[1], command),
+                capture,
+                "{CAPTURE}: {command}"
+            );
+        }
     }
 }

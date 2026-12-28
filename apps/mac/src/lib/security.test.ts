@@ -107,8 +107,10 @@ describe("Tauri hardening", () => {
   it("gives the capture window only what it needs", () => {
     expect(capabilities.windows).toEqual(["main"]);
     expect(captureCapabilities.windows).toEqual(["capture"]);
+    // What they allow is enforced and tested in src-tauri (each_window_reaches_only_its_commands).
+    for (const command of ["allow-vault-key-read", "allow-vault-key-create", "allow-copy-secret"]) expect(capabilities.permissions).toContain(command);
     const granted = captureCapabilities.permissions.map((p) => (typeof p === "string" ? p : (p as { identifier: string }).identifier));
-    for (const prefix of ["opener:", "dialog:", "updater:", "process:", "autostart:", "shell:", "fs:", "core:window:allow-internal-toggle-maximize"]) {
+    for (const prefix of ["allow-vault", "allow-copy", "opener:", "dialog:", "updater:", "process:", "autostart:", "shell:", "fs:", "core:window:allow-internal-toggle-maximize"]) {
       expect(granted.some((p) => p.startsWith(prefix)), prefix).toBe(false);
     }
   });

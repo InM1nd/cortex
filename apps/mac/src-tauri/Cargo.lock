@@ -650,8 +650,11 @@ dependencies = [
 name = "cortex-mac"
 version = "0.1.0"
 dependencies = [
+ "objc2-app-kit",
+ "objc2-foundation",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",

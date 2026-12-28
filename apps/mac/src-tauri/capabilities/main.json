@@ -1,11 +1,16 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Main workspace. The global shortcut is registered in Rust, so no JS shortcut permissions are granted. The opener may only open http(s) URLs; the updater only checks/installs signed releases.",
+  "description": "Main workspace. The global shortcut is registered in Rust, so no JS shortcut permissions are granted. The opener may only open http(s) URLs; the updater only checks/installs signed releases. Only this window may reach the vault key and copy secrets; it cannot read the clipboard.",
   "windows": [
     "main"
   ],
   "permissions": [
+    "allow-copy-secret",
+    "allow-show-capture-window",
+    "allow-update-global-shortcut",
+    "allow-vault-key-create",
+    "allow-vault-key-read",
     "core:event:default",
     "core:window:allow-show",
     "core:window:allow-hide",
