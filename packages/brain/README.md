@@ -135,10 +135,13 @@ brain secret log
   expanded. A line that is not `NAME=value` is an error.
 - Everything needs the server. Neither values nor ciphertext are cached on disk.
 
+In the Mac app, Secrets does the same with the same Keychain item, for the default config directory only. See
+[`apps/mac/README.md`](../../apps/mac/README.md#secrets).
+
 ### Agents
 
 Access is per secret and **off** for every new one. Turn it on in your own terminal with
-`brain secret allow <name>`, off with `deny`. Without it an agent, script or pipe can see that the secret exists,
+`brain secret allow <name>`, off with `deny`, or with the switch in the Mac app. Without it an agent, script or pipe can see that the secret exists,
 and `run`, `write` and replacing it are refused with a message that tells the agent to ask you. `allow`,
 `rm`, `show`, `init`, `unlock` and `recovery` work only in an interactive terminal; terminals opened by a known coding
 agent do not count.
