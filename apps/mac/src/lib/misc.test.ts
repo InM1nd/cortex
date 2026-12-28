@@ -49,6 +49,8 @@ describe("routing, config, files", () => {
     // Hash comes from anywhere (links, other apps): a non-UUID id never reaches a query.
     for (const bad of ["abc", "1%20or%201=1", "..%2F..", `${id}x`]) expect(parseRoute(`#/notes/${bad}`)).toMatchObject({ noteId: null });
     expect(parseRoute("#/notes?project=inm1nd%2Fcortex")).toEqual({ view: "notes", noteId: null, promote: false, project: "inm1nd/cortex" });
+    expect(parseRoute(`#/secrets/${id}`)).toEqual({ view: "secrets", secretId: id });
+    expect(parseRoute("#/secrets/some-name")).toEqual({ view: "secrets", secretId: null });
     // Pre-redesign hashes keep working.
     expect(parseRoute("#/harvest")).toEqual({ view: "review" });
     expect(parseRoute("#/graph")).toEqual({ view: "map" });

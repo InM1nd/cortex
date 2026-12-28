@@ -19,15 +19,17 @@ import { MapView } from "./views/MapView.tsx";
 import { NotesView } from "./views/NotesView.tsx";
 import { ReviewView } from "./views/ReviewView.tsx";
 import { NewProjectModal, ProjectsView } from "./views/ProjectsView.tsx";
+import { SecretsView } from "./views/SecretsView.tsx";
 import { SettingsView } from "./views/SettingsView.tsx";
 import { TrashView } from "./views/TrashView.tsx";
 
-/** Order matters: `⌘1`…`⌘4` jump to these. */
+/** Order matters: `⌘1`…`⌘5` jump to these. */
 const VIEWS: { view: Route["view"]; label: string; icon: IconName }[] = [
   { view: "review", label: "Review", icon: "review" },
   { view: "notes", label: "Notes", icon: "notes" },
   { view: "map", label: "Map", icon: "map" },
   { view: "settings", label: "Settings", icon: "settings" },
+  { view: "secrets", label: "Secrets", icon: "lock" },
 ];
 
 /** Expanded sidebar width per skin (icons-only mode stays fixed); mirrored by the clamp() in styles.css. */
@@ -214,6 +216,7 @@ function DeskChrome({ route, waiting, onSearch, shell }: ChromeProps) {
           {VIEWS.slice(0, 3).map(({ view, label, icon }, i) => (
             <NavItem key={view} route={route} view={view} label={label} icon={icon} hint={`⌘${i + 1}`} badge={view === "review" ? waiting : 0} total={view === "notes" ? total : undefined} />
           ))}
+          <NavItem route={route} view="secrets" label="Secrets" icon="lock" hint="⌘5" badge={0} />
           <div className="sidebar-group">
             <ProjectsToggle open={open} label={<>Projects{!open && <small>{ranked.length}</small>}</>} />
             <AddProjectButton onClick={() => setAdding(true)} />
@@ -337,6 +340,7 @@ function ConsoleChrome({ route, waiting, onSearch, shell }: ChromeProps) {
         <nav className={`rail rail-${mode}`} aria-label="Sections">
           <Brand />
           {VIEWS.slice(0, 3).map(railItem)}
+          {railItem(VIEWS[4]!, 4)}
           {mode === "expanded" && (
             <div className="rail-group">
               <ProjectsToggle open={open} label={<>Projects{!open && <small>{ranked.length}</small>}</>} />
@@ -439,6 +443,8 @@ function RouteView({ route }: { route: Route }) {
       return <MapView />;
     case "projects":
       return <ProjectsView />;
+    case "secrets":
+      return <SecretsView secretId={route.secretId} />;
     case "trash":
       return <TrashView />;
     case "settings":

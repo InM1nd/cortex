@@ -5,6 +5,7 @@ export type Route =
   | { view: "notes"; noteId: string | null; promote: boolean; project: string | null }
   | { view: "map" }
   | { view: "projects" }
+  | { view: "secrets"; secretId: string | null }
   | { view: "trash" }
   | { view: "settings" };
 
@@ -26,6 +27,8 @@ export function parseRoute(hash: string): Route {
       return { view: "map" };
     case "projects":
       return { view: "projects" };
+    case "secrets":
+      return { view: "secrets", secretId: id && UUID.test(id) ? id : null };
     case "trash":
       return { view: "trash" };
     case "settings":
@@ -41,6 +44,11 @@ export function navigate(hash: string): void {
 
 export function noteHref(id: string, promote = false): string {
   return `#/notes/${id}${promote ? "?promote=1" : ""}`;
+}
+
+/** By id: a URL never carries more about a secret. */
+export function secretHref(id: string): string {
+  return `#/secrets/${id}`;
 }
 
 /** Notes filtered to one project (`null` = all notes). */

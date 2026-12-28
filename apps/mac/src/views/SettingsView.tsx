@@ -2,7 +2,7 @@ import { TriageEffortSchema, TriageProviderSchema, type TablesUpdate } from "@co
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ConnectionForm } from "../components/ConnectionForm.tsx";
 import { Dropdown } from "../components/Dropdown.tsx";
-import { Button, ErrorText } from "../components/ui.tsx";
+import { Button, ErrorText, Switch } from "../components/ui.tsx";
 import { MODEL_PRESETS, RETENTION, effortLabel, formatDate, plural, providerLabel, timeAgo } from "../labels.ts";
 import { fetchSettings, updateSettings, type SettingsRow } from "../lib/notes.ts";
 import { errorMessage } from "../lib/outbox.ts";
@@ -100,7 +100,7 @@ const SHORTCUTS: { group: string; keys: [string, string][] }[] = [
     keys: [
       ["Command palette", "⌘K"],
       ["Quick Capture from inside Cortex", "⌘⇧N"],
-      ["Review · Notes · Map · Settings", "⌘1 – ⌘4"],
+      ["Review · Notes · Map · Settings · Secrets", "⌘1 – ⌘5"],
       ["Show or hide the sidebar", "⌘\\"],
     ],
   },
@@ -111,6 +111,13 @@ const SHORTCUTS: { group: string; keys: [string, string][] }[] = [
       ["Search notes", "⌘F"],
       ["Save", "⌘S"],
       ["Link another note", "[["],
+    ],
+  },
+  {
+    group: "Secrets",
+    keys: [
+      ["New secret", "⌘N"],
+      ["Filter secrets", "⌘F"],
     ],
   },
   {
@@ -343,12 +350,6 @@ function HotkeySection() {
         />
       </SettingsRow>
     </SettingsGroup>
-  );
-}
-
-function Switch({ checked, disabled, onChange }: { checked: boolean; disabled?: boolean; onChange: (next: boolean) => void }) {
-  return (
-    <button type="button" role="switch" aria-checked={checked} disabled={disabled} className={`switch${checked ? " on" : ""}`} onClick={() => onChange(!checked)} />
   );
 }
 

@@ -1,4 +1,4 @@
-import type { CaptureStatus, NoteType, PromotionStatus, TriageEffort } from "@cortex/core";
+import type { CaptureStatus, NoteType, PromotionStatus, SecretAction, SecretKind, TriageEffort } from "@cortex/core";
 import { projectStyles } from "./lib/projectStyle.ts";
 
 // English copy for the Mac app (apps/android/src/labels.ts stays Russian); colors map to CSS tokens.
@@ -34,6 +34,20 @@ export const promotionLabel: Record<PromotionStatus, { text: string; tone: Tone 
   claimed: { text: "Board: claimed", tone: "accent" },
   created: { text: "On board", tone: "success" },
   failed: { text: "Board: failed", tone: "danger" },
+};
+
+export const secretKindLabel: Record<SecretKind, string> = { value: "Password or key", env: ".env", file: "File" };
+
+/** Access-log entries. `run` and `write` come from the `brain` CLI and agents. */
+export const secretActionLabel: Record<SecretAction, string> = {
+  create: "Created",
+  update: "Changed",
+  delete: "Deleted",
+  run: "Used in a command",
+  write: "Written to a file",
+  show: "Shown or copied",
+  allow: "Agents allowed",
+  deny: "Agents blocked",
 };
 
 export const effortLabel: Record<TriageEffort, string> = { low: "Low", medium: "Medium", high: "High" };

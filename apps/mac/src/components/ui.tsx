@@ -57,6 +57,12 @@ export function Counter({ value, max, unit }: { value: number; max: number; unit
   );
 }
 
+export function Switch({ checked, disabled, label, onChange }: { checked: boolean; disabled?: boolean; label?: string; onChange: (next: boolean) => void }) {
+  return (
+    <button type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} className={`switch${checked ? " on" : ""}`} onClick={() => onChange(!checked)} />
+  );
+}
+
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

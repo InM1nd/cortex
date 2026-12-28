@@ -7,6 +7,7 @@
 import { estimateTokens } from "@cortex/core";
 import type { CortexClient } from "../lib/supabase.ts";
 import { MOCK_USER, seedTables } from "./mockData.ts";
+import { mockVaultState, seedSecrets } from "./mockVault.ts";
 
 type Row = Record<string, unknown>;
 type Result = { data: unknown; error: { message: string; code?: string } | null; count?: number | null };
@@ -31,7 +32,10 @@ const DEFAULTS: Record<string, () => Row> = {
   links: () => ({ created_by: "user", confirmed: true, reason: null }),
   promotions: () => ({ id: crypto.randomUUID(), status: "pending", card_id: null, card_status: null, error: null, claimed_at: null, completed_at: null }),
   projects: () => ({ aliases: [], summary: null, stack: [], tabula_entry_path: null }),
+  secrets: () => ({ project_key: null, description: "", filename: null, env_names: [], agent_access: false }),
 };
+let logId = 1000;
+DEFAULTS.secret_access_log = () => ({ id: ++logId });
 
 /** Unique constraints that produce Postgres `23505` (createNote/accept retry on slug clashes). */
 const UNIQUE: Record<string, string[][]> = {
@@ -40,12 +44,15 @@ const UNIQUE: Record<string, string[][]> = {
   attachments: [["id"]],
   links: [["from_id", "to_id", "kind"]],
   projects: [["key"]],
+  secrets: [["id"], ["name"]],
 };
 
 class MockDb {
   tables = seedTables();
   private listeners = new Set<Listener>();
   signedIn = true;
+  /** Fake secrets are encrypted for real, which takes a moment. */
+  ready = seedSecrets(this.tables);
 
   listen(listener: Listener) {
     this.listeners.add(listener);
@@ -150,7 +157,7 @@ class Query implements PromiseLike<Result> {
   private changes: Row = {};
   private conflict: string[] = [];
   private ignoreDuplicates = false;
-  private sort: { col: string; asc: boolean } | null = null;
+  private sorts: { col: string; asc: boolean }[] = [];
   private max = Infinity;
   private mode: "many" | "single" | "maybe" = "many";
   private head = false;
@@ -216,7 +223,7 @@ class Query implements PromiseLike<Result> {
     return this;
   }
   order(col: string, options?: { ascending?: boolean }) {
-    this.sort = { col, asc: options?.ascending !== false };
+    this.sorts.push({ col, asc: options?.ascending !== false });
     return this;
   }
   limit(count: number) {
@@ -234,7 +241,7 @@ class Query implements PromiseLike<Result> {
 
   then<A = Result, B = never>(onFulfilled?: ((value: Result) => A | PromiseLike<A>) | null, onRejected?: ((reason: unknown) => B | PromiseLike<B>) | null) {
     // A little latency so loading states are visible but brief.
-    return new Promise<Result>((resolve) => setTimeout(() => resolve(this.run()), 60)).then(onFulfilled, onRejected);
+    return this.db.ready.then(() => new Promise<Result>((resolve) => setTimeout(() => resolve(this.run()), 60))).then(onFulfilled, onRejected);
   }
 
   private matching(): Row[] {
@@ -244,6 +251,7 @@ class Query implements PromiseLike<Result> {
   private run(): Result {
     const unique = { message: "duplicate key value violates unique constraint", code: "23505" };
     let rows: Row[] = [];
+    if (this.table.startsWith("secret") && mockVaultState() === "offline") return { data: null, error: { message: "TypeError: Load failed" } };
     if (this.op === "select") {
       rows = this.matching();
       if (this.head) return { data: null, error: null, count: rows.length };
@@ -272,9 +280,9 @@ class Query implements PromiseLike<Result> {
     }
     if (this.op !== "select") this.db.emit(this.table);
 
-    if (this.sort) {
-      const { col, asc } = this.sort;
-      rows = [...rows].sort((a, b) => String(a[col] ?? "").localeCompare(String(b[col] ?? "")) * (asc ? 1 : -1));
+    if (this.sorts.length > 0) {
+      const compare = (a: unknown, b: unknown) => (typeof a === "number" && typeof b === "number" ? a - b : String(a ?? "").localeCompare(String(b ?? "")));
+      rows = [...rows].sort((a, b) => this.sorts.reduce((order, { col, asc }) => order || compare(a[col], b[col]) * (asc ? 1 : -1), 0));
     }
     rows = rows.slice(0, this.max).map((row) => withAliases(clone(row), this.columns));
     const count = this.counted ? rows.length : null;

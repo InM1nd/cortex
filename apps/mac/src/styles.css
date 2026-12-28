@@ -1053,3 +1053,30 @@ select.input { width: auto; min-width: 140px; }
 .trash-days { flex: none; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 [data-ui="console"] .trash-scroll { padding: 10px 14px 18px; }
 [data-ui="console"] .trash-row { border-radius: 8px; padding: 8px 12px; }
+
+/* Secrets (#/secrets): the Notes list and pane, with rows for hidden values. */
+.secret-doc { flex: 1; gap: 18px; }
+.secret-title { font: 600 20px/1.3 var(--mono); overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+.secret-heading { font-size: 13px; font-weight: 600; margin: 0 2px 8px; }
+.secret-name { flex: 0 1 200px; min-width: 0; font: 12.5px var(--mono); }
+.secret-value { flex: 1 1 110px; min-width: 0; margin: 0; font: 12.5px/1.5 var(--mono); }
+pre.secret-value { max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--sunken); border-radius: 6px; padding: 4px 8px; }
+[data-ui="desk"] pre.secret-value { background: var(--surface); }
+.secret-buttons { flex: none; display: flex; gap: 8px; }
+@media (max-width: 1100px) { .secret-name { flex-basis: 100%; } }
+.secret-locked { padding: 16px; border: 1px solid var(--border); border-radius: 12px; color: var(--muted); }
+.secret-unlock { max-width: 520px; text-align: left; }
+.secret-empty-action { justify-content: center; margin-top: 14px; }
+.secret-locked .secret-empty-action { justify-content: flex-start; }
+.secret-input { font-family: var(--mono); font-size: 12.5px; line-height: 1.6; }
+.secret-masked { -webkit-text-security: disc; }
+.secret-file { display: flex; gap: 8px; min-width: 0; }
+.secret-log { list-style: none; margin: 0; padding: 0 2px; font-size: 12.5px; color: var(--text-soft); }
+.secret-log li { display: flex; gap: 12px; padding: 5px 0; border-top: 1px solid var(--hairline); }
+.secret-log li:first-child { border-top: none; }
+.secret-log li > :first-child { flex: 0 0 128px; }
+.secret-log li > .grow, .secret-log time { color: var(--muted); }
+.secret-log time { flex: none; font-variant-numeric: tabular-nums; }
+.secret-status { flex: none; padding: 8px 28px; font-size: 12.5px; color: var(--text-soft); }
+.secret-status:empty { padding: 0; }
+.secret-list-hint, .secret-list-error { padding: 12px 14px; font-size: 12.5px; }
