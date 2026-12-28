@@ -1,4 +1,4 @@
--- Adversarial security checks for 0001–0003 and 0008. Run as the database owner (postgres):
+-- Adversarial security checks for 0001–0003, 0008 and 0011. Run as the database owner (postgres):
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/verify_security.sql
 -- Everything runs in one transaction and is rolled back, so no rows or users are left behind.
 -- Any failed check raises and aborts.
@@ -97,6 +97,11 @@ SELECT id, auth.uid()::text || '/a1-secret.pdf', 'secret.pdf', 'application/pdf'
 FROM notes WHERE slug = 'alice-secret';
 INSERT INTO promotions (note_id, environment_key, project_key)
 SELECT id, 'alice-env', 'alice-proj' FROM notes WHERE slug = 'alice-secret';
+INSERT INTO secret_vaults (key_check, nonce, crypto_version) VALUES ('alice check', repeat('n', 16), 1);
+INSERT INTO secrets (id, name, kind, ciphertext, nonce, crypto_version)
+VALUES ('d1000000-0000-4000-8000-0000000000d1', 'alice-key', 'value', 'alice sealed', repeat('n', 16), 1);
+INSERT INTO secret_access_log (secret_id, secret_name, action, client)
+VALUES ('d1000000-0000-4000-8000-0000000000d1', 'alice-key', 'create', 'cli@alice');
 
 RESET ROLE;
 INSERT INTO t_ids
@@ -460,6 +465,72 @@ BEGIN
     'INSERT INTO captures (client_id, source, kind, raw_text) VALUES (gen_random_uuid(), ''mac'', ''text'', repeat(''a'', 100001))', ARRAY['23514']);
 END $$;
 RESET ROLE;
+
+-- ---------------------------------------------------------------- 8. secrets (0011)
+SELECT pg_temp.act_as('bob');
+DO $$
+DECLARE
+  t text;
+  v_alice uuid := pg_temp.uid('alice');
+  v_secret uuid := 'd1000000-0000-4000-8000-0000000000d1';
+  v_insert text := 'INSERT INTO secrets (id, owner_id, name, kind, ciphertext, nonce, crypto_version, agent_access)
+    VALUES (gen_random_uuid(), %L, ''bob-key'', ''value'', ''x'', repeat(''n'', 16), 1, %L)';
+BEGIN
+  FOREACH t IN ARRAY ARRAY['secret_vaults', 'secrets', 'secret_access_log'] LOOP
+    PERFORM pg_temp.expect_rows(format('bob SELECT %s of alice', t), format('SELECT count(*) FROM public.%I', t), 0);
+  END LOOP;
+  PERFORM pg_temp.expect_rows('bob SELECT alice secret by id',
+    format('SELECT count(*) FROM secrets WHERE id = %L', v_secret), 0);
+  PERFORM pg_temp.expect_rows('bob UPDATE alice secret', 'UPDATE secrets SET agent_access = true', 0);
+  PERFORM pg_temp.expect_rows('bob DELETE alice secret', format('DELETE FROM secrets WHERE id = %L', v_secret), 0);
+
+  -- The vault row and the log are append-only, for their owner too.
+  FOREACH t IN ARRAY ARRAY['secret_vaults', 'secret_access_log'] LOOP
+    PERFORM pg_temp.expect_error(format('UPDATE %s', t), format('UPDATE public.%I SET created_at = now()', t), ARRAY['42501']);
+    PERFORM pg_temp.expect_error(format('DELETE %s', t), format('DELETE FROM public.%I', t), ARRAY['42501']);
+  END LOOP;
+
+  PERFORM pg_temp.expect_error('bob INSERT vault as alice',
+    format('INSERT INTO secret_vaults (owner_id, key_check, nonce, crypto_version) VALUES (%L, ''x'', repeat(''n'', 16), 1)', v_alice),
+    ARRAY['42501', '23505']);
+  PERFORM pg_temp.expect_ok('bob INSERT own vault',
+    'INSERT INTO secret_vaults (key_check, nonce, crypto_version) VALUES (''x'', repeat(''n'', 16), 1)');
+  PERFORM pg_temp.expect_error('bob INSERT secret as alice', format(v_insert, v_alice, false), ARRAY['42501']);
+  PERFORM pg_temp.expect_error('INSERT secret with agent_access on', format(v_insert, pg_temp.uid('bob'), true), ARRAY['42501']);
+  PERFORM pg_temp.expect_ok('bob INSERT own secret', format(v_insert, pg_temp.uid('bob'), false));
+  PERFORM pg_temp.expect_error('bob moves own secret to alice',
+    format('UPDATE secrets SET owner_id = %L', v_alice), ARRAY['42501']);
+  PERFORM pg_temp.expect_error('log row for another owner',
+    format('INSERT INTO secret_access_log (owner_id, secret_id, secret_name, action, client) VALUES (%L, %L, ''x'', ''run'', ''x'')',
+      v_alice, v_secret), ARRAY['42501']);
+  PERFORM pg_temp.expect_error('backdated log row',
+    format('INSERT INTO secret_access_log (secret_id, secret_name, action, client, created_at) VALUES (%L, ''x'', ''run'', ''x'', now())',
+      v_secret), ARRAY['42501']);
+END $$;
+RESET ROLE;
+DO $$
+DECLARE
+  r text;
+  t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['secret_vaults', 'secrets', 'secret_access_log'] LOOP
+    -- service_role too: Edge Functions have no business here.
+    FOREACH r IN ARRAY ARRAY['anon', 'service_role'] LOOP
+      PERFORM pg_temp.expect_error(format('%s SELECT %s', r, t),
+        format('SET LOCAL ROLE %I; SELECT count(*) FROM public.%I', r, t), ARRAY['42501']);
+      ASSERT NOT has_table_privilege(r, format('public.%I', t), 'INSERT, UPDATE, DELETE, TRUNCATE'),
+        format('%s must not write %s', r, t);
+    END LOOP;
+    ASSERT NOT has_table_privilege('authenticated', format('public.%I', t), 'TRUNCATE'), format('TRUNCATE on %s', t);
+    ASSERT (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid = format('public.%I', t)::regclass),
+      format('%s must have ENABLE + FORCE ROW LEVEL SECURITY', t);
+    ASSERT NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = t
+                         AND roles <> ARRAY['authenticated']::name[]), format('%s policies must be for authenticated only', t);
+    PERFORM pg_temp.pass();
+  END LOOP;
+  ASSERT (SELECT NOT agent_access FROM secrets WHERE name = 'alice-key'), 'alice secret must be untouched';
+  PERFORM pg_temp.pass();
+END $$;
 
 SELECT format('verify_security: all %s checks passed', current_setting('verify.checks')) AS result;
 

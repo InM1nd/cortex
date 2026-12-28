@@ -1,5 +1,5 @@
 -- Schema contract checks for 0001_init.sql, 0002_user_defaults.sql, 0003_security_hardening.sql,
--- 0007_done_and_reuse.sql, 0008_notes_trash.sql and 0009_search_vector_threshold.sql. Run as the database owner (postgres):
+-- 0007_done_and_reuse.sql, 0008_notes_trash.sql, 0009_search_vector_threshold.sql and 0011_secrets.sql. Run as the database owner (postgres):
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/verify_schema.sql
 -- Everything runs in one transaction and is rolled back. Any failed check raises and aborts.
 
@@ -420,6 +420,68 @@ BEGIN
   PERFORM ensure_user_defaults();
   RAISE EXCEPTION 'ensure_user_defaults without a user must fail';
 EXCEPTION WHEN invalid_authorization_specification THEN NULL;
+END $$;
+
+-- ---------------------------------------------------------------- secrets (0011)
+SELECT pg_temp.act_as('alice');
+SET LOCAL ROLE authenticated;
+DO $$
+DECLARE
+  v_id uuid := gen_random_uuid();
+  v_nonce text := repeat('n', 16);
+BEGIN
+  BEGIN
+    INSERT INTO secrets (id, name, kind, ciphertext, nonce, crypto_version) VALUES (v_id, 'early', 'value', 'x', v_nonce, 1);
+    RAISE EXCEPTION 'a secret without a vault must fail';
+  EXCEPTION WHEN foreign_key_violation THEN NULL;
+  END;
+
+  INSERT INTO secret_vaults (key_check, nonce, crypto_version) VALUES ('check', v_nonce, 1);
+  BEGIN
+    INSERT INTO secret_vaults (key_check, nonce, crypto_version) VALUES ('other key', v_nonce, 1);
+    RAISE EXCEPTION 'a second vault must fail';
+  EXCEPTION WHEN unique_violation THEN NULL;
+  END;
+
+  INSERT INTO secrets (id, name, project_key, kind, env_names, ciphertext, nonce, crypto_version)
+  VALUES (v_id, 'zebra-credential', 'cortex', 'env', ARRAY['ZEBRA_URL'], 'sealed', v_nonce, 1);
+  ASSERT (SELECT NOT agent_access FROM secrets WHERE id = v_id), 'agent_access must default to false';
+  BEGIN
+    INSERT INTO secrets (id, name, kind, ciphertext, nonce, crypto_version)
+    VALUES (gen_random_uuid(), 'zebra-credential', 'value', 'x', v_nonce, 1);
+    RAISE EXCEPTION 'duplicate secret name must fail';
+  EXCEPTION WHEN unique_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO secrets (id, name, kind, ciphertext, nonce, crypto_version)
+    VALUES (gen_random_uuid(), 'Not A Slug', 'value', 'x', v_nonce, 1);
+    RAISE EXCEPTION 'a secret name that is not a slug must fail';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  UPDATE secrets SET agent_access = true WHERE id = v_id;
+
+  INSERT INTO secret_access_log (secret_id, secret_name, action, client) VALUES (v_id, 'zebra-credential', 'run', 'cli@test');
+  ASSERT (SELECT owner_id = auth.uid() AND created_at = now() FROM secret_access_log WHERE secret_id = v_id),
+    'the server must stamp log rows';
+
+  ASSERT (SELECT count(*) FROM search_notes('zebra-credential', NULL, '*', true, NULL, NULL, 100)) = 0
+     AND (SELECT count(*) FROM search_notes('ZEBRA_URL', NULL, '*', true, NULL, NULL, 100)) = 0,
+    'secrets must stay out of search_notes';
+
+  DELETE FROM projects WHERE key = 'cortex';
+  ASSERT (SELECT project_key IS NULL FROM secrets WHERE id = v_id), 'deleting a project must keep its secrets';
+  DELETE FROM secrets WHERE id = v_id;
+  ASSERT (SELECT count(*) FROM secret_access_log WHERE secret_id = v_id) = 1, 'the log must outlive the secret';
+END $$;
+RESET ROLE;
+
+DO $$
+BEGIN
+  ASSERT NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE schemaname = 'public' AND tablename LIKE 'secret%'),
+    'secret tables must not be published to realtime';
+  ASSERT (SELECT array_agg(tgname::text) FROM pg_trigger WHERE NOT tgisinternal
+            AND tgrelid IN ('secrets'::regclass, 'secret_vaults'::regclass, 'secret_access_log'::regclass))
+         = ARRAY['set_updated_at'], 'secret tables must have no trigger but set_updated_at';
 END $$;
 
 SELECT 'verify_schema: all checks passed' AS result;
