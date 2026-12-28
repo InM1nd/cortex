@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -447,7 +447,7 @@ describe("files", () => {
     writeFileSync(join(outside, "x.txt"), "outside");
     symlinkSync(join(outside, "x.txt"), join(cwd, "escape.txt"));
     symlinkSync(outside, join(cwd, "escape-dir"));
-    for (const path of [join(outside, "x.txt"), "escape.txt", "escape-dir/x.txt", "../../../etc/hosts", "."]) {
+    for (const path of [join(outside, "x.txt"), "escape.txt", "escape-dir/x.txt", relative(cwd, join(outside, "x.txt")), "."]) {
       expect((await save(path)).text, path).toMatch(/outside the working directory/);
     }
     mkdirSync(join(cwd, "sub"));
