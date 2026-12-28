@@ -1,15 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
+  checkSecretMetadata,
   createKeyCheck,
   decodeRecoveryCode,
   decryptSecret,
   encodeRecoveryCode,
   encryptSecret,
   generateVaultKey,
+  importVaultKey,
   looksLikeCredential,
   matchesKeyCheck,
   MAX_SECRET_BYTES,
   SecretCryptoError,
+  secretFileKind,
+  trimFinalNewline,
   type SealedValue,
 } from "./secrets.ts";
 
@@ -122,5 +126,42 @@ describe("looksLikeCredential", () => {
     ]) {
       expect(looksLikeCredential(good), good).toBe(false);
     }
+  });
+});
+
+describe("importVaultKey", () => {
+  it("gives a key that cannot be read back and works like the raw bytes", async () => {
+    const raw = generateVaultKey();
+    const key = await importVaultKey(raw);
+    expect(key.extractable).toBe(false);
+    await expect(crypto.subtle.exportKey("raw", key)).rejects.toThrow();
+    // Either form opens what the other sealed: the CLI uses bytes, the Mac app the imported key.
+    expect(text(await decryptSecret(key, OWNER, ID, await encryptSecret(raw, OWNER, ID, bytes("fake"))))).toBe("fake");
+    expect(text(await decryptSecret(raw, OWNER, ID, await encryptSecret(key, OWNER, ID, bytes("fake"))))).toBe("fake");
+    expect(await matchesKeyCheck(key, OWNER, await createKeyCheck(raw, OWNER))).toBe(true);
+    expect(await matchesKeyCheck(await importVaultKey(generateVaultKey()), OWNER, await createKeyCheck(raw, OWNER))).toBe(false);
+    await expect(importVaultKey(new Uint8Array(31))).rejects.toThrow(/damaged/);
+  });
+});
+
+describe("checkSecretMetadata", () => {
+  const check = (over: Partial<Parameters<typeof checkSecretMetadata>[0]>) => () =>
+    checkSecretMetadata({ name: "pw", kind: "value", data: bytes("correct-horse"), ...over });
+
+  it("refuses bad names, control characters, credentials and the value itself, without repeating them", () => {
+    expect(check({ description: "Fake database", filename: "a.txt" })).not.toThrow();
+    expect(check({ name: "My Password" })).toThrow(/lowercase/);
+    expect(check({ description: "a\u0085b" })).toThrow(/control characters/);
+    expect(check({ description: "x".repeat(201) })).toThrow(/longer than 200/);
+    for (const field of ["description", "filename"]) {
+      expect(check({ [field]: "it is correct-horse" }), field).toThrow(/looks like it contains a credential; (?!.*horse)/);
+    }
+  });
+});
+
+describe("files", () => {
+  it("tells .env files apart and drops only the final newline", () => {
+    expect([".env", ".env.local", "prod.env", ".envrc", "id_test"].map(secretFileKind)).toEqual(["env", "env", "env", "file", "file"]);
+    expect(["a\n", "a\r\n", "a\n\n", "a", ""].map((value) => text(trimFinalNewline(bytes(value))))).toEqual(["a", "a", "a\n", "a", ""]);
   });
 });

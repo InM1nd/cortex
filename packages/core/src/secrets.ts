@@ -1,5 +1,7 @@
 // Client-side encryption for `secrets` (0011_secrets.sql). WebCrypto only, so the CLI and the Mac webview
 // share it: AES-256-GCM, a fresh 96-bit nonce per write, and owner, row id and version authenticated as AAD.
+import { parseEnvFile } from "./envFile.ts";
+import type { SecretKind } from "./schemas.ts";
 
 export const SECRET_CRYPTO_VERSION = 1;
 export const VAULT_KEY_BYTES = 32;
@@ -20,6 +22,17 @@ export class SecretCryptoError extends Error {
     this.name = "SecretCryptoError";
   }
 }
+
+/** A refusal or a user mistake; the message never holds a value. */
+export class SecretError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SecretError";
+  }
+}
+
+/** Raw bytes, or a key from `importVaultKey`, which nothing can read back. */
+export type VaultKey = Uint8Array | CryptoKey;
 
 /** The encrypted columns of a `secrets` row, base64. */
 export interface SealedValue {
@@ -50,27 +63,30 @@ function pad(data: Uint8Array): Bytes {
 const aad = (purpose: string, version: number, ids: readonly string[]) =>
   new TextEncoder().encode(JSON.stringify([purpose, version, ...ids.map((id) => id.toLowerCase())]));
 
-function importKey(vaultKey: Uint8Array, usage: "encrypt" | "decrypt") {
+/** A non-extractable copy of the vault key. The caller may wipe the bytes afterwards. */
+export async function importVaultKey(vaultKey: Uint8Array): Promise<CryptoKey> {
   if (vaultKey.length !== VAULT_KEY_BYTES) throw new SecretCryptoError("the vault key is damaged");
-  return crypto.subtle.importKey("raw", new Uint8Array(vaultKey), "AES-GCM", false, [usage]);
+  return crypto.subtle.importKey("raw", new Uint8Array(vaultKey), "AES-GCM", false, ["encrypt", "decrypt"]);
 }
 
-async function seal(vaultKey: Uint8Array, purpose: string, ids: readonly string[], data: Uint8Array): Promise<SealedValue> {
+const cryptoKey = async (key: VaultKey) => (key instanceof Uint8Array ? importVaultKey(key) : key);
+
+async function seal(vaultKey: VaultKey, purpose: string, ids: readonly string[], data: Uint8Array): Promise<SealedValue> {
   const nonce = crypto.getRandomValues(new Uint8Array(NONCE_BYTES));
   const sealed = await crypto.subtle.encrypt(
     { name: "AES-GCM", iv: nonce, additionalData: aad(purpose, SECRET_CRYPTO_VERSION, ids) },
-    await importKey(vaultKey, "encrypt"),
+    await cryptoKey(vaultKey),
     pad(data),
   );
   return { ciphertext: toBase64(new Uint8Array(sealed)), nonce: toBase64(nonce), crypto_version: SECRET_CRYPTO_VERSION };
 }
 
 /** Null when authentication fails: wrong key, changed bytes, or a row that belongs elsewhere. */
-async function open(vaultKey: Uint8Array, purpose: string, ids: readonly string[], sealed: SealedValue): Promise<Bytes | null> {
+async function open(vaultKey: VaultKey, purpose: string, ids: readonly string[], sealed: SealedValue): Promise<Bytes | null> {
   if (sealed.crypto_version !== SECRET_CRYPTO_VERSION) {
     throw new SecretCryptoError(`unsupported encryption version ${sealed.crypto_version}: update Cortex on this device`);
   }
-  const key = await importKey(vaultKey, "decrypt");
+  const key = await cryptoKey(vaultKey);
   let padded: Bytes;
   try {
     const additionalData = aad(purpose, sealed.crypto_version, ids);
@@ -87,24 +103,24 @@ const KEY_CHECK = "cortex-vault-check";
 
 export const generateVaultKey = (): Bytes => crypto.getRandomValues(new Uint8Array(VAULT_KEY_BYTES));
 
-export async function encryptSecret(vaultKey: Uint8Array, ownerId: string, secretId: string, data: Uint8Array): Promise<SealedValue> {
+export async function encryptSecret(vaultKey: VaultKey, ownerId: string, secretId: string, data: Uint8Array): Promise<SealedValue> {
   if (data.length > MAX_SECRET_BYTES) throw new SecretCryptoError(`a secret can hold at most ${MAX_SECRET_BYTES} bytes`);
   return seal(vaultKey, SECRET, [ownerId, secretId], data);
 }
 
-export async function decryptSecret(vaultKey: Uint8Array, ownerId: string, secretId: string, sealed: SealedValue): Promise<Bytes> {
+export async function decryptSecret(vaultKey: VaultKey, ownerId: string, secretId: string, sealed: SealedValue): Promise<Bytes> {
   const data = await open(vaultKey, SECRET, [ownerId, secretId], sealed);
   if (!data) throw new SecretCryptoError("cannot decrypt this secret: wrong vault key, or the stored data was changed");
   return data;
 }
 
-export async function createKeyCheck(vaultKey: Uint8Array, ownerId: string): Promise<VaultKeyCheck> {
+export async function createKeyCheck(vaultKey: VaultKey, ownerId: string): Promise<VaultKeyCheck> {
   const { ciphertext, ...rest } = await seal(vaultKey, KEY_CHECK, [ownerId], new Uint8Array());
   return { key_check: ciphertext, ...rest };
 }
 
 /** Whether `vaultKey` is the key this vault was set up with. */
-export async function matchesKeyCheck(vaultKey: Uint8Array, ownerId: string, check: VaultKeyCheck): Promise<boolean> {
+export async function matchesKeyCheck(vaultKey: VaultKey, ownerId: string, check: VaultKeyCheck): Promise<boolean> {
   return (await open(vaultKey, KEY_CHECK, [ownerId], { ...check, ciphertext: check.key_check })) !== null;
 }
 
@@ -169,3 +185,60 @@ export const looksLikeCredential = (text: string) => CREDENTIAL_PATTERNS.some((p
 export const SECRET_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const MAX_SECRET_NAME_CHARS = 80;
 export const MAX_SECRET_DESCRIPTION_CHARS = 200;
+
+export const SECRET_NAME_RULE = `a secret name is at most ${MAX_SECRET_NAME_CHARS} lowercase letters, digits and dashes, like prod-db-password`;
+
+export interface SecretMetadata {
+  name: string;
+  kind: SecretKind;
+  data: Uint8Array;
+  description?: string | undefined;
+  filename?: string | undefined;
+}
+
+/** Metadata is stored unencrypted: nothing in it may be, or contain, a credential. */
+export function checkSecretMetadata({ name, kind, data, description = "", filename = "" }: SecretMetadata): void {
+  if (!SECRET_NAME_PATTERN.test(name) || name.length > MAX_SECRET_NAME_CHARS) throw new SecretError(SECRET_NAME_RULE);
+  if (description.length > MAX_SECRET_DESCRIPTION_CHARS) {
+    throw new SecretError(`the description is longer than ${MAX_SECRET_DESCRIPTION_CHARS} characters`);
+  }
+  const value = kind === "value" ? new TextDecoder("utf-8", { ignoreBOM: true }).decode(data) : "";
+  for (const [field, text] of Object.entries({ name, description, "file name": filename })) {
+    // Control characters (category Cc).
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(text)) throw new SecretError(`the ${field} contains control characters`);
+    if (looksLikeCredential(text) || (value.length >= 4 && text.includes(value))) {
+      throw new SecretError(`the ${field} looks like it contains a credential; names, descriptions and file names are stored unencrypted`);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Values
+// ---------------------------------------------------------------------------
+
+export function decodeSecretText(data: Uint8Array): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
+  } catch {
+    throw new SecretError("not UTF-8 text");
+  }
+}
+
+/** Variables of an `env` secret. */
+export function secretEnvVars(data: Uint8Array): Map<string, string> {
+  const vars = parseEnvFile(decodeSecretText(data));
+  if (vars.size === 0) throw new SecretError("no NAME=value lines found");
+  if ([...vars.keys()].some((name) => name.length > 100 || looksLikeCredential(name))) {
+    throw new SecretError("a variable name looks like it contains a credential; variable names are stored unencrypted");
+  }
+  return vars;
+}
+
+/** `env` for `.env`, `.env.local`, `prod.env`; any other file is kept as it is. */
+export const secretFileKind = (filename: string): SecretKind => (/^\.env(?:\.|$)|\.env$/i.test(filename) ? "env" : "file");
+
+/** A single value without the newline that editors and `echo` add. */
+export function trimFinalNewline(data: Uint8Array): Uint8Array {
+  const end = data.at(-1) !== 0x0a ? data.length : data.at(-2) === 0x0d ? data.length - 2 : data.length - 1;
+  return data.subarray(0, end);
+}

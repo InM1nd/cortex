@@ -2,7 +2,8 @@ import { spawn } from "node:child_process";
 import { constants } from "node:os";
 import { Transform, type Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { envVars, openSecret, SecretError, type SecretContext } from "./secrets.ts";
+import { SecretError, secretEnvVars } from "@cortex/core";
+import { openSecret, type SecretContext } from "./secrets.ts";
 
 const MASK = Buffer.from("***");
 /** Shorter values of an env file (`1`, `dev`) are not masked: they would blot out ordinary output. */
@@ -83,7 +84,7 @@ export async function collectEnv(ctx: SecretContext, specs: readonly string[]): 
       if (kind === "env" && variable !== null) throw new SecretError(`"${name}" is an env file with its own variable names: pass just ${name}`);
     });
     if (variable === null) {
-      for (const [key, value] of envVars(data)) {
+      for (const [key, value] of secretEnvVars(data)) {
         add(key, value, name);
         if (Buffer.byteLength(value) >= MIN_MASKED_BYTES) values.push(value);
       }

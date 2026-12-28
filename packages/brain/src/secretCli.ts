@@ -1,11 +1,10 @@
 import { parseArgs } from "node:util";
-import { MAX_SECRET_BYTES, SecretKindSchema } from "@cortex/core";
+import { decodeSecretText, MAX_SECRET_BYTES, SecretError, SecretKindSchema, trimFinalNewline } from "@cortex/core";
 import type { prompt } from "./prompt.ts";
 import { readSecretFile, writeSecret, type SecretFile } from "./secretFiles.ts";
 import { collectEnv, runWithSecrets, type RunStreams } from "./secretRun.ts";
 import {
   clientLabel,
-  decodeText,
   formatSecret,
   initVault,
   needsPerson,
@@ -13,10 +12,8 @@ import {
   removeSecret,
   savedLine,
   saveSecret,
-  SecretError,
   setAgentAccess,
   showRecoveryCode,
-  trimNewline,
   unlockVault,
   writtenLine,
   type SecretContext,
@@ -152,7 +149,7 @@ export async function secretCommand(argv: readonly string[], io: SecretIO): Prom
         {
           name,
           kind,
-          data: kind === "value" ? trimNewline(input.data) : input.data,
+          data: kind === "value" ? trimFinalNewline(input.data) : input.data,
           description: values.description?.trim(),
           projectKey: secretProject(ctx.store, io, values.project),
           filename: input.filename,
@@ -187,7 +184,7 @@ export async function secretCommand(argv: readonly string[], io: SecretIO): Prom
     case "show": {
       const name = onlyName();
       if (!io.interactive) throw needsPerson("show");
-      io.print(decodeText((await openSecret(await context(), name, "show")).data));
+      io.print(decodeSecretText((await openSecret(await context(), name, "show")).data));
       return 0;
     }
     case "log": {

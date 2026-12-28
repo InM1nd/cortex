@@ -198,6 +198,12 @@ describe("vault key stores", () => {
     for (const store of both) expect(await store.read(), store.location).not.toBeNull();
   });
 
+  it("use the Keychain account that the Mac app looks up", () => {
+    // The same vector is in apps/mac/src-tauri/src/vault_key.rs.
+    const store = new KeychainVaultKeyStore("/Users/example/.config/cortex", "00000000-0000-4000-8000-00000000a11c", fakeSecurity().run);
+    expect(store.location).toMatch(/service dev\.inm1nd\.cortex\.vault, account 30fa41045cdf7fbb24d47438793405d1751beb65276cecd9e651d767b3a0410d$/);
+  });
+
   it("report a write that the Keychain dropped or refused, without the key", async () => {
     const { security, dir } = stores();
     const store = new KeychainVaultKeyStore(dir, "user-1", security.run);

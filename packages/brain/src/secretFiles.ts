@@ -2,9 +2,9 @@ import { spawnSync } from "node:child_process";
 import { constants, existsSync } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { MAX_SECRET_BYTES, type SecretKind } from "@cortex/core";
+import { MAX_SECRET_BYTES, SecretError, secretFileKind, type SecretKind } from "@cortex/core";
 import { placePrivateFile } from "./secretStore.ts";
-import { openSecret, SecretError, type SecretContext } from "./secrets.ts";
+import { openSecret, type SecretContext } from "./secrets.ts";
 import type { SecretMeta } from "./store.ts";
 
 export interface SecretFile {
@@ -33,7 +33,7 @@ export async function readSecretFile(cwd: string, path: string, root?: string): 
     if (info.size > MAX_SECRET_BYTES) throw new SecretError(`larger than ${MAX_SECRET_BYTES / 1024} KB: ${real}`);
     const data = await file.readFile();
     const filename = basename(path);
-    return { path: real, filename, kind: /^\.env(?:\.|$)|\.env$/i.test(filename) ? "env" : "file", data };
+    return { path: real, filename, kind: secretFileKind(filename), data };
   } finally {
     await file.close();
   }

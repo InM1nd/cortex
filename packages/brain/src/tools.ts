@@ -15,6 +15,7 @@ import {
   packNotesWithinBudget,
   resolveWikilinkSlugs,
   slugify,
+  trimFinalNewline,
   utf8ByteLength,
   type NoteStatus,
   type PackOmission,
@@ -27,7 +28,7 @@ import { connectionLine, projectDir, safeFileName, sortConnections, WIKILINK_REA
 import { loadMirrorNotes, searchMirrorNotes, type MirrorNote } from "./offline.ts";
 import { detectRepo, ensureProjectRegistered, repoKeys } from "./repo.ts";
 import { readSecretFile, writeSecret } from "./secretFiles.ts";
-import { clientLabel, formatSecret, savedLine, saveSecret, trimNewline, writtenLine, type SecretContext } from "./secrets.ts";
+import { clientLabel, formatSecret, savedLine, saveSecret, writtenLine, type SecretContext } from "./secrets.ts";
 import { createVaultKeyStore, type VaultKeyStore } from "./secretStore.ts";
 import { ConflictError, type AttachmentMeta, type BrainStore, type LinkDetailRow, type NoteDoc, type NoteGraphItem } from "./store.ts";
 
@@ -986,7 +987,7 @@ export async function brainSecretSave(ctx: ToolContext, input: unknown): Promise
   const saved = await saveSecret(secrets, {
     name: args.name,
     kind,
-    data: kind === "value" ? trimNewline(file.data) : file.data,
+    data: kind === "value" ? trimFinalNewline(file.data) : file.data,
     description: args.description,
     projectKey: secretProject(secrets.store, ctx, args.project),
     filename: file.filename,

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import {
+  checkSecretMetadata,
   createKeyCheck,
   decodeRecoveryCode,
   decryptSecret,
@@ -9,23 +10,15 @@ import {
   generateVaultKey,
   looksLikeCredential,
   matchesKeyCheck,
-  MAX_SECRET_DESCRIPTION_CHARS,
-  MAX_SECRET_NAME_CHARS,
-  parseEnvFile,
   SECRET_NAME_PATTERN,
+  SECRET_NAME_RULE,
+  SecretError,
+  secretEnvVars,
   type SecretAction,
   type SecretKind,
 } from "@cortex/core";
 import type { VaultKeyStore } from "./secretStore.ts";
 import { ConflictError, type SecretMeta, type SecretRow, type SecretRows } from "./store.ts";
-
-/** A refusal or a user mistake; the message never holds a value. */
-export class SecretError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "SecretError";
-  }
-}
 
 export interface SecretContext {
   store: SecretRows;
@@ -116,7 +109,7 @@ export async function showRecoveryCode(ctx: SecretContext): Promise<string> {
 
 async function findSecret({ store }: SecretContext, name: string): Promise<SecretRow> {
   // An invalid name may be a pasted value: do not repeat it.
-  if (!SECRET_NAME_PATTERN.test(name) || looksLikeCredential(name)) throw new SecretError(NAME_RULE);
+  if (!SECRET_NAME_PATTERN.test(name) || looksLikeCredential(name)) throw new SecretError(SECRET_NAME_RULE);
   const secret = await store.getSecret(name);
   if (!secret) throw new SecretError(`no secret named "${name}": see \`brain secret list\``);
   return secret;
@@ -154,8 +147,6 @@ export async function openSecret(
   return { meta, data: await decryptSecret(key, ctx.store.userId, secret.id, { ciphertext, nonce, crypto_version }) };
 }
 
-const NAME_RULE = `a secret name is at most ${MAX_SECRET_NAME_CHARS} lowercase letters, digits and dashes, like prod-db-password`;
-
 export interface SecretInput {
   name: string;
   kind: SecretKind;
@@ -165,39 +156,6 @@ export interface SecretInput {
   /** Undefined keeps the stored project. Called only once the name is known to be a name, not a pasted value. */
   projectKey?: (exists: boolean) => Promise<string | null | undefined>;
   filename?: string | undefined;
-}
-
-/** Metadata is stored unencrypted: nothing in it may be, or contain, a credential. */
-function checkMetadata({ name, kind, data, description = "", filename = "" }: SecretInput): void {
-  if (!SECRET_NAME_PATTERN.test(name) || name.length > MAX_SECRET_NAME_CHARS) throw new SecretError(NAME_RULE);
-  if (description.length > MAX_SECRET_DESCRIPTION_CHARS) {
-    throw new SecretError(`the description is longer than ${MAX_SECRET_DESCRIPTION_CHARS} characters`);
-  }
-  const value = kind === "value" ? Buffer.from(data).toString("utf8") : "";
-  for (const [field, text] of Object.entries({ name, description, "file name": filename })) {
-    if (/\p{Cc}/u.test(text)) throw new SecretError(`the ${field} contains control characters`);
-    if (looksLikeCredential(text) || (value.length >= 4 && text.includes(value))) {
-      throw new SecretError(`the ${field} looks like it contains a credential; names, descriptions and file names are stored unencrypted`);
-    }
-  }
-}
-
-export const decodeText = (data: Uint8Array): string => {
-  try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
-  } catch {
-    throw new SecretError("not UTF-8 text");
-  }
-};
-
-/** Variables of an `env` secret. */
-export function envVars(data: Uint8Array): Map<string, string> {
-  const vars = parseEnvFile(decodeText(data));
-  if (vars.size === 0) throw new SecretError("no NAME=value lines found");
-  if ([...vars.keys()].some((name) => name.length > 100 || looksLikeCredential(name))) {
-    throw new SecretError("a variable name looks like it contains a credential; variable names are stored unencrypted");
-  }
-  return vars;
 }
 
 export interface SavedSecret {
@@ -211,9 +169,9 @@ export interface SavedSecret {
  * at the terminal; without it an existing secret needs `agent_access`.
  */
 export async function saveSecret(ctx: SecretContext, input: SecretInput, confirmReplace?: () => Promise<void>): Promise<SavedSecret> {
-  checkMetadata(input);
+  checkSecretMetadata(input);
   if (input.data.length === 0) throw new SecretError("the value is empty");
-  const envNames = input.kind === "env" ? [...envVars(input.data).keys()] : [];
+  const envNames = input.kind === "env" ? [...secretEnvVars(input.data).keys()] : [];
   const { store } = ctx;
   const existing = await store.getSecret(input.name);
   if (existing) {
@@ -289,9 +247,3 @@ export const savedLine = (name: string, { created, envNames, agentAccess }: Save
 
 export const writtenLine = (path: string, { env_names }: SecretMeta) =>
   `wrote ${path} (0600)${env_names.length > 0 ? `: ${env_names.join(", ")}` : ""}`;
-
-/** A single value without the newline that editors and `echo` add. */
-export const trimNewline = (data: Uint8Array): Uint8Array => {
-  const end = data.at(-1) !== 0x0a ? data.length : data.at(-2) === 0x0d ? data.length - 2 : data.length - 1;
-  return data.subarray(0, end);
-};
