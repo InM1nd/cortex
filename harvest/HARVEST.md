@@ -26,9 +26,15 @@ brain status           # session, server reachability, repo key of the cwd
 **Agents work with Cortex only through the `brain_*` MCP tools.** Never read `~/.config/cortex/*` or
 the Keychain item, and never call the REST API with a token taken from them.
 
-Register the MCP server. It has 8 tools, and their schemas cost under 1400 tokens: `brain_search`,
+**Never save a secret** (password, API key, `.env` content) in a note or a capture, and never paste one into a tool
+call. Tell the user, or store the file with `brain_secret_save` and use it through `brain secret run <name> -- <command>`.
+Agents need the user's `brain secret allow <name>` first. See
+[Secrets](../packages/brain/README.md#secrets).
+
+Register the MCP server. It has 11 tools, and their schemas cost under 1400 tokens: `brain_search`,
 `brain_get`, `brain_save`, `brain_create_project`, `brain_update_status`, `brain_link`,
-`brain_unlink` and `brain_get_graph`.
+`brain_unlink`, `brain_get_graph`, `brain_secret_list`, `brain_secret_save` and
+`brain_secret_write`.
 
 **Claude Code**
 
@@ -67,6 +73,7 @@ args = ["mcp"]
 - **Gate on the line, not the body:** results always fill the limit and include other stacks. `brain_get` only ids whose title/summary `[stack]` prefix matches this repo's stack or says `any …`; ignore the rest silently. After get, drop the note if its `Skip when` matches.
 - **Save reusable wins:** `brain_save` as draft: title starts with the stack token, summary `[stack tokens] imperative…` ≤160 chars, 3–6 tags from the canonical list, body_md ≤6000 bytes, `source` with repo_key/path/blob_sha.
 - **Cortex only through MCP:** use the `brain_*` tools for everything, including projects, statuses and links. Never read `~/.config/cortex/*` or the Keychain, never call the Cortex API directly.
+- **Secrets:** never put a password, key or `.env` content into notes, captures or tool arguments. List with `brain_secret_list`, use with `brain secret run <env-secret> VAR=<value-secret> -- <command>`, store files with `brain_secret_save`. If access is off, ask the user to run `brain secret allow <name>`.
 ```
 
 The MCP server scopes searches to the repo in its working directory plus `_shared`; outside a git

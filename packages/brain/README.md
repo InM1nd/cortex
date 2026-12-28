@@ -13,7 +13,7 @@ brain status
 | Command | What it does |
 | --- | --- |
 | `brain login [--url] [--anon-key] [--email] [--password \| --otp]` | Stores the session (see [Credentials](#credentials)) and calls `ensure_user_defaults()` |
-| `brain logout` | Removes the stored tokens and `config.json` from this machine |
+| `brain logout` | Removes the stored tokens and `config.json` from this machine; the [vault key](#secrets) stays |
 | `brain whoami` | Account, server, credential store and token expiry; never the tokens |
 | `brain status` | Session, credential store, server reachability and the repo key of the cwd |
 | `brain mcp` | MCP server with the [tools](#mcp-tools) below (schemas ≤ 1400 tokens, see `tools.test.ts`) |
@@ -21,6 +21,7 @@ brain status
 | `brain capture <text>` | Inbox capture (`source: mcp`) for LLM triage |
 | `brain search <query> [--project <key\|*>] [--type] [--limit]` | Same output as `brain_search`, with the same offline fallback |
 | `brain check [dir]` | Flags notes whose `source.path` no longer matches `source.blob_sha`, clears the flag when it matches again, reports `tabula check`, and records `.tabula/ENTRY.md` on the project card |
+| `brain secret <command>` | Encrypted passwords, API keys and `.env` files, see [Secrets](#secrets) |
 
 ## MCP tools
 
@@ -37,6 +38,9 @@ from them: they are the user's credentials.
 | `brain_update_status` | Moves notes to `draft`, `active`, `done` or `archived` |
 | `brain_link` / `brain_unlink` | Adds or removes typed links, one in the top-level fields or many in `links` |
 | `brain_get_graph` | Map of projects, hub notes and links |
+| `brain_secret_list` | Names, projects and variable names of stored [secrets](#secrets); never values |
+| `brain_secret_save` | Encrypts a file from the working directory; takes a `file_path`, never a value |
+| `brain_secret_write` | Writes a secret to a git-ignored 0600 file; returns the path and variable names |
 
 `brain_save` details:
 
@@ -81,6 +85,77 @@ The access and refresh tokens are kept apart from the rest of the session:
   programs of the same user, which can run `/usr/bin/security` too. Hence the rule for agents above.
 - Error messages are redacted (JWTs, `Bearer …`, token fields) before they are printed or returned
   to an agent. Note bodies are returned unchanged.
+
+## Secrets
+
+Passwords, API keys, `.env` and key files, encrypted on this device before they are stored. **Never put a
+secret into a note or Quick Capture:** those are sent to an LLM, indexed for search and mirrored to
+`~/brain` in plain text. Secrets live in tables of their own that none of this touches.
+
+### Setup
+
+```sh
+brain secret init        # once per account, in a terminal; shows the recovery code
+brain secret unlock      # on every other device, with the recovery code
+brain secret recovery    # shows the code again on an unlocked device
+```
+
+- The recovery code *is* the vault key, in a form a person can type. Write it down or keep it in a
+  password manager, not on the same computer. The server never receives it.
+- **If you lose every unlocked device and the recovery code, the secrets cannot be recovered**, by anyone.
+- `init` never replaces a vault, and nothing replaces a key that is already on the device.
+- The key is in the macOS Keychain (service `dev.inm1nd.cortex.vault`), or in
+  `~/.config/cortex/.vault-key-<id>` (0600) on Linux, WSL and with `CORTEX_SECRET_BACKEND=file`. There is
+  no silent fallback from the Keychain to a file.
+- `brain logout` keeps the key, because it may be the only copy, and prints where it is. Without a session it
+  opens nothing. To retire a device, first check that you have the recovery code, then delete that item.
+
+### Use
+
+```sh
+brain secret set prod-db-password --description "Production database"   # hidden prompt
+printf %s "$TOKEN" | brain secret set ci-token                          # stdin
+brain secret set app-env --file .env                                    # kind env: variable names stay visible
+brain secret list
+brain secret run app-env PGPASSWORD=prod-db-password -- npm start
+brain secret write app-env --to .env [--force]
+brain secret log
+```
+
+- Kinds: `value` (one string, a final newline is dropped), `env` (a `.env` file) and `file` (anything else, up
+  to 64 KB). `--file` picks `env` for `.env*` names and `file` otherwise; `--kind` overrides it.
+- `run` takes env secrets by name and value secrets as `VAR=name`. It sets the variables for the command only,
+  uses no shell, and passes on signals and the exit code.
+- `run` masks the values as `***` in output that does not go straight to a person's terminal. Only the exact text
+  is found: not base64, URL-encoded or JSON-escaped forms, and not `.env` values shorter than 4 bytes.
+- `write` refuses symlinks, existing files without `--force`, and inside a git repository any path that is
+  tracked or not ignored.
+- `.env` files: quotes and multiline values work, `#` starts a comment only after a space, `$VAR` is not
+  expanded. A line that is not `NAME=value` is an error.
+- Everything needs the server. Neither values nor ciphertext are cached on disk.
+
+### Agents
+
+Access is per secret and **off** for every new one. Turn it on in your own terminal with
+`brain secret allow <name>`, off with `deny`. Without it an agent, script or pipe can see that the secret exists,
+and `run`, `write` and replacing it are refused with a message that tells the agent to ask you. `allow`,
+`rm`, `init`, `unlock` and `recovery` work only in an interactive terminal; terminals opened by a known coding
+agent do not count.
+
+An agent works like this: `brain_secret_list`, then `brain secret run … -- <command>` in its shell. To store a
+credential it already has in a file, it calls `brain_secret_save` with the path, and tells you that the plain file is
+still there. No MCP tool returns a value, changes access or deletes a secret.
+
+### What this protects against
+
+- **The server and its backups** hold AES-256-GCM ciphertext, padded to 256-byte steps, and plain metadata: name,
+  project, kind, description, file name, variable names, access flag and the access log. `brain` rejects metadata that
+  looks like a credential. Someone who controls the server cannot read values, but could change metadata (the access flag
+  too), delete rows or bring back an older version.
+- **Accidental exposure to a model**: values stay out of tool results, errors, logs and captured output.
+- **Not a malicious agent on your computer.** Agents run as you: they can read the Keychain item or key file, fake a
+  terminal, and a command they run with a secret can send it anywhere. Allow only what you would hand over, and prefer
+  keys with narrow rights. The access log is written by the clients, so it is a record, not proof.
 
 ## Sessions shared by many processes
 
