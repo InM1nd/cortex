@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS public.secret_access_log (
   owner_id    uuid NOT NULL DEFAULT auth.uid(),
   secret_id   uuid NOT NULL,
   secret_name text NOT NULL CHECK (char_length(secret_name) <= 80),
-  action      text NOT NULL CHECK (action IN ('create', 'update', 'delete', 'run', 'write', 'allow', 'deny')),
+  action      text NOT NULL CHECK (action IN ('create', 'update', 'delete', 'run', 'write', 'show', 'allow', 'deny')),
   client      text NOT NULL CHECK (char_length(client) <= 100),
   created_at  timestamptz NOT NULL DEFAULT now()
 );

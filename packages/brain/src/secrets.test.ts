@@ -88,6 +88,19 @@ async function seed(access = false) {
   if (access) for (const name of ["pw", "app-env"]) await secret(["allow", name], { person: true, answers: [name] });
 }
 
+describe("show", () => {
+  it("prints a value to a person only, even with agent access on, and logs it", async () => {
+    await seed(true);
+    printed = [];
+    await expect(secret(["show", "pw"])).rejects.toThrow(/interactive terminal/);
+    expect(printed).toEqual([]);
+    expect(store.secretLog.some((l) => l.action === "show")).toBe(false);
+    await secret(["show", "pw"], { person: true });
+    expect(printed).toEqual([VALUE]);
+    expect(store.secretLog.at(-1)?.action).toBe("show");
+  });
+});
+
 describe("vault", () => {
   it("init shows the code to a person only, and unlock accepts it on a second device", async () => {
     for (const command of ["init", "unlock", "recovery"]) await expect(secret([command]), command).rejects.toThrow(/interactive terminal/);
@@ -181,7 +194,7 @@ describe("vault", () => {
   it("counts a pseudo-terminal of a coding agent as non-interactive", () => {
     const tty = [{ isTTY: true }, { isTTY: true }];
     expect(isInteractive({}, tty)).toBe(true);
-    expect(isInteractive({ CODEX_CI: "1" }, tty)).toBe(false);
+    for (const name of ["CODEX_CI", "T3CODE_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID"]) expect(isInteractive({ [name]: "1" }, tty), name).toBe(false);
     expect(isInteractive({}, [{ isTTY: true }, {}])).toBe(false);
   });
 });

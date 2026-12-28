@@ -36,8 +36,11 @@ export interface SecretContext {
   client: string;
 }
 
-/** Set by coding agents, some of which run commands in a pseudo-terminal that looks like a person. */
-const AGENT_VARS = ["AI_AGENT", "CLAUDECODE", "CODEX_CI", "CODEX_SANDBOX", "CODEX_THREAD_ID", "CURSOR_AGENT", "GEMINI_CLI", "OPENCODE"];
+/**
+ * Set by coding agents, some of which run commands in a pseudo-terminal that looks like a person.
+ * Tandem gives T3CODE_THREAD_ID to every agent it starts, whatever the provider.
+ */
+const AGENT_VARS = ["AI_AGENT", "ANTIGRAVITY_CONVERSATION_ID", "CLAUDECODE", "CODEX_CI", "CODEX_SANDBOX", "CODEX_THREAD_ID", "CURSOR_AGENT", "GEMINI_CLI", "OPENCODE", "T3CODE_THREAD_ID"];
 
 export function isInteractive(
   env: NodeJS.ProcessEnv = process.env,
@@ -139,7 +142,7 @@ export interface OpenedSecret {
 export async function openSecret(
   ctx: SecretContext,
   name: string,
-  action: "run" | "write",
+  action: "run" | "write" | "show",
   check?: (meta: SecretMeta) => void,
 ): Promise<OpenedSecret> {
   const secret = await findSecret(ctx, name);
@@ -179,7 +182,7 @@ function checkMetadata({ name, kind, data, description = "", filename = "" }: Se
   }
 }
 
-const decodeText = (data: Uint8Array): string => {
+export const decodeText = (data: Uint8Array): string => {
   try {
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
   } catch {
@@ -266,7 +269,7 @@ export async function removeSecret(ctx: SecretContext, name: string, confirm: ()
 }
 
 export const needsPerson = (command: string) =>
-  new SecretError(`\`brain secret ${command}\` works only for a person in an interactive terminal: ask the user to run it`);
+  new SecretError(`\`brain secret ${command}\` works only for a person in an interactive terminal: ask the user to run it in a terminal outside the coding agent`);
 
 export function formatSecret(secret: SecretMeta): string {
   return [

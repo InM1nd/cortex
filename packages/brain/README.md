@@ -119,6 +119,7 @@ brain secret set app-env --file .env                                    # kind e
 brain secret list
 brain secret run app-env PGPASSWORD=prod-db-password -- npm start
 brain secret write app-env --to .env [--force]
+brain secret show app-env    # prints the value, for a person only; change it with `brain secret set`
 brain secret log
 ```
 
@@ -139,7 +140,7 @@ brain secret log
 Access is per secret and **off** for every new one. Turn it on in your own terminal with
 `brain secret allow <name>`, off with `deny`. Without it an agent, script or pipe can see that the secret exists,
 and `run`, `write` and replacing it are refused with a message that tells the agent to ask you. `allow`,
-`rm`, `init`, `unlock` and `recovery` work only in an interactive terminal; terminals opened by a known coding
+`rm`, `show`, `init`, `unlock` and `recovery` work only in an interactive terminal; terminals opened by a known coding
 agent do not count.
 
 An agent works like this: `brain_secret_list`, then `brain secret run … -- <command>` in its shell. To store a

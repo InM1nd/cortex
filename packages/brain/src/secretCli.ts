@@ -5,9 +5,11 @@ import { readSecretFile, writeSecret, type SecretFile } from "./secretFiles.ts";
 import { collectEnv, runWithSecrets, type RunStreams } from "./secretRun.ts";
 import {
   clientLabel,
+  decodeText,
   formatSecret,
   initVault,
   needsPerson,
+  openSecret,
   removeSecret,
   savedLine,
   saveSecret,
@@ -38,6 +40,7 @@ Use:
                                    run a command with secrets in its environment; captured output is masked
   brain secret write <name> --to <path> [--force]
                                    0600 file; refused inside a git repository unless the path is ignored
+  brain secret show <name>         print the value; interactive terminal only. To change it: brain secret set <name>
   brain secret log [<name>] [--limit <n>]
 
 Control (allow and rm: interactive terminal only):
@@ -179,6 +182,12 @@ export async function secretCommand(argv: readonly string[], io: SecretIO): Prom
       if (name === undefined || rest.length > 0 || !values.to) throw usage("write <name> --to <path> [--force]");
       const { path, meta } = await writeSecret(await context(), name, { cwd: io.cwd, path: values.to, overwrite: values.force });
       io.print(writtenLine(path, meta));
+      return 0;
+    }
+    case "show": {
+      const name = onlyName();
+      if (!io.interactive) throw needsPerson("show");
+      io.print(decodeText((await openSecret(await context(), name, "show")).data));
       return 0;
     }
     case "log": {

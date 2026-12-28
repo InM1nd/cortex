@@ -44,7 +44,7 @@ export const PromotionStatusSchema = z.enum(["pending", "claimed", "created", "f
 export const AttachmentStatusSchema = z.enum(["queued", "processing", "ready", "failed"]);
 /** `value`: one string; `env`: a .env file; `file`: any other file. */
 export const SecretKindSchema = z.enum(["value", "env", "file"]);
-export const SecretActionSchema = z.enum(["create", "update", "delete", "run", "write", "allow", "deny"]);
+export const SecretActionSchema = z.enum(["create", "update", "delete", "run", "write", "show", "allow", "deny"]);
 export const TriageProviderSchema = z.enum(["anthropic", "gemini", "openai"]);
 export const TriageEffortSchema = z.enum(["low", "medium", "high"]);
 
