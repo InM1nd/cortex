@@ -6,10 +6,10 @@ import type {
   ThinkingConfig,
   UploadFileParameters,
 } from "npm:@google/genai@3.6.1";
-import { z } from "npm:zod@4.6.7";
 import { bytesToBase64 } from "../budget.ts";
 import { EMBEDDING_DIMENSIONS, TRIAGE_JSON_SCHEMA } from "../schemas.ts";
 import type { TriageEffort, TriageResult } from "../schemas.ts";
+import { EXTRACT_JSON_SCHEMA, extractPrompt, parseExtractedFile } from "./extract.ts";
 import { transcribePrompt, transcribeThinking } from "./transcribePrompt.ts";
 import { LlmOutputError, parseJsonText, parseTriagePayload } from "./types.ts";
 import type {
@@ -43,22 +43,21 @@ export interface GeminiAdapterOptions {
   embedModel?: string;
 }
 
-export type GeminiAdapter = LlmAdapter & Transcriber & Embedder & FileExtractor;
+/** One file for several calls: encoded or uploaded on first use, deleted by `release`. */
+export interface GeminiMedia {
+  part(): Promise<Part>;
+  release(): Promise<void>;
+}
+
+export interface GeminiAdapter extends LlmAdapter, Transcriber, Embedder, FileExtractor {
+  openMedia(data: Uint8Array<ArrayBuffer>, mimeType: string): GeminiMedia;
+  /** With `media` the caller owns the upload and releases it; without, the call does. */
+  transcribeAudio(input: TranscribeInput, media?: GeminiMedia): Promise<string>;
+  extractFileContent(input: ExtractFileInput, media?: GeminiMedia): Promise<ExtractedFile>;
+}
 
 // Requests are capped at 20 MB including base64 overhead; larger media goes through the Files API.
 const INLINE_LIMIT_BYTES = 14 * 1024 * 1024;
-export const MAX_EXTRACTED_CHARS = 100_000;
-
-const ExtractedFileSchema = z.object({ summary: z.string(), extracted_text: z.string() });
-
-const EXTRACT_JSON_SCHEMA = {
-  type: "object",
-  required: ["summary", "extracted_text"],
-  properties: {
-    summary: { type: "string", description: "One or two sentences, in the document's language." },
-    extracted_text: { type: "string", description: "All readable text, in reading order, as Markdown." },
-  },
-} as const;
 
 export function thinkingConfigFor(model: string, effort: TriageEffort): ThinkingConfig {
   if (model.startsWith("gemini-2.5")) {
@@ -79,29 +78,47 @@ export function createGeminiAdapter(options: GeminiAdapterOptions): GeminiAdapte
   const client: GeminiClient = options.client ?? new GoogleGenAI({ apiKey: options.apiKey });
   const defaultEmbedModel = options.embedModel ?? "gemini-embedding-001";
 
-  async function mediaPart(
-    data: Uint8Array<ArrayBuffer>,
-    mimeType: string,
-  ): Promise<{ part: Part; cleanup: () => Promise<void> }> {
-    if (data.byteLength <= INLINE_LIMIT_BYTES) {
-      return { part: createPartFromBase64(bytesToBase64(data), mimeType), cleanup: async () => {} };
+  function openMedia(data: Uint8Array<ArrayBuffer>, mimeType: string): GeminiMedia {
+    let uploaded: string | undefined;
+    // Kept even when it fails: the upload does not depend on the model, so another one won't fix it.
+    let part: Promise<Part> | undefined;
+
+    async function load(): Promise<Part> {
+      if (data.byteLength <= INLINE_LIMIT_BYTES) return createPartFromBase64(bytesToBase64(data), mimeType);
+      const file = await client.files.upload({
+        file: new Blob([data], { type: mimeType }),
+        config: { mimeType },
+      });
+      uploaded = file.name;
+      if (!file.uri) throw new LlmOutputError("gemini file upload returned no uri");
+      return createPartFromUri(file.uri, file.mimeType ?? mimeType);
     }
-    const file = await client.files.upload({
-      file: new Blob([data], { type: mimeType }),
-      config: { mimeType },
-    });
-    if (!file.uri) throw new LlmOutputError("gemini file upload returned no uri");
-    const name = file.name;
+
     return {
-      part: createPartFromUri(file.uri, file.mimeType ?? mimeType),
-      cleanup: async () => {
-        if (name) await client.files.delete({ name }).catch(() => undefined);
+      part: () => part ??= load(),
+      release: async () => {
+        if (uploaded) await client.files.delete({ name: uploaded }).catch(() => undefined);
       },
     };
   }
 
+  async function withPart<T>(
+    shared: GeminiMedia | undefined,
+    data: Uint8Array<ArrayBuffer>,
+    mimeType: string,
+    use: (part: Part) => Promise<T>,
+  ): Promise<T> {
+    const media = shared ?? openMedia(data, mimeType);
+    try {
+      return await use(await media.part());
+    } finally {
+      if (!shared) await media.release();
+    }
+  }
+
   return {
     provider: "gemini",
+    openMedia,
 
     async triage(input: TriageInput): Promise<TriageResult> {
       const response = await client.models.generateContent({
@@ -117,9 +134,8 @@ export function createGeminiAdapter(options: GeminiAdapterOptions): GeminiAdapte
       return parseTriagePayload("gemini", parseJsonText("gemini", response.text));
     },
 
-    async transcribeAudio(input: TranscribeInput): Promise<string> {
-      const { part, cleanup } = await mediaPart(input.audio, input.mimeType);
-      try {
+    transcribeAudio(input: TranscribeInput, media?: GeminiMedia): Promise<string> {
+      return withPart(media, input.audio, input.mimeType, async (part) => {
         const response = await client.models.generateContent({
           model: input.model,
           contents: [
@@ -136,9 +152,7 @@ export function createGeminiAdapter(options: GeminiAdapterOptions): GeminiAdapte
         const transcript = response.text?.trim() ?? "";
         if (!transcript) throw new LlmOutputError("gemini returned an empty transcript");
         return transcript;
-      } finally {
-        await cleanup();
-      }
+      });
     },
 
     async embedText(
@@ -162,34 +176,15 @@ export function createGeminiAdapter(options: GeminiAdapterOptions): GeminiAdapte
       return values;
     },
 
-    async extractFileContent(input: ExtractFileInput): Promise<ExtractedFile> {
-      const { part, cleanup } = await mediaPart(input.data, input.mimeType);
-      try {
+    extractFileContent(input: ExtractFileInput, media?: GeminiMedia): Promise<ExtractedFile> {
+      return withPart(media, input.data, input.mimeType, async (part) => {
         const response = await client.models.generateContent({
           model: input.model,
-          contents: [
-            {
-              role: "user",
-              parts: [
-                part,
-                {
-                  text: `Extract the content of "${input.filename}". Keep the original language. ` +
-                    "Return a short summary and all readable text as Markdown.",
-                },
-              ],
-            },
-          ],
+          contents: [{ role: "user", parts: [part, { text: extractPrompt(input.filename) }] }],
           config: { responseMimeType: "application/json", responseJsonSchema: EXTRACT_JSON_SCHEMA },
         });
-        const parsed = ExtractedFileSchema.safeParse(parseJsonText("gemini", response.text));
-        if (!parsed.success) throw new LlmOutputError("gemini file extraction failed validation");
-        return {
-          summary: parsed.data.summary.trim().slice(0, 500),
-          extracted_text: parsed.data.extracted_text.slice(0, MAX_EXTRACTED_CHARS),
-        };
-      } finally {
-        await cleanup();
-      }
+        return parseExtractedFile("gemini", response.text);
+      });
     },
   };
 }

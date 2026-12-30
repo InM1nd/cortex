@@ -54,10 +54,15 @@ function request(body: unknown, token: string | null = "jwt"): Request {
   });
 }
 
-function handler(calls: SearchParams[], embedder: Embedder | null) {
+function handler(
+  calls: SearchParams[],
+  embedder: Embedder | null,
+  embedModel: () => Promise<string> = () => Promise.resolve("model-a"),
+) {
   return createSearchHandler({
     embedder,
-    authenticate: (jwt) => Promise.resolve(jwt === "jwt" ? { userId: OWNER, notes: reader(calls) } : null),
+    authenticate: (jwt) =>
+      Promise.resolve(jwt === "jwt" ? { userId: OWNER, notes: reader(calls), embedModel } : null),
   });
 }
 
@@ -97,6 +102,39 @@ Deno.test("search: falls back to full text + trigram when embedding fails or no 
     assertEquals(body.embedding_used, false);
     assertEquals(calls[0]!.embedding, null);
   }
+});
+
+Deno.test("search: embeds with the caller's model and caches by model and normalized query", async () => {
+  const embedded: string[] = [];
+  let model = "model-a";
+  const embedder: Embedder = {
+    embedText: (text, options) => {
+      embedded.push(`${options?.model}: ${text}`);
+      return Promise.resolve(vector(embedded.length));
+    },
+  };
+  const calls: SearchParams[] = [];
+  const search = handler(calls, embedder, () => Promise.resolve(model));
+  await search(request({ query: "pg  cron" }));
+  await search(request({ query: " pg cron\n" }));
+  assertEquals(embedded, ["model-a: pg cron"]);
+  assertEquals(calls[1]!.embedding, calls[0]!.embedding);
+  assertEquals(calls[1]!.query, " pg cron\n");
+  model = "model-b";
+  await search(request({ query: "pg cron" }));
+  assertEquals(embedded, ["model-a: pg cron", "model-b: pg cron"]);
+});
+
+Deno.test("search: a failed embedding is not cached, unreadable settings fall back to lexical", async () => {
+  let attempts = 0;
+  const flaky: Embedder = {
+    embedText: () => ++attempts === 1 ? Promise.reject(new Error("503")) : Promise.resolve(vector()),
+  };
+  const search = handler([], flaky);
+  assertEquals((await (await search(request({ query: "x" }))).json()).embedding_used, false);
+  assertEquals((await (await search(request({ query: "x" }))).json()).embedding_used, true);
+  const noSettings = handler([], flaky, () => Promise.reject(new Error("load settings")));
+  assertEquals((await (await noSettings(request({ query: "x" }))).json()).embedding_used, false);
 });
 
 Deno.test("get: packs whole notes within max_bytes and reports omissions", async () => {

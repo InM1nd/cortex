@@ -1,7 +1,7 @@
 import { z } from "npm:zod@4.6.7";
 import { formatSearchLine, packNotesWithinBudget } from "../_shared/budget.ts";
 import type { Embedder } from "../_shared/llm/types.ts";
-import { MAX_INDEX_BYTES, NoteStatusSchema, NoteTypeSchema } from "../_shared/schemas.ts";
+import { DEFAULT_SETTINGS, MAX_INDEX_BYTES, NoteStatusSchema, NoteTypeSchema } from "../_shared/schemas.ts";
 import type { NoteContent } from "../_shared/schemas.ts";
 import type { NoteReader } from "../_shared/store.ts";
 import {
@@ -33,33 +33,46 @@ export interface AuthenticatedCaller {
   userId: string;
   /** Reads through the caller's JWT, so RLS applies. */
   notes: NoteReader;
+  /** The caller's settings.embed_model: queries must use the model that embedded their notes. */
+  embedModel?(): Promise<string>;
 }
 
 export interface SearchDeps {
   authenticate(jwt: string): Promise<AuthenticatedCaller | null>;
   embedder: Embedder | null;
-  embedModel?: string;
 }
+
+const MAX_CACHED_QUERIES = 500;
 
 /** Whole-note content for agents; packing never cuts a note in half. */
 export function renderNote(note: NoteContent): string {
   return `## ${note.title}\n${formatSearchLine(note)}\n\n${note.body_md}`;
 }
 
-async function queryEmbedding(deps: SearchDeps, query: string): Promise<number[] | null> {
-  if (!deps.embedder || !query.trim()) return null;
-  try {
-    return await deps.embedder.embedText(query, {
-      taskType: "RETRIEVAL_QUERY",
-      ...(deps.embedModel ? { model: deps.embedModel } : {}),
-    });
-  } catch (error) {
-    console.warn("query embedding failed, falling back to full text + trigram:", errorMessage(error));
-    return null;
-  }
+/** Query embeddings by (model, normalized query), least recently used evicted first. Lives as long as the worker. */
+function createQueryEmbedder(embedder: Embedder | null) {
+  const cache = new Map<string, number[]>();
+  return async (caller: AuthenticatedCaller, query: string): Promise<number[] | null> => {
+    const text = query.normalize("NFC").trim().replace(/\s+/g, " ");
+    if (!embedder || !text) return null;
+    try {
+      const model = await caller.embedModel?.() ?? DEFAULT_SETTINGS.embed_model;
+      const key = `${model}\n${text}`;
+      const embedding = cache.get(key) ??
+        await embedder.embedText(text, { taskType: "RETRIEVAL_QUERY", model });
+      cache.delete(key);
+      cache.set(key, embedding);
+      if (cache.size > MAX_CACHED_QUERIES) cache.delete(cache.keys().next().value!);
+      return embedding;
+    } catch (error) {
+      console.warn("query embedding failed, falling back to full text + trigram:", errorMessage(error));
+      return null;
+    }
+  };
 }
 
 export function createSearchHandler(deps: SearchDeps): (req: Request) => Promise<Response> {
+  const queryEmbedding = createQueryEmbedder(deps.embedder);
   const reply = (body: unknown, status = 200) => json(body, status, CORS_HEADERS);
 
   return async (req) => {
@@ -83,7 +96,7 @@ export function createSearchHandler(deps: SearchDeps): (req: Request) => Promise
 
     try {
       const runSearch = async () => {
-        const embedding = await queryEmbedding(deps, request.query);
+        const embedding = await queryEmbedding(caller, request.query);
         const results = await caller.notes.searchNotes(caller.userId, {
           query: request.query,
           embedding,

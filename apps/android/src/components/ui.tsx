@@ -12,6 +12,7 @@ import {
   type TextStyle,
   type ViewStyle,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { frameRectStyle } from "../dev/frameRect";
 import { makeStyles, useTheme } from "../state/uiStyle";
 import { cardRadius, monoFamily, radius, space, touch, type Palette } from "../theme";
@@ -265,7 +266,7 @@ export function Segmented<T extends string>({
             accessibilityRole="tab"
             accessibilityState={{ selected }}
             onPress={() => onChange(option.value)}
-            style={[styles.segment, compact && styles.segmentCompact, selected && styles.segmentSelected]}
+            style={[styles.segment, compact ? styles.segmentCompact : styles.segmentFill, selected && styles.segmentSelected]}
           >
             {option.icon ? <Feather name={option.icon} size={13} color={selected ? colors.text : colors.textMuted} /> : null}
             <Text style={[styles.segmentText, selected && { color: colors.text }]} numberOfLines={1}>
@@ -376,11 +377,12 @@ export function ErrorText({ children }: { children: ReactNode }) {
 /** Bottom sheet; in the browser preview it is confined to the phone frame. */
 export function Sheet({ visible, onClose, children }: { visible: boolean; onClose: () => void; children: ReactNode }) {
   const styles = useStyles();
+  const insets = useSafeAreaInsets();
   return (
     <Modal visible={visible} transparent animationType="none" onRequestClose={onClose}>
       <View style={[styles.backdrop, frameRectStyle()]}>
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close" />
-        <View style={styles.sheet}>{children}</View>
+        <View style={[styles.sheet, { paddingBottom: space.xl + insets.bottom }]}>{children}</View>
       </View>
     </Modal>
   );
@@ -509,8 +511,10 @@ const useStyles = makeStyles((colors, font) => ({
     padding: 2,
   },
   segmentedCompact: { flexGrow: 0, flexShrink: 0, flexBasis: "auto" },
-  segment: { flex: 1, flexDirection: "row", gap: 6, minHeight: 34, paddingHorizontal: 10, alignItems: "center", justifyContent: "center", borderRadius: radius.xs },
-  segmentCompact: { flexGrow: 0, flexShrink: 0, flexBasis: "auto", minHeight: 28, paddingHorizontal: 10 },
+  segment: { flexDirection: "row", gap: 6, minHeight: 34, paddingHorizontal: 10, alignItems: "center", justifyContent: "center", borderRadius: radius.xs },
+  // Never on compact: in a content-sized row Yoga on Android collapses `flex: 1` labels to zero width.
+  segmentFill: { flex: 1 },
+  segmentCompact: { minHeight: 28 },
   segmentSelected: { backgroundColor: colors.overlay, borderWidth: 1, borderColor: colors.border },
   segmentText: { fontSize: 13, fontWeight: "500", color: colors.textMuted },
   propertyTable: {

@@ -11,8 +11,8 @@ import { useWorkspace } from "../../src/state/workspace";
 import { useTheme } from "../../src/state/uiStyle";
 import { monoFamily, type Palette } from "../../src/theme";
 
-/** Inbox is the tab history root, so Android back from Notes/Projects/Settings returns to Inbox and back from Inbox exits. */
-export const unstable_settings = { initialRouteName: "inbox" };
+/** Notes is the start tab: Android back from Projects/Review/Settings returns to Notes and back from Notes exits. */
+export const unstable_settings = { initialRouteName: "feed" };
 
 type IconName = ComponentProps<typeof Feather>["name"];
 
@@ -75,6 +75,7 @@ export default function TabsLayout() {
 
   return (
     <Tabs
+      backBehavior="initialRoute"
       screenOptions={{
         ...chromeHeader,
         headerTitleAlign: "left",
@@ -89,6 +90,8 @@ export default function TabsLayout() {
         animation: "none",
       }}
     >
+      <Tabs.Screen name="feed" options={{ title: "Notes", tabBarIcon: icon("file-text", colors) }} />
+      <Tabs.Screen name="projects" options={{ title: "Projects", tabBarIcon: icon("folder", colors) }} />
       <Tabs.Screen
         name="inbox"
         options={{
@@ -97,13 +100,11 @@ export default function TabsLayout() {
           ...(proposedCount > 0 ? { tabBarBadge: proposedCount } : {}),
         }}
       />
-      <Tabs.Screen name="feed" options={{ title: "Notes", tabBarIcon: icon("file-text", colors) }} />
-      <Tabs.Screen name="projects" options={{ title: "Projects", tabBarIcon: icon("folder", colors) }} />
       <Tabs.Screen
         name="settings"
         options={{ title: "Settings", tabBarIcon: icon("settings", colors, failedOutboxCount > 0 ? colors.danger : undefined) }}
       />
-      {/* `/` only redirects to Inbox (or Capture for legacy `?mode=` links); Capture itself is a root stack screen. */}
+      {/* `/` only redirects to Notes (or Capture for legacy `?mode=` links); Capture itself is a root stack screen. */}
       <Tabs.Screen name="index" options={{ href: null }} />
     </Tabs>
   );

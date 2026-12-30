@@ -1,5 +1,6 @@
 -- Schema contract checks for 0001_init.sql, 0002_user_defaults.sql, 0003_security_hardening.sql,
--- 0007_done_and_reuse.sql, 0008_notes_trash.sql, 0009_search_vector_threshold.sql and 0011_secrets.sql. Run as the database owner (postgres):
+-- 0007_done_and_reuse.sql, 0008_notes_trash.sql, 0009_search_vector_threshold.sql, 0011_secrets.sql
+-- and 0012_search_and_chunks.sql. Run as the database owner (postgres):
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/verify_schema.sql
 -- Everything runs in one transaction and is rolled back. Any failed check raises and aborts.
 
@@ -152,7 +153,7 @@ BEGIN
   SELECT slug INTO v_first FROM search_notes('', (SELECT v FROM t_vec WHERE name = 'x'), 'cortex') LIMIT 1;
   ASSERT v_first = 'vector-only', format('vector search returned %s first', v_first);
 
-  -- 0009: an embedding orthogonal to every note (cosine distance 1 > 0.65) ranks nothing.
+  -- 0009, 0012: an embedding orthogonal to every note (cosine distance 1 > 0.37) ranks nothing.
   ASSERT (SELECT count(*) FROM search_notes('', (SELECT v FROM t_vec WHERE name = 'z'), 'cortex')) = 0,
     'vector branch must drop notes beyond the cosine distance threshold';
 
@@ -482,6 +483,96 @@ BEGIN
   ASSERT (SELECT array_agg(tgname::text) FROM pg_trigger WHERE NOT tgisinternal
             AND tgrelid IN ('secrets'::regclass, 'secret_vaults'::regclass, 'secret_access_log'::regclass))
          = ARRAY['set_updated_at'], 'secret tables must have no trigger but set_updated_at';
+END $$;
+
+-- ---------------------------------------------------------------- search and chunks (0012)
+SELECT pg_temp.act_as('alice');
+-- A unit vector at the given cosine distance from axis `x`, leaning towards axis 100.
+CREATE FUNCTION pg_temp.at_distance(d double precision) RETURNS extensions.vector LANGUAGE sql AS $$
+  SELECT array_agg(CASE i WHEN 1 THEN 1 - d WHEN 100 THEN sqrt(1 - (1 - d) ^ 2) ELSE 0 END ORDER BY i)::real[]::extensions.vector(768)
+  FROM generate_series(1, 768) AS i
+$$;
+INSERT INTO notes (project_key, slug, type, title, body_md, status, embedding) VALUES
+  ('_shared', 'near', 'note', 'Near', 'b', 'active', pg_temp.at_distance(0.20)),
+  ('_shared', 'near-too', 'note', 'Near too', 'b', 'active', pg_temp.at_distance(0.27)),
+  ('_shared', 'behind', 'note', 'Behind', 'b', 'active', pg_temp.at_distance(0.30)),
+  ('_shared', 'has-file', 'note', 'Holder', 'b', 'active', pg_temp.at_distance(0.90)),
+  ('_shared', 'empty', 'note', 'Untitled', '', 'active', pg_temp.at_distance(0.10)),
+  ('_shared', 'title-only', 'note', 'Quokka', '', 'active', NULL);
+INSERT INTO attachments (note_id, storage_path, filename, mime, bytes, status, summary, extracted_text)
+SELECT id, auth.uid()::text || '/long.md', 'long.md', 'text/markdown', 10, 'ready', 'Long file', 'text' FROM notes WHERE slug = 'has-file';
+
+DO $$
+DECLARE
+  v_x vector(768) := (SELECT v FROM t_vec WHERE name = 'x');
+  v_file uuid := (SELECT id FROM attachments WHERE filename = 'long.md');
+  v_kept uuid;
+  v_slugs text[];
+BEGIN
+  SELECT array_agg(slug ORDER BY score DESC) INTO v_slugs FROM search_notes('', v_x, '_shared');
+  ASSERT v_slugs = ARRAY['near', 'near-too'], format('vector cut-offs returned %s', v_slugs);
+
+  -- Sync writes chunks for the attachment owner; unchanged chunks keep id and embedding.
+  PERFORM cortex_sync_attachment_chunks(v_file, ARRAY['alpha wombat', 'beta', 'gamma']);
+  ASSERT (SELECT array_agg(content ORDER BY chunk_index) = ARRAY['alpha wombat', 'beta', 'gamma']
+                 AND bool_and(owner_id = auth.uid()) FROM attachment_chunks WHERE attachment_id = v_file), 'chunks not stored';
+  UPDATE attachment_chunks SET embedding = pg_temp.at_distance(0.15) WHERE attachment_id = v_file AND chunk_index = 0
+    RETURNING id INTO v_kept;
+  UPDATE attachment_chunks SET embedding = pg_temp.at_distance(0.95) WHERE attachment_id = v_file AND chunk_index = 1;
+  PERFORM cortex_sync_attachment_chunks(v_file, ARRAY['alpha wombat', 'delta']);
+  ASSERT (SELECT array_agg(content ORDER BY chunk_index) = ARRAY['alpha wombat', 'delta']
+                 AND count(embedding) = 1 AND bool_or(id = v_kept) FROM attachment_chunks WHERE attachment_id = v_file),
+    'sync must keep unchanged chunks and replace the rest';
+
+  -- The parent note takes the distance of its best chunk, and chunk text matches full text.
+  SELECT array_agg(slug ORDER BY score DESC) INTO v_slugs FROM search_notes('', v_x, '_shared');
+  ASSERT v_slugs = ARRAY['has-file', 'near'], format('chunk vector search returned %s', v_slugs);
+  SELECT array_agg(slug) INTO v_slugs FROM search_notes('wombat', NULL, '_shared');
+  ASSERT v_slugs = ARRAY['has-file'], format('chunk full-text search returned %s', v_slugs);
+
+  -- Nobody wrote in `empty`; a title or a file makes a note searchable.
+  ASSERT NOT EXISTS (SELECT 1 FROM search_notes('untitled', NULL, '_shared') WHERE slug = 'empty'), 'empty note found';
+  ASSERT EXISTS (SELECT 1 FROM search_notes('quokka', NULL, '_shared') WHERE slug = 'title-only'), 'title-only note lost';
+  UPDATE attachments SET note_id = (SELECT id FROM notes WHERE slug = 'empty') WHERE id = v_file;
+  SELECT array_agg(slug) INTO v_slugs FROM search_notes('wombat', NULL, '_shared');
+  ASSERT v_slugs = ARRAY['empty'], format('file on an untitled note returned %s', v_slugs);
+
+  -- New text drops the old chunks even if the webhook is lost; deleting the file cascades.
+  UPDATE attachments SET extracted_text = 'other' WHERE id = v_file;
+  ASSERT NOT EXISTS (SELECT 1 FROM attachment_chunks WHERE attachment_id = v_file), 'stale chunks must go';
+  PERFORM cortex_sync_attachment_chunks(v_file, ARRAY['other']);
+  DELETE FROM attachments WHERE id = v_file;
+  ASSERT NOT EXISTS (SELECT 1 FROM attachment_chunks WHERE attachment_id = v_file), 'chunks must cascade';
+END $$;
+
+-- Retry jobs. Nothing is sent: pg_net requests roll back with the transaction. The old updated_at puts these
+-- rows ahead of real ones.
+DO $$
+BEGIN
+  ASSERT cortex_retry_attachments() = 0 AND cortex_retry_embeddings() = 0, 'retry jobs must be no-ops without functions_base_url';
+  INSERT INTO cortex_internal_config (key, value) VALUES ('functions_base_url', 'http://verify.invalid');
+END $$;
+INSERT INTO attachments (storage_path, filename, mime, bytes, status, error, extracted_text, retry_count, updated_at)
+SELECT auth.uid()::text || '/' || name, name, 'image/png', 1, status, error, text, retries, at
+FROM (VALUES
+  ('retry-failed', 'failed', 'overloaded', NULL, 0, '2000-01-01'::timestamptz),
+  ('retry-stuck', 'processing', NULL, NULL, 0, '2000-01-01'),
+  ('retry-no-text', 'ready', NULL, NULL, 0, '2000-01-01'),
+  ('keep-unsupported', 'failed', 'unsupported file type application/zip', NULL, 0, '2000-01-01'),
+  ('keep-exhausted', 'failed', 'overloaded', NULL, 5, '2000-01-01'),
+  ('keep-backoff', 'failed', 'overloaded', NULL, 2, now() - interval '30 minutes'),
+  ('keep-done', 'ready', NULL, '', 0, '2000-01-01')
+) AS f(name, status, error, text, retries, at);
+DO $$
+DECLARE
+  v_names text[];
+BEGIN
+  PERFORM cortex_retry_attachments();
+  SELECT array_agg(filename ORDER BY filename) INTO v_names FROM attachments
+   WHERE owner_id = auth.uid() AND filename ~ '^(retry|keep)-' AND status = 'queued' AND retry_count = 1;
+  ASSERT v_names = ARRAY['retry-failed', 'retry-no-text', 'retry-stuck'], format('retried %s', v_names);
+  INSERT INTO notes (slug, type, title, updated_at) VALUES ('no-embedding', 'note', 'No embedding', '2000-01-01');
+  ASSERT cortex_retry_embeddings() >= 1, 'a note without an embedding must be retried';
 END $$;
 
 SELECT 'verify_schema: all checks passed' AS result;

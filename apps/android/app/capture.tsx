@@ -93,10 +93,10 @@ function CaptureScreen() {
       void engine.enqueue({ kind: "audio", source, local_audio_uri: pending.uri }).then(() => syncNow());
     }
     if (router.canGoBack()) router.back();
-    else router.replace("/inbox");
+    else router.replace("/feed");
   }, [recording, recorder, router, engine, source, syncNow]);
 
-  // Opened cold from a widget or shortcut there is nothing underneath: back goes to Inbox, not out of the app.
+  // Opened cold from a widget or shortcut there is nothing underneath: back goes to Notes, not out of the app.
   // Subscribed once; the ref sees the latest `close` (the recorder object changes every timer tick).
   const closeRef = useRef(close);
   closeRef.current = close;

@@ -1,4 +1,6 @@
 import { assert, assertEquals } from "@std/assert";
+import { fallbackTranscriber } from "../_shared/llm/fallback.ts";
+import { fakeProviders } from "../_shared/llm/test_providers.ts";
 import type { TranscribeInput, Transcriber } from "../_shared/llm/types.ts";
 import { FakeStore, OWNER } from "../_shared/test_helpers.ts";
 import { createTranscribeHandler, MAX_AUDIO_BYTES } from "./handler.ts";
@@ -128,4 +130,22 @@ Deno.test("transcribe: upstream failure is a 502 without provider details", asyn
   assertEquals(body.error, "transcription failed");
   assert(!JSON.stringify(body).includes("secret"));
   assertEquals((await setup(null)(request(new Uint8Array([1])))).status, 503);
+});
+
+Deno.test("transcribe: overload falls back to Gemini, then OpenAI; 502 only when every model is busy", async () => {
+  const chain = ["gemini-test", "gemini-3.5-flash-lite", "gemini-3.8-flash"];
+  const send = (p: ReturnType<typeof fakeProviders>) =>
+    setup(fallbackTranscriber(p))(request(new Uint8Array([1])));
+
+  const free = fakeProviders({ "gemini-3.8-flash": "free" }, ["gemini", "openai"]);
+  assertEquals(await (await send(free)).json(), { text: "free" });
+  assertEquals(free.calls, chain);
+
+  const paid = fakeProviders({ "gpt-transcribe": "paid" }, ["gemini", "openai"]);
+  assertEquals(await (await send(paid)).json(), { text: "paid" });
+  assertEquals(paid.calls, [...chain, "gpt-transcribe"]);
+
+  const busy = fakeProviders({});
+  assertEquals((await send(busy)).status, 502);
+  assertEquals(busy.calls, chain);
 });

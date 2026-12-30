@@ -63,6 +63,8 @@ by all of them live in one package, `packages/core`.
 - The Mac build is for Apple Silicon and is not notarized by Apple. Android is a signed APK outside Google Play.
 - Captures and notes are sent to the AI provider you configure (Gemini, Claude or an OpenAI-compatible one) for sorting,
   and to Gemini for embeddings.
+- When a model is overloaded, the same recording, file or capture goes to the next one in the
+  [fallback order](#when-a-model-is-overloaded), including any paid provider whose API key you set.
 - Secrets have had no independent security audit, and they do not protect against a malicious program running as you. See
   [what they protect against](packages/brain/README.md#what-this-protects-against). They are not in the Android app yet.
 
@@ -81,6 +83,21 @@ VITE_MOCK=1 pnpm --filter @cortex/mac dev   # http://localhost:1420
 2. Deploy `supabase/functions` with the values described in [`.env.example`](.env.example).
 3. Install the apps from the [latest release](https://github.com/InM1nd/cortex/releases/latest) and enter your server's URL and anon key.
 4. Install [`brain`](packages/brain/README.md) and [connect your agents](harvest/HARVEST.md#0-setup-once-per-machine).
+
+### When a model is overloaded
+
+On HTTP 408, 429, 500, 502, 503, 504 or 529 the functions try the next model. Any other error stops the chain. Providers
+without an API key are skipped, so leave `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` empty to stay on Gemini only.
+
+| Task | Order |
+| --- | --- |
+| Dictation, voice notes | `transcribe_model` from settings, `gemini-3.5-flash-lite`, `gemini-3.8-flash`, OpenAI `gpt-transcribe` |
+| PDFs and images | `transcribe_model` from settings, `gemini-3.5-flash-lite`, `gemini-3.8-flash`, `claude-opus-5-5`, OpenAI `gpt-6.1-terra` |
+| Sorting | `triage_model` from settings, `gemini-3.5-flash-lite`, `gemini-3.8-flash`, then `claude-opus-5-5` and `gpt-6.1-terra`, except the provider already chosen in settings |
+
+Claude does not take audio. OpenAI transcripts have no speaker labels. HEIC images are read by Gemini only. With
+`OPENAI_BASE_URL` set, the OpenAI steps go to that endpoint and work only if it serves these models. The function log names
+the model that answered.
 
 ## Repository layout
 

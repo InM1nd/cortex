@@ -8,11 +8,18 @@ import {
   readJson,
   verifyWebhookSecret,
 } from "../_shared/supabase.ts";
+import { chunkText } from "./chunks.ts";
+import type { ChunkStore } from "./chunks.ts";
 
 export interface EmbedDeps {
   store: CortexStore;
+  /** Required to embed attachments. */
+  chunks?: ChunkStore;
   embedder: Embedder | null;
 }
+
+/** Chunks embedded per run, to stay within the provider's per-minute quota; pg_cron continues the rest. */
+export const MAX_CHUNKS_PER_RUN = 20;
 
 export type EmbedOutcome = { status: "not_found" | "stale" | "skipped" | "embedded" };
 
@@ -22,10 +29,17 @@ export function noteEmbeddingText(
   return `${note.title}\n${note.summary}\n${note.tags.join(" ")}\n\n${note.body_md}`.slice(0, 8000);
 }
 
+/** A note nobody has written in. Same rule as cortex_note_is_empty in 0012_search_and_chunks.sql. */
+export function isEmptyNote(note: { title: string; summary: string; body_md: string }): boolean {
+  return ["", "Untitled", "Untitled note"].includes(note.title.trim()) && !note.summary.trim() &&
+    !note.body_md.trim();
+}
+
 export async function embedNote(noteId: string, deps: EmbedDeps): Promise<EmbedOutcome> {
   if (!deps.embedder) return { status: "skipped" };
   const note = await deps.store.getNoteById(noteId);
   if (!note) return { status: "not_found" };
+  if (isEmptyNote(note)) return { status: "skipped" };
   const settings = await deps.store.getSettings(note.owner_id);
   const embedding = await deps.embedder.embedText(noteEmbeddingText(note), {
     taskType: "RETRIEVAL_DOCUMENT",
@@ -41,15 +55,19 @@ export async function embedAttachment(attachmentId: string, deps: EmbedDeps): Pr
   const attachment = await deps.store.getAttachment(attachmentId);
   if (!attachment) return { status: "not_found" };
   if (attachment.status !== "ready") return { status: "skipped" };
+  if (!deps.chunks) throw new Error("no chunk store configured");
+  const text = [attachment.summary, attachment.extracted_text].filter((part) => part?.trim()).join("\n\n");
+  await deps.chunks.sync(attachment.id, chunkText(text));
+
   const settings = await deps.store.getSettings(attachment.owner_id);
-  const embedding = await deps.embedder.embedText(
-    `${attachment.filename}\n${attachment.summary ?? ""}\n\n${attachment.extracted_text ?? ""}`.slice(
-      0,
-      8000,
-    ),
-    { taskType: "RETRIEVAL_DOCUMENT", model: settings.embed_model },
-  );
-  await deps.store.updateAttachment(attachment.id, { embedding });
+  // Each embedding is stored as it arrives, so a failed run keeps its progress and the next one resumes.
+  for (const chunk of await deps.chunks.pending(attachment.id, MAX_CHUNKS_PER_RUN)) {
+    const embedding = await deps.embedder.embedText(`${attachment.filename}\n\n${chunk.content}`, {
+      taskType: "RETRIEVAL_DOCUMENT",
+      model: settings.embed_model,
+    });
+    await deps.chunks.setEmbedding(chunk.id, embedding);
+  }
   return { status: "embedded" };
 }
 

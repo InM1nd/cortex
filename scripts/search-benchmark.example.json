@@ -1,0 +1,20 @@
+{
+  "related": [
+    { "query": "prevent two cron runs overlapping", "expect": ["slug-of-the-note-you-expect"] },
+    { "query": "блокировка для крона", "expect": ["slug-of-the-note-you-expect", "slug-of-another-good-answer"] }
+  ],
+  "unrelated": [
+    "best practices",
+    "how to write good code",
+    "лучшие практики",
+    "sourdough bread recipe",
+    "flight tickets to Lisbon",
+    "mortgage interest rate calculator",
+    "guitar chords for beginners",
+    "рецепт борща",
+    "расписание электричек",
+    "ремонт стиральной машины",
+    "история древнего рима",
+    "замена масла в двигателе"
+  ]
+}

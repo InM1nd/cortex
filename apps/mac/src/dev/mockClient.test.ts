@@ -16,6 +16,7 @@ import {
   noteWriteApi,
   searchNoteIds,
   setNoteTrashed,
+  updateSettings,
 } from "../lib/notes.ts";
 import { memoryStore } from "../lib/storage.ts";
 import { createMockClient } from "./mockClient.ts";
@@ -74,6 +75,14 @@ describe("dev mock client", () => {
     // Delete forever skips live notes.
     expect(await deleteNotesForever(client, [note.id, ...seeded.map((n) => n.id)])).toBe(1);
     expect(await listTrash(client)).toEqual([]);
+  });
+
+  it("saves the multiple speakers setting", async () => {
+    const client = createMockClient();
+    const row = (await fetchSettings(client))!;
+    expect(row.multi_speaker).toBe(false);
+    await updateSettings(client, row.owner_id, { multi_speaker: true });
+    expect((await fetchSettings(client))!.multi_speaker).toBe(true);
   });
 
   it("creates notes and detects version conflicts", async () => {
