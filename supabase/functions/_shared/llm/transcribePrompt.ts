@@ -25,6 +25,7 @@ export function transcribeThinking(
   model: string,
 ): { thinkingLevel: "MINIMAL" | "LOW" } | { thinkingBudget: 0 } | undefined {
   if (model.startsWith("gemini-2.5")) return model.includes("flash") ? { thinkingBudget: 0 } : undefined;
-  // MINIMAL is a Flash level; LOW also used 0 thought tokens in the benchmark.
-  return { thinkingLevel: model.includes("flash") ? "MINIMAL" : "LOW" };
+  // MINIMAL exists only on the older Flash models: gemini-3.8-flash answers it with an error, and
+  // gemini-3.7-flash is routed there. LOW also used 0 thought tokens in the benchmark.
+  return { thinkingLevel: /^gemini-3\.[1-6]-flash/.test(model) ? "MINIMAL" : "LOW" };
 }

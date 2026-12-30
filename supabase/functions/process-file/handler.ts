@@ -1,5 +1,5 @@
 import { sha256Hex } from "../_shared/budget.ts";
-import { MAX_EXTRACTED_CHARS } from "../_shared/llm/gemini.ts";
+import { MAX_EXTRACTED_CHARS } from "../_shared/llm/extract.ts";
 import type { Embedder, FileExtractor } from "../_shared/llm/types.ts";
 import { FileWebhookSchema, MAX_ATTACHMENT_BYTES } from "../_shared/schemas.ts";
 import type { AttachmentRow } from "../_shared/schemas.ts";

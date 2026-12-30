@@ -1,4 +1,6 @@
 import { assert, assertEquals } from "@std/assert";
+import { fallbackExtractor } from "../_shared/llm/fallback.ts";
+import { fakeProviders, OVERLOADED } from "../_shared/llm/test_providers.ts";
 import type { Embedder, ExtractFileInput, FileExtractor } from "../_shared/llm/types.ts";
 import type { AttachmentRow } from "../_shared/schemas.ts";
 import { ATTACHMENT_ID, FakeStore, OWNER, vector, webhookRequest } from "../_shared/test_helpers.ts";
@@ -65,6 +67,31 @@ Deno.test("PDFs and images go to Gemini extraction", async () => {
     assertEquals(seen[0]!.mimeType, mime);
     assertEquals(seen[0]!.model, "gemini-3.5-flash");
     assertEquals(store.attachments.get(ATTACHMENT_ID)!.summary, "A scanned invoice");
+  }
+});
+
+Deno.test("overload: PDFs and images fall back to another model, or fail with the first error", async () => {
+  for (const [filename, mime] of [["a.pdf", "application/pdf"], ["a.png", "image/png"]] as const) {
+    const row = attachment({ filename, mime, storage_path: `${OWNER}/${filename}` });
+    const answer = JSON.stringify({ summary: "From Claude", extracted_text: "text" });
+    const paid = fakeProviders({ "claude-opus-5-5": answer }, ["gemini", "anthropic"]);
+    const ready = setup(row, new Uint8Array([1]));
+    const outcome = await processFile(ATTACHMENT_ID, {
+      store: ready,
+      extractor: fallbackExtractor(paid),
+      embedder,
+    });
+    assertEquals(outcome.status, "ready");
+    assertEquals(ready.attachments.get(ATTACHMENT_ID)!.summary, "From Claude");
+    assertEquals(paid.calls.length, 4);
+
+    const free = fakeProviders({});
+    const failed = setup(row, new Uint8Array([1]));
+    assertEquals(
+      await processFile(ATTACHMENT_ID, { store: failed, extractor: fallbackExtractor(free), embedder }),
+      { status: "failed", error: OVERLOADED.message },
+    );
+    assertEquals(free.calls.length, 3);
   }
 });
 

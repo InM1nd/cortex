@@ -12,7 +12,7 @@ import type { AnthropicMessagesClient } from "./anthropic.ts";
 import { createGeminiAdapter, thinkingConfigFor, transcribeThinkingConfig } from "./gemini.ts";
 import type { GeminiClient } from "./gemini.ts";
 import { createOpenAIAdapter } from "./openai.ts";
-import type { OpenAIChatClient } from "./openai.ts";
+import type { OpenAIClient } from "./openai.ts";
 import { LlmOutputError } from "./types.ts";
 import type { TriageInput } from "./types.ts";
 
@@ -28,6 +28,10 @@ function anthropicClient(
       create(params) {
         calls.push(params);
         return Promise.resolve(response);
+      },
+      stream(params) {
+        calls.push(params as Anthropic.MessageCreateParamsNonStreaming);
+        return { finalMessage: () => Promise.resolve(response) };
       },
     },
   };
@@ -95,12 +99,42 @@ Deno.test("anthropic: rejects invalid payloads, missing calls and refusals", asy
   await assertRejects(() => truncated.triage(input), LlmOutputError, "max_tokens");
 });
 
+Deno.test("anthropic: extracts PDFs as documents and pictures as images", async () => {
+  const reply = { type: "text", text: JSON.stringify({ summary: " S ", extracted_text: "T" }) };
+  const calls: Anthropic.MessageCreateParamsNonStreaming[] = [];
+  const adapter = createAnthropicAdapter({
+    client: anthropicClient({ stop_reason: "end_turn", content: [{ type: "thinking" }, reply] }, calls),
+  });
+  const file = { data: new Uint8Array([1, 2, 3]), filename: "x", model: "claude-opus-5-5" };
+  assertEquals(await adapter.extractFileContent({ ...file, mimeType: "application/pdf" }), {
+    summary: "S",
+    extracted_text: "T",
+  });
+  await adapter.extractFileContent({ ...file, mimeType: "image/png" });
+  const parts = calls.map((call) => (call.messages[0]!.content as Anthropic.ContentBlockParam[])[0]);
+  assertEquals(parts, [
+    { type: "document", source: { type: "base64", media_type: "application/pdf", data: "AQID" } },
+    { type: "image", source: { type: "base64", media_type: "image/png", data: "AQID" } },
+  ]);
+  assertEquals(calls[0]!.output_config?.format?.type, "json_schema");
+
+  const truncated = createAnthropicAdapter({
+    client: anthropicClient({ stop_reason: "max_tokens", content: [reply] }),
+  });
+  await assertRejects(
+    () => truncated.extractFileContent({ ...file, mimeType: "image/png" }),
+    LlmOutputError,
+    "max_tokens",
+  );
+});
+
 // ---------------------------------------------------------------- OpenAI
 function openaiClient(
   content: string | null,
   calls: OpenAI.Chat.ChatCompletionCreateParamsNonStreaming[] = [],
   extra: { refusal?: string | null; finish_reason?: string } = {},
-): OpenAIChatClient {
+  transcribed: OpenAI.Audio.TranscriptionCreateParamsNonStreaming<"json">[] = [],
+): OpenAIClient {
   return {
     chat: {
       completions: {
@@ -112,6 +146,14 @@ function openaiClient(
               message: { content, refusal: extra.refusal ?? null },
             }],
           });
+        },
+      },
+    },
+    audio: {
+      transcriptions: {
+        create(params) {
+          transcribed.push(params);
+          return Promise.resolve({ text: content ?? "" });
         },
       },
     },
@@ -169,6 +211,49 @@ Deno.test("openai: rejects invalid JSON, schema violations, refusals and truncat
     LlmOutputError,
     "token limit",
   );
+});
+
+Deno.test("openai: transcribes with a named file and only the keywords the API accepts", async () => {
+  const seen: OpenAI.Audio.TranscriptionCreateParamsNonStreaming<"json">[] = [];
+  const adapter = createOpenAIAdapter({ client: openaiClient("  Привет  ", [], {}, seen) });
+  const memo = { audio: new Uint8Array([1]), model: "gpt-transcribe", multiSpeaker: false };
+  const transcript = await adapter.transcribeAudio({
+    ...memo,
+    mimeType: "audio/mp4",
+    vocabulary: ["Cortex", "a<b", "two\nlines"],
+  });
+  await adapter.transcribeAudio({ ...memo, mimeType: "audio/webm", vocabulary: [] });
+  assertEquals(transcript, "Привет");
+  assertEquals(seen.map((params) => (params.file as File).name), ["audio.m4a", "audio.webm"]);
+  assertEquals(seen.map((params) => params.keywords), [["Cortex"], undefined]);
+
+  const empty = createOpenAIAdapter({ client: openaiClient(" ") });
+  await assertRejects(
+    () => empty.transcribeAudio({ ...memo, mimeType: "audio/mp4", vocabulary: [] }),
+    LlmOutputError,
+    "empty transcript",
+  );
+});
+
+Deno.test("openai: extracts PDFs as files and pictures as image URLs", async () => {
+  const calls: OpenAI.Chat.ChatCompletionCreateParamsNonStreaming[] = [];
+  const adapter = createOpenAIAdapter({
+    client: openaiClient(JSON.stringify({ summary: "S", extracted_text: "T" }), calls),
+  });
+  const file = { data: new Uint8Array([1, 2, 3]), filename: "x.pdf", model: "gpt-6.1-terra" };
+  assertEquals(await adapter.extractFileContent({ ...file, mimeType: "application/pdf" }), {
+    summary: "S",
+    extracted_text: "T",
+  });
+  await adapter.extractFileContent({ ...file, mimeType: "image/png" });
+  const parts = calls.map((call) =>
+    (call.messages[0]!.content as OpenAI.Chat.ChatCompletionContentPart[])[0]
+  );
+  assertEquals(parts, [
+    { type: "file", file: { filename: "x.pdf", file_data: "data:application/pdf;base64,AQID" } },
+    { type: "image_url", image_url: { url: "data:image/png;base64,AQID" } },
+  ]);
+  assertEquals(calls[0]!.reasoning_effort, "low");
 });
 
 // ---------------------------------------------------------------- Gemini
@@ -254,6 +339,10 @@ Deno.test("gemini: transcribes inline audio with the custom vocabulary", async (
   assert(contents.includes("no speaker labels"), "single speaker is the default");
   assertEquals(calls.generate[0]!.config?.thinkingConfig, transcribeThinkingConfig("gemini-3.5-flash"));
   assertEquals(transcribeThinkingConfig("gemini-3.5-flash")?.thinkingLevel, "MINIMAL");
+  assertEquals(transcribeThinkingConfig("gemini-3.5-flash-lite")?.thinkingLevel, "MINIMAL");
+  // MINIMAL is an error on 3.8, and 3.7 is routed to it.
+  assertEquals(transcribeThinkingConfig("gemini-3.8-flash")?.thinkingLevel, "LOW");
+  assertEquals(transcribeThinkingConfig("gemini-3.7-flash")?.thinkingLevel, "LOW");
   assertEquals(transcribeThinkingConfig("gemini-2.5-flash"), { thinkingBudget: 0 });
   assertEquals(transcribeThinkingConfig("gemini-2.5-pro"), undefined);
 

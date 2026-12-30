@@ -1,4 +1,6 @@
 import { assert, assertEquals } from "@std/assert";
+import { fallbackLlm, fallbackTranscriber } from "../_shared/llm/fallback.ts";
+import { fakeProviders, OVERLOADED } from "../_shared/llm/test_providers.ts";
 import type {
   Embedder,
   LlmAdapter,
@@ -136,6 +138,50 @@ Deno.test("failure: audio without a Gemini key fails clearly", async () => {
   const outcome = await processCapture(CAPTURE_ID, deps(store, { transcriber: null }));
   assertEquals(outcome.status, "failed");
   assert(store.captures.get(CAPTURE_ID)!.error?.includes("GEMINI_API_KEY"));
+});
+
+Deno.test("overload: another model transcribes and triages, retry_count stays put", async () => {
+  const store = new FakeStore();
+  store.captures.set(CAPTURE_ID, captureRow({ kind: "audio", raw_text: null, audio_path: `${OWNER}/m.m4a` }));
+  store.files.set(`audio/${OWNER}/m.m4a`, new Uint8Array([1]));
+  const providers = fakeProviders({
+    "gpt-transcribe": "memo",
+    "gemini-3.8-flash": OVERLOADED,
+    "gpt-6.1-terra": JSON.stringify({ items: [validItem()] }),
+  }, ["gemini", "anthropic", "openai"]);
+  const d = deps(store, { transcriber: fallbackTranscriber(providers), llm: fallbackLlm(providers) });
+
+  assertEquals(await processCapture(CAPTURE_ID, d), { status: "triaging", next: "triage" });
+  assertEquals(store.captures.get(CAPTURE_ID)!.transcript, "memo");
+  assertEquals(await processCapture(CAPTURE_ID, d), { status: "proposed", items: 1 });
+  assertEquals(store.captures.get(CAPTURE_ID)!.retry_count, 0);
+  assertEquals(providers.calls, [
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gpt-transcribe",
+    "claude-opus-5-5",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gpt-6.1-terra",
+  ]);
+});
+
+Deno.test("overload everywhere: one failure, one retry counted, the first error kept", async () => {
+  const audio = { kind: "audio", raw_text: null, audio_path: `${OWNER}/m.m4a` } as const;
+  for (const row of [captureRow({ retry_count: 1 }), captureRow({ ...audio, retry_count: 1 })]) {
+    const store = new FakeStore();
+    store.captures.set(CAPTURE_ID, row);
+    store.files.set(`audio/${OWNER}/m.m4a`, new Uint8Array([1]));
+    const providers = fakeProviders({}, ["gemini", "anthropic", "openai"]);
+    const outcome = await processCapture(
+      CAPTURE_ID,
+      deps(store, { transcriber: fallbackTranscriber(providers), llm: fallbackLlm(providers) }),
+    );
+    assertEquals(outcome, { status: "failed", error: OVERLOADED.message });
+    assertEquals(providers.calls.length, 4);
+    assertEquals(store.captures.get(CAPTURE_ID)!.retry_count, 2);
+  }
 });
 
 Deno.test("failed captures are retried; finished ones are skipped", async () => {
