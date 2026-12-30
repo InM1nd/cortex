@@ -1,4 +1,4 @@
--- Adversarial security checks for 0001–0003, 0008 and 0011. Run as the database owner (postgres):
+-- Adversarial security checks for 0001–0003, 0008, 0011 and 0012. Run as the database owner (postgres):
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/verify_security.sql
 -- Everything runs in one transaction and is rolled back, so no rows or users are left behind.
 -- Any failed check raises and aborts.
@@ -269,6 +269,12 @@ BEGIN
       format('SET LOCAL ROLE %I; SELECT public.cortex_expire_audio()', r), ARRAY['42501']);
     PERFORM pg_temp.expect_error(format('%s cortex_purge_trash', r),
       format('SET LOCAL ROLE %I; SELECT public.cortex_purge_trash()', r), ARRAY['42501']);
+    PERFORM pg_temp.expect_error(format('%s cortex_retry_attachments', r),
+      format('SET LOCAL ROLE %I; SELECT public.cortex_retry_attachments()', r), ARRAY['42501']);
+    PERFORM pg_temp.expect_error(format('%s cortex_retry_embeddings', r),
+      format('SET LOCAL ROLE %I; SELECT public.cortex_retry_embeddings()', r), ARRAY['42501']);
+    PERFORM pg_temp.expect_error(format('%s cortex_sync_attachment_chunks', r),
+      format('SET LOCAL ROLE %I; SELECT public.cortex_sync_attachment_chunks(gen_random_uuid(), ARRAY[''x''])', r), ARRAY['42501']);
   END LOOP;
   PERFORM pg_temp.expect_error('anon cortex_delete_notes_forever',
     'SET LOCAL ROLE anon; SELECT public.cortex_delete_notes_forever(ARRAY[gen_random_uuid()])', ARRAY['42501']);
@@ -293,7 +299,7 @@ BEGIN
   -- Catalog invariants: RLS forced on every user/internal table; definer functions pinned.
   FOREACH t IN ARRAY ARRAY[
     'projects', 'tandem_environments', 'project_environments', 'captures', 'notes',
-    'attachments', 'links', 'promotions', 'settings', 'cortex_internal_config', 'cortex_storage_cleanup'
+    'attachments', 'attachment_chunks', 'links', 'promotions', 'settings', 'cortex_internal_config', 'cortex_storage_cleanup'
   ] LOOP
     ASSERT (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid = format('public.%I', t)::regclass),
       format('%s must have ENABLE + FORCE ROW LEVEL SECURITY', t);
@@ -309,7 +315,7 @@ BEGIN
     SELECT 1 FROM pg_policies
     WHERE schemaname = 'public'
       AND tablename IN ('projects', 'tandem_environments', 'project_environments', 'captures', 'notes',
-                        'attachments', 'links', 'promotions', 'settings')
+                        'attachments', 'attachment_chunks', 'links', 'promotions', 'settings')
       AND roles && ARRAY['public', 'anon']::name[]
   ), 'user tables must have no policies for public/anon';
   PERFORM pg_temp.pass();
@@ -530,6 +536,44 @@ BEGIN
   END LOOP;
   ASSERT (SELECT NOT agent_access FROM secrets WHERE name = 'alice-key'), 'alice secret must be untouched';
   PERFORM pg_temp.pass();
+END $$;
+
+-- ---------------------------------------------------------------- 9. attachment chunks (0012)
+INSERT INTO attachment_chunks (owner_id, attachment_id, chunk_index, content, embedding)
+SELECT owner_id, id, 0, 'alice xylophone chunk', (SELECT array_agg(1)::real[]::vector(768) FROM generate_series(1, 768))
+FROM attachments WHERE id = pg_temp.uid('alice_attachment');
+SELECT pg_temp.act_as('alice');
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows('alice reads own chunk', 'SELECT count(*) FROM attachment_chunks', 1);
+  PERFORM pg_temp.expect_rows('alice finds the note by its chunk',
+    'SELECT count(*) FROM search_notes(''xylophone'', NULL, ''*'') WHERE slug = ''alice-secret''', 1);
+  -- Chunks are derived data: read-only for their owner too.
+  PERFORM pg_temp.expect_error('alice UPDATE own chunk', 'UPDATE attachment_chunks SET content = ''x''', ARRAY['42501']);
+  PERFORM pg_temp.expect_error('alice DELETE own chunk', 'DELETE FROM attachment_chunks', ARRAY['42501']);
+  PERFORM pg_temp.expect_error('alice INSERT chunk',
+    format('INSERT INTO attachment_chunks (attachment_id, chunk_index, content) VALUES (%L, 1, ''x'')', pg_temp.uid('alice_attachment')),
+    ARRAY['42501']);
+END $$;
+RESET ROLE;
+SELECT pg_temp.act_as('bob');
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows('bob SELECT chunks of alice', 'SELECT count(*) FROM attachment_chunks', 0);
+  PERFORM pg_temp.expect_rows('bob full-text search never reaches alice chunks',
+    'SELECT count(*) FROM search_notes(''xylophone'', NULL, ''*'', true, NULL, NULL, 100)', 0);
+  PERFORM pg_temp.expect_rows('bob vector search never reaches alice chunks',
+    'SELECT count(*) FROM search_notes('''', (SELECT array_agg(1)::real[]::vector(768) FROM generate_series(1, 768)), ''*'', true, NULL, NULL, 100)', 0);
+END $$;
+RESET ROLE;
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_error('anon SELECT attachment_chunks',
+    'SET LOCAL ROLE anon; SELECT count(*) FROM public.attachment_chunks', ARRAY['42501']);
+  -- The composite foreign key pins a chunk to the owner of its attachment.
+  PERFORM pg_temp.expect_error('chunk of alice attachment owned by bob',
+    format('INSERT INTO attachment_chunks (owner_id, attachment_id, chunk_index, content) VALUES (%L, %L, 1, ''x'')',
+      pg_temp.uid('bob'), pg_temp.uid('alice_attachment')), ARRAY['23503']);
 END $$;
 
 SELECT format('verify_security: all %s checks passed', current_setting('verify.checks')) AS result;
