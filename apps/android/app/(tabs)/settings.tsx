@@ -1,6 +1,6 @@
 import { TriageEffortSchema, TriageProviderSchema, type Tables, type TablesUpdate } from "@cortex/core";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ScrollView, Text, View } from "react-native";
+import { ScrollView, Switch, Text, View } from "react-native";
 import { useRouter } from "expo-router";
 import { ConnectionForm } from "../../src/components/ConnectionForm";
 import { Swatch } from "../../src/components/ProjectEditor";
@@ -151,6 +151,16 @@ export default function SettingsScreen() {
                   />
                 ))}
               </View>
+            </SettingsRow>
+            <SettingsRow label="Multiple speakers (meetings, calls)" hint="Label Speaker N in transcripts and include a meeting overview">
+              <Switch
+                value={settings.multi_speaker}
+                disabled={saving}
+                onValueChange={(next) => void update({ multi_speaker: next })}
+                trackColor={{ false: colors.textFaint, true: colors.accent }}
+                thumbColor="#FFFFFF"
+                accessibilityLabel="Multiple speakers (meetings, calls)"
+              />
             </SettingsRow>
           </>
         ) : (

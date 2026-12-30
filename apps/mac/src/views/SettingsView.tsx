@@ -431,6 +431,9 @@ function TriageSection() {
               onChange={(next) => void update({ audio_retention_days: Number(next) })}
             />
           </SettingsRow>
+          <SettingsRow label="Multiple speakers (meetings, calls)" hint="Label Speaker N in transcripts and include a meeting overview">
+            <Switch label="Multiple speakers (meetings, calls)" checked={settings.multi_speaker} onChange={(next) => void update({ multi_speaker: next })} />
+          </SettingsRow>
           {error && <SettingsRow label={<ErrorText>{error}</ErrorText>} />}
         </>
       )}
