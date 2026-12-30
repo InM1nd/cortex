@@ -15,7 +15,8 @@ export interface EmbedDeps {
   store: CortexStore;
   /** Required to embed attachments. */
   chunks?: ChunkStore;
-  embedder: Embedder | null;
+  /** Embedder with the owner's Gemini key, or the server's; null when neither is set. */
+  embedder(ownerId: string): Promise<Embedder | null>;
 }
 
 /** Chunks embedded per run, to stay within the provider's per-minute quota; pg_cron continues the rest. */
@@ -35,13 +36,20 @@ export function isEmptyNote(note: { title: string; summary: string; body_md: str
     !note.body_md.trim();
 }
 
+async function embedderFor(ownerId: string, deps: EmbedDeps): Promise<Embedder | null> {
+  const embedder = await deps.embedder(ownerId);
+  if (!embedder) console.warn("embedding skipped: GEMINI_API_KEY is not configured");
+  return embedder;
+}
+
 export async function embedNote(noteId: string, deps: EmbedDeps): Promise<EmbedOutcome> {
-  if (!deps.embedder) return { status: "skipped" };
   const note = await deps.store.getNoteById(noteId);
   if (!note) return { status: "not_found" };
   if (isEmptyNote(note)) return { status: "skipped" };
+  const embedder = await embedderFor(note.owner_id, deps);
+  if (!embedder) return { status: "skipped" };
   const settings = await deps.store.getSettings(note.owner_id);
-  const embedding = await deps.embedder.embedText(noteEmbeddingText(note), {
+  const embedding = await embedder.embedText(noteEmbeddingText(note), {
     taskType: "RETRIEVAL_DOCUMENT",
     model: settings.embed_model,
   });
@@ -51,10 +59,11 @@ export async function embedNote(noteId: string, deps: EmbedDeps): Promise<EmbedO
 }
 
 export async function embedAttachment(attachmentId: string, deps: EmbedDeps): Promise<EmbedOutcome> {
-  if (!deps.embedder) return { status: "skipped" };
   const attachment = await deps.store.getAttachment(attachmentId);
   if (!attachment) return { status: "not_found" };
   if (attachment.status !== "ready") return { status: "skipped" };
+  const embedder = await embedderFor(attachment.owner_id, deps);
+  if (!embedder) return { status: "skipped" };
   if (!deps.chunks) throw new Error("no chunk store configured");
   const text = [attachment.summary, attachment.extracted_text].filter((part) => part?.trim()).join("\n\n");
   await deps.chunks.sync(attachment.id, chunkText(text));
@@ -62,7 +71,7 @@ export async function embedAttachment(attachmentId: string, deps: EmbedDeps): Pr
   const settings = await deps.store.getSettings(attachment.owner_id);
   // Each embedding is stored as it arrives, so a failed run keeps its progress and the next one resumes.
   for (const chunk of await deps.chunks.pending(attachment.id, MAX_CHUNKS_PER_RUN)) {
-    const embedding = await deps.embedder.embedText(`${attachment.filename}\n\n${chunk.content}`, {
+    const embedding = await embedder.embedText(`${attachment.filename}\n\n${chunk.content}`, {
       taskType: "RETRIEVAL_DOCUMENT",
       model: settings.embed_model,
     });
@@ -84,7 +93,6 @@ export function createEmbedHandler(deps: HttpDeps): (req: Request) => Promise<Re
     if (raw === PAYLOAD_TOO_LARGE) return payloadTooLarge();
     const body = EmbedWebhookSchema.safeParse(raw);
     if (!body.success) return json({ error: "expected { note_id } or { attachment_id }" }, 400);
-    if (!deps.embedder) return json({ error: "GEMINI_API_KEY is not configured" }, 503);
     const task = "note_id" in body.data
       ? embedNote(body.data.note_id, deps)
       : embedAttachment(body.data.attachment_id, deps);

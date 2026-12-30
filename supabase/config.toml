@@ -18,3 +18,7 @@ verify_jwt = false
 # transcribe (dictation into the capture field) verifies the caller like search.
 [functions.transcribe]
 verify_jwt = false
+
+# provider-keys (the user's own API keys) verifies the caller like search.
+[functions.provider-keys]
+verify_jwt = false

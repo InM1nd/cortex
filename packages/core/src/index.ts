@@ -11,3 +11,4 @@ export * from "./reviewQueue.ts";
 export * from "./wikilinks.ts";
 export * from "./secrets.ts";
 export * from "./envFile.ts";
+export * from "./providerKeys.ts";

@@ -85,6 +85,7 @@ const SECRET_PATTERNS: [RegExp, string][] = [
   [/\bsk-ant-[A-Za-z0-9_-]{8,}/g, "[redacted]"],
   [/\bsk-[A-Za-z0-9_-]{16,}/g, "[redacted]"],
   [/\bAIza[0-9A-Za-z_-]{20,}/g, "[redacted]"],
+  [/\bAQ\.[0-9A-Za-z_-]{20,}/g, "[redacted]"],
   [/\bgh[pousr]_[A-Za-z0-9]{20,}/g, "[redacted]"],
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, "[redacted-jwt]"],
   [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [redacted]"],

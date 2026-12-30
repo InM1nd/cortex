@@ -1,7 +1,7 @@
-import { estimateTokens } from "@cortex/core";
+import { estimateTokens, type ProviderKeys, type TriageProvider } from "@cortex/core";
 import type { Session } from "@supabase/supabase-js";
 import type { CortexClient } from "../lib/supabase";
-import { DEMO_EMAIL, DEMO_USER_ID, demoProposal, seedTables, type DemoTables, type Row } from "./mockData";
+import { DEMO_EMAIL, DEMO_USER_ID, demoProposal, mockServerKeys, seedTables, type DemoTables, type Row } from "./mockData";
 
 /**
  * In-memory stand-in for the Supabase client used by the browser demo. It implements only the
@@ -481,7 +481,16 @@ function search(backend: MockBackend, body: Row) {
     }));
 }
 
+/** The `provider-keys` function: keeps a status per provider and drops the key itself. */
+function providerKeys(keys: ProviderKeys, body?: { provider?: TriageProvider; api_key?: string }): ProviderKeys {
+  if (body?.provider) {
+    keys[body.provider] = body.api_key ? { source: "user", hint: body.api_key.slice(-4), updated_at: new Date().toISOString() } : mockServerKeys()[body.provider];
+  }
+  return { ...keys };
+}
+
 export function createMockClient(backend: MockBackend): CortexClient {
+  const keys: ProviderKeys = { ...mockServerKeys(), anthropic: { source: "user", hint: "ab12", updated_at: new Date().toISOString() } };
   const signIn = async (email: string) => {
     const refused = await backend.gate("auth", false);
     if (refused) return { data: { session: null, user: null }, error: refused };
@@ -522,6 +531,7 @@ export function createMockClient(backend: MockBackend): CortexClient {
           }
           return { data: { text: "Demo transcript: check the pg_cron retry job before Friday." }, error: null };
         }
+        if (name === "provider-keys") return { data: providerKeys(keys, options.body), error: null };
         if (name !== "search") return { data: null, error: { message: `Unknown function ${name}` } };
         return { data: { results: search(backend, options.body ?? {}) }, error: null };
       },

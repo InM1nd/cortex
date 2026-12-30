@@ -21,7 +21,7 @@ import {
   webhookRequest,
 } from "../_shared/test_helpers.ts";
 import { audioMimeType, createProcessCaptureHandler, processCapture } from "./handler.ts";
-import type { ProcessCaptureDeps } from "./handler.ts";
+import type { CaptureModels, ProcessCaptureDeps } from "./handler.ts";
 
 function fakeLlm(
   result: TriageResult | Error,
@@ -50,13 +50,19 @@ function fakeTranscriber(text: string, seen: TranscribeInput[] = []): Transcribe
 
 const embedder: Embedder = { embedText: () => Promise.resolve(vector()) };
 
-function deps(store: FakeStore, overrides: Partial<ProcessCaptureDeps> = {}): ProcessCaptureDeps {
-  return {
-    store,
+function deps(store: FakeStore, overrides: Partial<CaptureModels> = {}): ProcessCaptureDeps {
+  const models: CaptureModels = {
     llm: fakeLlm(TriageResultSchema.parse({ items: [validItem()] })),
     transcriber: fakeTranscriber("transcript"),
     embedder,
     ...overrides,
+  };
+  return {
+    store,
+    models(ownerId) {
+      assertEquals(ownerId, OWNER);
+      return Promise.resolve(models);
+    },
   };
 }
 

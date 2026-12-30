@@ -60,7 +60,10 @@ function handler(
   embedModel: () => Promise<string> = () => Promise.resolve("model-a"),
 ) {
   return createSearchHandler({
-    embedder,
+    embedder(userId) {
+      assertEquals(userId, OWNER);
+      return Promise.resolve(embedder);
+    },
     authenticate: (jwt) =>
       Promise.resolve(jwt === "jwt" ? { userId: OWNER, notes: reader(calls), embedModel } : null),
   });

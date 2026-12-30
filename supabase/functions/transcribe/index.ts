@@ -1,11 +1,13 @@
 import { fallbackTranscriber } from "../_shared/llm/fallback.ts";
-import { providersFromEnv } from "../_shared/llm/providers.ts";
+import { createProviderResolver } from "../_shared/llm/providers.ts";
 import { createSupabaseStore } from "../_shared/store.ts";
-import { createUserClient } from "../_shared/supabase.ts";
+import { createServiceClient, createUserClient } from "../_shared/supabase.ts";
 import { createTranscribeHandler } from "./handler.ts";
 
+const providersFor = createProviderResolver(createServiceClient());
+
 Deno.serve(createTranscribeHandler({
-  transcriber: fallbackTranscriber(providersFromEnv()),
+  transcriber: async (userId) => fallbackTranscriber(await providersFor(userId)),
   async authenticate(jwt) {
     const db = createUserClient(jwt);
     const { data, error } = await db.auth.getUser(jwt);

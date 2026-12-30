@@ -39,7 +39,8 @@ export interface AuthenticatedCaller {
 
 export interface SearchDeps {
   authenticate(jwt: string): Promise<AuthenticatedCaller | null>;
-  embedder: Embedder | null;
+  /** Embedder with the caller's Gemini key, or the server's; null when neither is set. */
+  embedder(userId: string): Promise<Embedder | null>;
 }
 
 const MAX_CACHED_QUERIES = 500;
@@ -50,16 +51,20 @@ export function renderNote(note: NoteContent): string {
 }
 
 /** Query embeddings by (model, normalized query), least recently used evicted first. Lives as long as the worker. */
-function createQueryEmbedder(embedder: Embedder | null) {
+function createQueryEmbedder(embedderFor: SearchDeps["embedder"]) {
   const cache = new Map<string, number[]>();
   return async (caller: AuthenticatedCaller, query: string): Promise<number[] | null> => {
     const text = query.normalize("NFC").trim().replace(/\s+/g, " ");
-    if (!embedder || !text) return null;
+    if (!text) return null;
     try {
       const model = await caller.embedModel?.() ?? DEFAULT_SETTINGS.embed_model;
       const key = `${model}\n${text}`;
-      const embedding = cache.get(key) ??
-        await embedder.embedText(text, { taskType: "RETRIEVAL_QUERY", model });
+      let embedding = cache.get(key);
+      if (!embedding) {
+        const embedder = await embedderFor(caller.userId);
+        if (!embedder) return null;
+        embedding = await embedder.embedText(text, { taskType: "RETRIEVAL_QUERY", model });
+      }
       cache.delete(key);
       cache.set(key, embedding);
       if (cache.size > MAX_CACHED_QUERIES) cache.delete(cache.keys().next().value!);
