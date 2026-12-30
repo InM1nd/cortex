@@ -38,8 +38,8 @@ export function parseCortexLink(input: string): CortexLink | null {
     case "capture": {
       const mode = params.get("mode");
       if (params.get("share") === "1") return { screen: "share" };
-      // A bare `cortex://` opens the app on Inbox, like the launcher icon.
-      if (first === "" && !mode) return { screen: "inbox" };
+      // A bare `cortex://` opens the app on Notes, like the launcher icon.
+      if (first === "" && !mode) return { screen: "feed" };
       return { screen: "capture", mode: mode === "voice" || mode === "text" ? mode : null };
     }
     case "inbox":
@@ -70,7 +70,7 @@ export function linkToHref(link: CortexLink): string {
   }
 }
 
-/** For `app/+native-intent.tsx`: unknown links land on `/` (Inbox) instead of a 404. */
+/** For `app/+native-intent.tsx`: unknown links land on `/` (Notes) instead of a 404. */
 export function redirectSystemPathFor(path: string): string {
   const link = parseCortexLink(path);
   return link ? linkToHref(link) : "/";

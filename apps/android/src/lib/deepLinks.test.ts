@@ -15,9 +15,9 @@ describe("deep links", () => {
     expect(parseCortexLink("cortex://capture?share=1")).toEqual({ screen: "share" });
   });
 
-  it("opens a bare scheme on Inbox", () => {
-    expect(parseCortexLink("cortex://")).toEqual({ screen: "inbox" });
-    expect(redirectSystemPathFor("cortex://")).toBe("/inbox");
+  it("opens a bare scheme on Notes", () => {
+    expect(parseCortexLink("cortex://")).toEqual({ screen: "feed" });
+    expect(redirectSystemPathFor("cortex://")).toBe("/feed");
   });
 
   it("parses inbox and note links, rejecting malformed ids and foreign schemes", () => {

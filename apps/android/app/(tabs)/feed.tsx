@@ -1,14 +1,14 @@
 import { SHARED_PROJECT_KEY, type NoteType } from "@cortex/core";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Pressable, RefreshControl, ScrollView, SectionList, Text, TextInput, View } from "react-native";
+import { BackHandler, Platform, Pressable, RefreshControl, ScrollView, SectionList, Text, TextInput, View } from "react-native";
 import { CaptureFab, FAB_CLEARANCE } from "../../src/components/CaptureFab";
 import { OutboxBanner } from "../../src/components/OutboxBanner";
 import { ProjectEditor } from "../../src/components/ProjectEditor";
 import { ProjectGlyph } from "../../src/components/ProjectGlyph";
 import { AddProjectModal } from "../../src/components/ProjectPicker";
 import { ProjectFilter, TypeFilter } from "../../src/components/ProjectFilter";
-import { Chip, Empty, ErrorText, Icon, IconButton, OptionRow, Sheet, type IconName } from "../../src/components/ui";
+import { Button, Chip, Empty, ErrorText, Icon, IconButton, OptionRow, SectionTitle, Sheet, type IconName } from "../../src/components/ui";
 import { cardStatusLabel, groupNotes, plural, promotionLabel, relativeTime, reuseOutcomeLabel, type NoteGroup } from "../../src/labels";
 import { cacheFeedNotes, searchCachedNotes, uncacheNotes } from "../../src/lib/db";
 import {
@@ -30,6 +30,8 @@ import { monoFamily, radius, space, toneColor, type NotesDensity, type NotesGrou
 import { HorizontalScroll } from "../../src/components/HorizontalScroll";
 
 type Sort = "edited" | "title";
+
+const RECENT_PROJECTS = 4;
 
 const SORTS: readonly { value: Sort; label: string; icon: IconName }[] = [
   { value: "edited", label: "Last edited", icon: "clock" },
@@ -68,6 +70,9 @@ export default function FeedScreen() {
   const [sort, setSort] = useState<Sort>("edited");
   const [menu, setMenu] = useState(false);
   const [notes, setNotes] = useState<FeedNote[]>([]);
+  /** False until the first answer, so an empty list is not mistaken for "Nothing found". */
+  const [loaded, setLoaded] = useState(false);
+  const [recentProjects, setRecentProjects] = useState<string[]>([]);
   const [offline, setOffline] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -108,6 +113,13 @@ export default function FeedScreen() {
       if (id !== requestId.current) return; // a newer query already answered
       setNotes(rows);
       setOffline(fromCache);
+      setLoaded(true);
+      // Unfiltered rows come newest first; filtered ones would hide the other projects.
+      if (!filter.query.trim() && !filter.project && !filter.type && !filter.includeArchived && !filter.lifecycle) {
+        const keys = new Set(rows.flatMap((note) => note.project_key ?? []));
+        keys.delete(SHARED_PROJECT_KEY);
+        setRecentProjects([...keys].slice(0, RECENT_PROJECTS));
+      }
     },
     [client, online],
   );
@@ -125,6 +137,18 @@ export default function FeedScreen() {
     useCallback(() => {
       void load(filterRef.current);
     }, [load]),
+  );
+
+  // Android back leaves the project filter first; only then the screen.
+  useFocusEffect(
+    useCallback(() => {
+      if (Platform.OS !== "android" || project === null) return;
+      const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+        setProject(null);
+        return true;
+      });
+      return () => sub.remove();
+    }, [project]),
   );
 
   const refresh = useCallback(async () => {
@@ -149,6 +173,7 @@ export default function FeedScreen() {
 
   // Search results keep their relevance order; browsing sorts and groups like the Mac Notes view.
   const searching = query.trim().length > 0;
+  const browsingAll = !searching && project === null && type === null && !includeArchived && !onBoard && lifecycle === null;
   const filtered = notes.filter(
     (note) => (project !== NO_PROJECT_FILTER || note.project_key === null) && (!onBoard || isOnBoard(note)),
   );
@@ -198,6 +223,16 @@ export default function FeedScreen() {
         </Pressable>
       </View>
       {error ? <ErrorText>{error}</ErrorText> : null}
+      {browsingAll && recentProjects.length > 0 ? (
+        <View>
+          <SectionTitle aside={<Button label="All projects" variant="ghost" size="sm" onPress={() => router.navigate("/projects")} />}>Projects</SectionTitle>
+          <HorizontalScroll contentContainerStyle={styles.chips}>
+            {recentProjects.map((key) => (
+              <Chip key={key} label={projectName(key)} leading={<ProjectGlyph projectKey={key} size={13} />} onPress={() => setProject(key)} />
+            ))}
+          </HorizontalScroll>
+        </View>
+      ) : null}
       <View style={styles.filterRow}>
         <ProjectFilter projects={projects} value={project} onChange={setProject} onAdd={() => setAdding(true)} />
         <TypeFilter value={type} onChange={setType} counts={typeCounts} />
@@ -226,7 +261,7 @@ export default function FeedScreen() {
         </View>
       ) : null}
       <View style={styles.viewBar}>
-        <Text style={styles.count}>{plural(visible.length, "note")}</Text>
+        <Text style={styles.count}>{loaded ? plural(visible.length, "note") : ""}</Text>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`View options: ${viewLabel}`}
@@ -262,7 +297,11 @@ export default function FeedScreen() {
           )
         }
         ListEmptyComponent={
-          <Empty icon="file-text" title="Nothing found" hint={query || onBoard ? "Try a different search or filters" : "Kept notes show up here"} />
+          loaded ? (
+            <Empty icon="file-text" title="Nothing found" hint={query || onBoard ? "Try a different search or filters" : "Kept notes show up here"} />
+          ) : (
+            <></>
+          )
         }
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} tintColor={colors.accent} />}
         keyboardShouldPersistTaps="handled"
