@@ -1,6 +1,6 @@
 import { MAX_NOTE_BYTES, MAX_SUMMARY_CHARS, trashDaysLeft, utf8ByteLength } from "@cortex/core";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ComponentRef, type ReactNode } from "react";
 import { Linking, Pressable, RefreshControl, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Markdown } from "../../src/components/Markdown";
@@ -23,6 +23,7 @@ import {
 import { parseTags } from "../../src/lib/accept";
 import { cacheNoteDetail, getCachedNote, uncacheNotes } from "../../src/lib/db";
 import { downloadAndOpen } from "../../src/lib/files";
+import { saveLatestBody, toggleMarkdownTask } from "../../src/lib/markdown";
 import {
   createPromotion,
   fetchNoteDetail,
@@ -57,12 +58,20 @@ export default function NoteScreen() {
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const insets = useSafeAreaInsets();
+  // Body with checkbox taps not yet confirmed by the server; null when nothing is pending.
+  const [pendingBody, setPendingBody] = useState<string | null>(null);
+  const pendingBodyRef = useRef<string | null>(null);
+  const detailRef = useRef(detail);
+  detailRef.current = detail;
+  const taskSaveRef = useRef<Promise<void>>(Promise.resolve());
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
 
   const load = useCallback(async () => {
     try {
       if (!online) throw new Error("offline");
       const fresh = await fetchNoteDetail(client, id);
-      setDetail(fresh);
+      // A read that started before a checkbox save must not bring the older version back.
+      setDetail((current) => (current?.note.id === fresh.note.id && current.note.version > fresh.note.version ? current : fresh));
       setCached(false);
       setError(null);
       void cacheNoteDetail(fresh);
@@ -98,13 +107,17 @@ export default function NoteScreen() {
     setBusy(true);
     setError(null);
     try {
-      const updated = await updateNote(client, detail.note.id, detail.note.version, patch);
+      // A checkbox tap still being saved would make this version stale.
+      await taskSaveRef.current;
+      const current = detailRef.current ?? detail;
+      const updated = await updateNote(client, current.note.id, current.note.version, patch);
       if (!updated) {
-        setError("This note was changed on another device. The latest version is loaded; please redo your edit.");
+        // `load` clears the error, so the message goes after it.
         await load();
+        setError("This note was changed on another device. The latest version is loaded; please redo your edit.");
         return;
       }
-      const next = { ...detail, note: updated };
+      const next = { ...current, note: updated };
       setDetail(next);
       void cacheNoteDetail(next);
       setEditing(false);
@@ -113,6 +126,53 @@ export default function NoteScreen() {
       setError(errorMessage(e));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const showPendingBody = (body: string | null) => {
+    pendingBodyRef.current = body;
+    setPendingBody(body);
+  };
+
+  // Optimistic: the tap shows at once and `saveLatestBody` catches the server up. On failure the box flips back.
+  const toggleTask = (taskIndex: number) => {
+    const start = detailRef.current;
+    if (!start) return;
+    const saving = pendingBodyRef.current !== null;
+    showPendingBody(toggleMarkdownTask(pendingBodyRef.current ?? start.note.body_md, taskIndex));
+    if (!saving) taskSaveRef.current = saveTasks(start);
+  };
+
+  const saveTasks = async (start: NoteDetail) => {
+    setError(null);
+    let failure: string | null = null;
+    try {
+      const saved = await saveLatestBody<NoteRow>(
+        start.note,
+        () => pendingBodyRef.current ?? start.note.body_md,
+        (note, body_md) => updateNote(client, note.id, note.version, { body_md }),
+        (note) => {
+          const next = { ...(detailRef.current ?? start), note };
+          detailRef.current = next;
+          setDetail(next);
+          void cacheNoteDetail(next);
+        },
+      );
+      if (saved) {
+        bumpNotesVersion();
+      } else {
+        // Not under an open editor: its text is based on the old version, so its own save must report the conflict.
+        if (!editingRef.current) await load();
+        failure = "This note was changed on another device, so the task was not saved. Please tick it again.";
+      }
+    } catch (e) {
+      failure = `Task not saved: ${errorMessage(e)}`;
+    }
+    showPendingBody(null);
+    if (failure) {
+      setError(failure);
+      // The error sits at the top; the task list may be far below it.
+      scrollRef.current?.scrollTo({ y: 0, animated: true });
     }
   };
 
@@ -165,6 +225,7 @@ export default function NoteScreen() {
         }}
       />
       <ScrollView
+        ref={scrollRef}
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
         refreshControl={
@@ -196,7 +257,12 @@ export default function NoteScreen() {
         ) : null}
 
         {editing ? (
-          <EditForm note={note} busy={busy} onCancel={() => setEditing(false)} onSave={(patch) => void save(patch)} />
+          <EditForm
+            note={pendingBody === null ? note : { ...note, body_md: pendingBody }}
+            busy={busy}
+            onCancel={() => setEditing(false)}
+            onSave={(patch) => void save(patch)}
+          />
         ) : (
           <>
             <View style={{ gap: 6 }}>
@@ -270,7 +336,10 @@ export default function NoteScreen() {
               ) : null}
             </PropertyTable>
             <View style={styles.body}>
-              <Markdown source={note.body_md || "_Empty_"} />
+              <Markdown
+                source={(pendingBody ?? note.body_md) || "_Empty_"}
+                onToggleTask={cached || busy ? undefined : toggleTask}
+              />
             </View>
           </>
         )}
