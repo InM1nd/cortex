@@ -554,14 +554,18 @@ async function saveNote(ctx: ToolContext, store: BrainStore, args: NoteArgs): Pr
   if (summary.length > MAX_SUMMARY_CHARS) throw new UserError(`summary is ${summary.length} chars; max ${MAX_SUMMARY_CHARS}`);
 
   const projectKey = await resolveSaveProject(store, ctx, args.project);
-  const content = {
-    project_key: projectKey,
-    type: args.type ?? "note",
-    title: args.title,
-    summary,
-    body_md: body,
-    tags: args.tags ?? [],
-    source: args.source ?? {},
+  // Tags left out of the call keep the stored ones; an explicit list, even an empty one, replaces them.
+  const contentWith = (storedTags: string[]) => {
+    const tags = args.tags ?? storedTags;
+    return {
+      project_key: projectKey,
+      type: args.type ?? "note",
+      title: args.title,
+      summary,
+      body_md: body,
+      tags: args.reuse === "proven" ? [...new Set([...tags, "proven"])] : tags,
+      source: args.source ?? {},
+    };
   };
   // Proven artifacts are harvested from finished work: origin harvest puts them in Cortex Drafts review.
   const origin = args.dedupe_key?.startsWith("harvest:") || args.reuse === "proven" ? "harvest" : "agent";
@@ -571,6 +575,7 @@ async function saveNote(ctx: ToolContext, store: BrainStore, args: NoteArgs): Pr
     if (args.dedupe_key) {
       const existing = await store.findNoteByDedupe(args.dedupe_key);
       if (existing) {
+        const content = contentWith(existing.tags);
         const before = {
           project_key: existing.project_key,
           type: existing.type,
@@ -599,7 +604,7 @@ async function saveNote(ctx: ToolContext, store: BrainStore, args: NoteArgs): Pr
     for (let n = 2; taken.has(slug); n++) slug = `${base}-${n}`;
     try {
       const row = await store.insertNote({
-        ...content,
+        ...contentWith([]),
         slug,
         status,
         origin,
@@ -687,9 +692,7 @@ export async function brainSave(ctx: ToolContext, input: unknown): Promise<ToolR
     const saved = await saveNote(ctx, store, {
       ...args,
       title,
-      ...(proven
-        ? { project: args.project ?? SHARED_PROJECT_KEY, tags: [...new Set([...(args.tags ?? []), "proven"])] }
-        : {}),
+      ...(proven ? { project: args.project ?? SHARED_PROJECT_KEY } : {}),
     });
     const { id } = saved;
     lines.push(saved.message);

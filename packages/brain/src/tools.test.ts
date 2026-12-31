@@ -234,6 +234,26 @@ describe("brain_save", () => {
     expect((await callTool(ctx, "brain_save", { ...harvest, status: "archived" })).isError).toBe(true);
   });
 
+  it("keeps the stored tags when an update omits them and replaces them when it does not", async () => {
+    const { tags: _tags, ...untagged } = harvest;
+    await callTool(ctx, "brain_save", harvest);
+    expect(out(await callTool(ctx, "brain_save", untagged))).toMatch(/^unchanged /);
+    expect(out(await callTool(ctx, "brain_save", { ...untagged, body_md: "v2" }))).toMatch(/^updated /);
+    expect(store.notes[0]).toMatchObject({ body_md: "v2", tags: ["network"] });
+    await callTool(ctx, "brain_save", { ...untagged, body_md: "v2", reuse: "proven", project: APP });
+    expect(store.notes[0]?.tags).toEqual(["network", "proven"]);
+    await callTool(ctx, "brain_save", { ...harvest, tags: ["retry"] });
+    expect(store.notes[0]?.tags).toEqual(["retry"]);
+    await callTool(ctx, "brain_save", { ...harvest, tags: [] });
+    expect(store.notes[0]?.tags).toEqual([]);
+    expect(store.notes).toHaveLength(1);
+  });
+
+  it("saves a new note without tags as untagged", async () => {
+    await callTool(ctx, "brain_save", { title: "Plain", body_md: "x" });
+    expect(store.notes[0]?.tags).toEqual([]);
+  });
+
   it("restores a trashed note saved again under its dedupe_key", async () => {
     await callTool(ctx, "brain_save", harvest);
     store.notes[0]!.deleted_at = "2026-12-01T00:00:00.000Z";

@@ -165,7 +165,7 @@ export function createSupabaseStore(db: SupabaseClient): CortexStore {
             ascending: false,
           },
         )
-          .limit(300),
+          .limit(1000),
         "load tags",
       );
       const counts = new Map<string, number>();
