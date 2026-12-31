@@ -2,6 +2,7 @@
 import { assertEquals } from "@std/assert";
 import * as core from "../../../packages/core/src/index.ts";
 import * as budget from "./budget.ts";
+import { findProposedProject } from "./repoKey.ts";
 import * as shared from "./schemas.ts";
 import { validItem } from "./test_helpers.ts";
 
@@ -38,13 +39,30 @@ Deno.test("parity: TriageResult validation agrees on edge cases", () => {
     { items: [validItem({ body_md: "я".repeat(3001) })] },
     { items: [validItem({ confidence: 1.01 })] },
     { items: [validItem({ project_key: "" })] },
+    { items: [validItem({ new_project: null })] },
+    { items: [validItem({ new_project: { key: " Murr-App ", title: " Мурр " } })] },
+    { items: [validItem({ new_project: { key: "мурр", title: "Мурр" } })] },
+    { items: [validItem({ new_project: { key: "a".repeat(81), title: "A" } })] },
+    { items: [validItem({ new_project: { key: "murr", title: "t".repeat(201) } })] },
   ];
   for (const sample of cases) {
-    assertEquals(
-      shared.TriageResultSchema.safeParse(sample).success,
-      core.TriageResultSchema.safeParse(sample).success,
-      JSON.stringify(sample).slice(0, 80),
-    );
+    const ours = shared.TriageResultSchema.safeParse(sample);
+    const theirs = core.TriageResultSchema.safeParse(sample);
+    assertEquals(ours.success, theirs.success, JSON.stringify(sample).slice(0, 80));
+    assertEquals(ours.data, theirs.data);
+  }
+});
+
+Deno.test("parity: findProposedProject matches", () => {
+  const projects = [
+    { key: "_shared", title: "Shared", aliases: [] },
+    { key: "github.com/a/murr", title: "github.com/a/murr", aliases: ["local:cat"] },
+    { key: "github.com/a/api", title: "API", aliases: [] },
+    { key: "github.com/b/api", title: "Billing", aliases: ["billing-api"] },
+  ];
+  for (const name of ["murr", "Cat", "api", "billing", "billing-api", "shared", "unknown"]) {
+    const proposed = { key: name.toLowerCase(), title: name };
+    assertEquals(findProposedProject(proposed, projects), core.findProposedProject(proposed, projects), name);
   }
 });
 

@@ -51,9 +51,18 @@ export function ProjectSelect({
   );
 }
 
-export function AddProjectModal({ onClose, onAdd }: { onClose: () => void; onAdd: (key: string, title: string) => Promise<void> }) {
-  const [key, setKey] = useState("");
-  const [title, setTitle] = useState("");
+export function AddProjectModal({
+  initial,
+  onClose,
+  onAdd,
+}: {
+  /** Prefilled values, e.g. a project triage suggested. */
+  initial?: { key: string; title: string };
+  onClose: () => void;
+  onAdd: (key: string, title: string) => Promise<void>;
+}) {
+  const [key, setKey] = useState(initial?.key ?? "");
+  const [title, setTitle] = useState(initial?.title ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submit = async () => {

@@ -284,6 +284,18 @@ Deno.test("security: triage output keeps only links to the owner's candidate not
   assertEquals(clean.items[0]!.project_key, null);
 });
 
+Deno.test("security: a suggested project is only a checked key and title, never an assigned project", () => {
+  const raw = {
+    items: [
+      validItem({ new_project: { key: "../../_shared", title: "x" } }),
+      validItem({ new_project: { key: "murr", title: "Murr", owner_id: OTHER } }),
+    ],
+  } as unknown as TriageResult;
+  const clean = sanitizeTriageResult(raw, [], []);
+  assertEquals(clean.items.map((item) => item.project_key), [null, null]);
+  assertEquals(clean.items.map((item) => item.new_project), [null, { key: "murr", title: "Murr" }]);
+});
+
 Deno.test("security: triage output with an oversized body is rejected", () => {
   const oversized = { items: [validItem({ body_md: "я".repeat(3001) })] } as unknown as TriageResult;
   assertThrows(() => sanitizeTriageResult(oversized, [], []));

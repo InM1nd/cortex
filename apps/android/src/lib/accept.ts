@@ -3,10 +3,13 @@ import {
   MAX_SUMMARY_CHARS,
   SLUG_MAX_LENGTH,
   TriageProposedItemSchema,
+  findProposedProject,
   slugify,
   utf8ByteLength,
   type LinkKind,
+  type NewProject,
   type NoteType,
+  type ProjectIdentity,
   type TablesInsert,
   type TriageProposedItem,
 } from "@cortex/core";
@@ -23,6 +26,8 @@ export interface ProposalDraft {
   include: boolean;
   type: NoteType;
   project_key: string | null;
+  /** Project triage suggests creating; the note has no project until the user confirms it. */
+  new_project: NewProject | null;
   title: string;
   summary: string;
   body_md: string;
@@ -35,12 +40,37 @@ export function draftFromProposal(item: TriageProposedItem): ProposalDraft {
     include: true,
     type: item.type,
     project_key: item.project_key,
+    new_project: item.new_project ?? null,
     title: item.title,
     summary: item.summary,
     body_md: item.body_md,
     tags: [...item.tags],
     links: item.links.map((link) => ({ ...link, enabled: true })),
   };
+}
+
+/** Drops the suggestion once its project exists (created from another capture, by hand or by an agent). */
+export function resolveNewProject(draft: ProposalDraft, projects: readonly ProjectIdentity[]): ProposalDraft {
+  if (!draft.new_project) return draft;
+  if (draft.project_key !== null) return { ...draft, new_project: null };
+  const existing = findProposedProject(draft.new_project, projects);
+  return existing ? { ...draft, project_key: existing.key, new_project: null } : draft;
+}
+
+/** Suggested new projects with the number of included notes each would get. */
+export function suggestedProjects(drafts: readonly ProposalDraft[]): (NewProject & { count: number })[] {
+  const byKey = new Map<string, NewProject & { count: number }>();
+  for (const { include, new_project } of drafts) {
+    if (!include || !new_project) continue;
+    const entry = byKey.get(new_project.key) ?? { ...new_project, count: 0 };
+    byKey.set(new_project.key, { ...entry, count: entry.count + 1 });
+  }
+  return [...byKey.values()];
+}
+
+/** Moves every note that waited for `suggestedKey` into the created project (its key may differ after Edit). */
+export function assignNewProject(drafts: readonly ProposalDraft[], suggestedKey: string, projectKey: string): ProposalDraft[] {
+  return drafts.map((draft) => (draft.new_project?.key === suggestedKey ? { ...draft, project_key: projectKey, new_project: null } : draft));
 }
 
 export function parseTags(input: string): string[] {
@@ -139,7 +169,7 @@ export interface AcceptApi {
 }
 
 export const MAX_SLUG_ATTEMPTS = 25;
-const UNIQUE_VIOLATION = "23505";
+export const UNIQUE_VIOLATION = "23505";
 
 export interface AcceptResult {
   noteIds: string[];

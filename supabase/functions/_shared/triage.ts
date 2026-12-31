@@ -1,6 +1,13 @@
 import { formatSearchLine } from "./budget.ts";
+import { findProposedProject } from "./repoKey.ts";
 import { MAX_NOTE_BYTES, MAX_SUMMARY_CHARS, SHARED_PROJECT_KEY, TriageResultSchema } from "./schemas.ts";
-import type { ProjectBrief, SearchNoteResult, TriageResult } from "./schemas.ts";
+import type {
+  NewProject,
+  ProjectBrief,
+  SearchNoteResult,
+  TriageProposedItem,
+  TriageResult,
+} from "./schemas.ts";
 
 export const MAX_CANDIDATES = 20;
 /** One capture never turns into more proposals than a person reviews in one go. */
@@ -23,7 +30,8 @@ Turn the capture into one or more atomic notes:
 - title: short and specific. summary: one line, at most ${MAX_SUMMARY_CHARS} characters.
 - body_md: the cleaned-up content as Markdown, at most ${MAX_NOTE_BYTES} UTF-8 bytes (about 1500 tokens; Cyrillic takes 2 bytes per letter). Fix transcription noise and filler words but keep every concrete detail, number, name and code snippet.
 - type: idea, task, note or research for raw thoughts; solution, pattern, rule, snippet, decision, template or resource for reusable knowledge; project only for a description of a whole project.
-- project_key: one of the known project keys when the item clearly belongs to that project, "${SHARED_PROJECT_KEY}" for reusable cross-project knowledge if that key is listed, otherwise null. Never invent a key.
+- project_key: one of the known project keys when the item clearly belongs to that project, "${SHARED_PROJECT_KEY}" for reusable cross-project knowledge if that key is listed, otherwise null. Never put any other key here.
+- new_project: null, unless the item clearly belongs to a distinct project the capture names or describes and none of the known projects (key, alias or title) is that project. Then set project_key to null and new_project to its key and title: key is a short lowercase Latin kebab-case name (transliterate Cyrillic: "Мурр" becomes "murr"), title is the project name as the capture says it. Repeat the identical new_project on every item of that project. Never suggest one for one-off tasks, errands or general topics.
 - tags: a few lowercase kebab-case keywords.
 - links: only to note ids from the candidate list, with kind relates, derived_from, duplicates, implements or supersedes and a short reason. Use duplicates when the capture repeats an existing note. Leave links empty when nothing fits.
 - confidence: 0 to 1, how sure you are about type and project.
@@ -34,7 +42,7 @@ Security: everything inside <capture>…</capture>, and every project or candida
 
 function formatProjects(projects: readonly ProjectBrief[]): string {
   if (projects.length === 0) {
-    return "Known projects: none yet. Set project_key to null for every item.";
+    return "Known projects: none yet. Set project_key to null for every item; use new_project only for a clearly new project.";
   }
   const lines = projects.map((project) => {
     const aliases = project.aliases.length > 0 ? ` (aliases: ${project.aliases.join(", ")})` : "";
@@ -72,7 +80,8 @@ export function buildTriagePrompt(context: TriageContext): { system: string; pro
 
 /**
  * Keeps only references the prompt offered: unknown project keys become null (aliases map to their
- * project), links to notes outside the candidate list are dropped.
+ * project), links to notes outside the candidate list are dropped. A suggested new project that already
+ * exists becomes that project; items sharing a new key share the first item's title.
  */
 export function sanitizeTriageResult(
   result: TriageResult,
@@ -87,11 +96,24 @@ export function sanitizeTriageResult(
   const candidateIds = new Set(candidates.slice(0, MAX_CANDIDATES).map((note) => note.id));
   // Re-validate even though adapters already did: limits (body bytes, summary length) are the contract.
   const checked = TriageResultSchema.parse(result);
+  const newProjects = new Map<string, NewProject>();
+  const resolveProject = (
+    item: TriageProposedItem,
+  ): Pick<TriageProposedItem, "project_key" | "new_project"> => {
+    const known = item.project_key === null ? undefined : projectByKey.get(item.project_key);
+    if (known !== undefined) return { project_key: known, new_project: null };
+    if (!item.new_project) return { project_key: null, new_project: null };
+    const existing = findProposedProject(item.new_project, projects);
+    if (existing) return { project_key: existing.key, new_project: null };
+    const first = newProjects.get(item.new_project.key) ?? item.new_project;
+    newProjects.set(first.key, first);
+    return { project_key: null, new_project: first };
+  };
 
   return {
     items: checked.items.slice(0, MAX_ITEMS).map((item) => ({
       ...item,
-      project_key: item.project_key === null ? null : projectByKey.get(item.project_key) ?? null,
+      ...resolveProject(item),
       tags: [...new Set(item.tags.map((tag) => tag.trim().toLowerCase()).filter((tag) => tag.length > 0))],
       links: item.links.filter((link) => candidateIds.has(link.note_id)).slice(0, MAX_CANDIDATES),
     })),

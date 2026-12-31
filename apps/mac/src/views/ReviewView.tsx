@@ -2,16 +2,25 @@ import { NoteTypeSchema, SHARED_PROJECT_KEY, TriageResultSchema, type NoteType }
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { DraftEditor } from "../components/DraftEditor.tsx";
 import { Dropdown } from "../components/Dropdown.tsx";
-import { ProjectSelect } from "../components/ProjectSelect.tsx";
+import { AddProjectModal, ProjectSelect } from "../components/ProjectSelect.tsx";
 import { TagInput } from "../components/TagInput.tsx";
 import { Resizer, savedWidth } from "../components/Resizer.tsx";
 import { Icon, type IconName } from "../components/icons.tsx";
 import { Markdown } from "../components/Markdown.tsx";
 import { Button, Empty, ErrorText } from "../components/ui.tsx";
 import { linkKindLabel, noteTypeLabel, plural, projectColor, relativeTime, sourceLabel, timeAgo } from "../labels.ts";
-import { acceptProposal, draftFromProposal, draftsProblem, validateDraft, type ProposalDraft } from "../lib/accept.ts";
+import {
+  acceptProposal,
+  assignNewProject,
+  draftFromProposal,
+  draftsProblem,
+  resolveNewProject,
+  suggestedProjects,
+  validateDraft,
+  type ProposalDraft,
+} from "../lib/accept.ts";
 import { batchPayload, formatSource, type HarvestDecision, type HarvestDraft } from "../lib/harvest.ts";
-import { applyBatchStatus, fetchHarvestDrafts, supabaseAcceptApi, type CaptureRow } from "../lib/notes.ts";
+import { applyBatchStatus, fetchHarvestDrafts, supabaseAcceptApi, type CaptureRow, type ProjectRow } from "../lib/notes.ts";
 import { errorMessage } from "../lib/outbox.ts";
 import type { MacReviewJob } from "../lib/reviewQueue.ts";
 import { currentShortcut, prettyShortcut } from "../lib/shortcut.ts";
@@ -27,7 +36,7 @@ type Item =
   | { kind: "code"; key: string; at: string; draft: HarvestDraft }
   | { kind: "failed"; key: string; at: string; capture: CaptureRow };
 type Filter = "all" | "capture" | "code";
-type Busy = "keep" | "board" | "dismiss" | "batch" | null;
+type Busy = "keep" | "board" | "dismiss" | "batch" | "project" | null;
 
 const SOURCE_ICON: Record<string, IconName> = { mac: "mac", android: "phone", share: "share", mcp: "terminal", tandem: "terminal" };
 /** List group for failed captures; always first because nothing else happens until you act. */
@@ -36,10 +45,10 @@ const ATTENTION = "\u0000attention";
 const KIND_RANK: Record<Item["kind"], number> = { failed: 0, capture: 1, code: 2 };
 const UNDO_MS = 5000;
 
-function itemGroup(item: Item): string | null {
+function itemGroup(item: Item, projects: readonly ProjectRow[]): string | null {
   if (item.kind === "failed") return ATTENTION;
   if (item.kind === "code") return item.draft.project_key;
-  return proposalDrafts(item.capture)[0]?.project_key ?? null;
+  return proposalDrafts(item.capture, projects)[0]?.project_key ?? null;
 }
 
 function itemIcon(item: Item): IconName {
@@ -48,9 +57,9 @@ function itemIcon(item: Item): IconName {
   return item.capture.kind === "audio" ? "mic" : (SOURCE_ICON[item.capture.source] ?? "mac");
 }
 
-function proposalDrafts(capture: CaptureRow): ProposalDraft[] {
+function proposalDrafts(capture: CaptureRow, projects: readonly ProjectRow[]): ProposalDraft[] {
   const parsed = TriageResultSchema.safeParse(capture.proposal);
-  return parsed.success ? parsed.data.items.map(draftFromProposal) : [];
+  return parsed.success ? parsed.data.items.map(draftFromProposal).map((draft) => resolveNewProject(draft, projects)) : [];
 }
 
 function itemTitle(item: Item, drafts: ProposalDraft[] | undefined): string {
@@ -100,23 +109,28 @@ export function ReviewView() {
   const all = useMemo((): Item[] => {
     const fromCaptures = captures.flatMap((capture): Item[] => {
       if (capture.status === "failed") return [{ kind: "failed", key: `c:${capture.id}`, at: capture.created_at, capture }];
-      if (capture.status === "proposed" && proposalDrafts(capture).length > 0) return [{ kind: "capture", key: `c:${capture.id}`, at: capture.created_at, capture }];
+      if (capture.status === "proposed" && proposalDrafts(capture, projects).length > 0) return [{ kind: "capture", key: `c:${capture.id}`, at: capture.created_at, capture }];
       return [];
     });
     const fromCode = code.map((draft): Item => ({ kind: "code", key: `n:${draft.id}`, at: draft.updated_at, draft }));
     // Display order is also J/K order: group, then importance, then newest.
     return [...fromCaptures, ...fromCode]
       .filter((item) => !done.has(item.key))
-      .sort((a, b) => groupRank(itemGroup(a)) - groupRank(itemGroup(b)) || KIND_RANK[a.kind] - KIND_RANK[b.kind] || b.at.localeCompare(a.at));
+      .sort((a, b) => groupRank(itemGroup(a, projects)) - groupRank(itemGroup(b, projects)) || KIND_RANK[a.kind] - KIND_RANK[b.kind] || b.at.localeCompare(a.at));
   }, [captures, code, done, projectRank]);
   const items = filter === "all" ? all : all.filter((item) => (filter === "code" ? item.kind === "code" : item.kind !== "code"));
   const sorting = captures.filter((c) => c.status === "queued" || c.status === "transcribing" || c.status === "triaging");
   const groupCounts = new Map<string | null, number>();
-  for (const item of items) groupCounts.set(itemGroup(item), (groupCounts.get(itemGroup(item)) ?? 0) + 1);
+  for (const item of items) {
+    const group = itemGroup(item, projects);
+    groupCounts.set(group, (groupCounts.get(group) ?? 0) + 1);
+  }
 
   const position = Math.max(0, items.findIndex((item) => item.key === selectedKey));
   const selected = items[position] ?? null;
-  const drafts = (item: Item | null) => (item?.kind === "capture" ? (edited[item.key] ?? proposalDrafts(item.capture)) : undefined);
+  const currentDrafts = (map: typeof edited, item: Extract<Item, { kind: "capture" }>) =>
+    map[item.key]?.map((draft) => resolveNewProject(draft, projects)) ?? proposalDrafts(item.capture, projects);
+  const drafts = (item: Item | null) => (item?.kind === "capture" ? currentDrafts(edited, item) : undefined);
   const selectedDrafts = drafts(selected);
 
   const select = (index: number) => {
@@ -241,6 +255,19 @@ export function ReviewView() {
     else if (item.kind === "capture") setEditing((on) => !on);
   };
 
+  /** Creates a suggested project and moves the capture's waiting notes into it; Keep stays blocked meanwhile. */
+  const createProject = async (item: Extract<Item, { kind: "capture" }>, suggestedKey: string, key: string, title: string) => {
+    setError(null);
+    setSelectedKey(item.key); // the item changes group, so its position in the list moves
+    setBusy("project");
+    try {
+      const created = await addProject(key, title);
+      setEdited((map) => ({ ...map, [item.key]: assignNewProject(currentDrafts(map, item), suggestedKey, created.key) }));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const batch = async (decision: HarvestDecision) => {
     const targets = items.filter((i): i is Extract<Item, { kind: "code" }> => i.kind === "code");
     const payload = batchPayload(targets.map((t) => t.draft), decision);
@@ -333,8 +360,8 @@ export function ReviewView() {
         <aside className="review-list" aria-label="Waiting for review">
           <div className="review-rows">
             {items.map((item, i) => {
-              const group = itemGroup(item);
-              const startsGroup = i === 0 || itemGroup(items[i - 1]!) !== group;
+              const group = itemGroup(item, projects);
+              const startsGroup = i === 0 || itemGroup(items[i - 1]!, projects) !== group;
               return (
                 <Fragment key={item.key}>
                   {startsGroup && (
@@ -381,6 +408,9 @@ export function ReviewView() {
                     titles={titles}
                     projects={projects}
                     addProject={addProject}
+                    busy={busy}
+                    createProject={(suggestedKey, key, title) => createProject(selected, suggestedKey, key, title)}
+                    onError={(e) => setError(errorMessage(e))}
                     onChange={(list) => setEdited((map) => ({ ...map, [selected.key]: list }))}
                   />
                 ) : selected.kind === "code" ? (
@@ -444,6 +474,9 @@ function CaptureSuggestion({
   titles,
   projects,
   addProject,
+  busy,
+  createProject,
+  onError,
   onChange,
 }: {
   capture: CaptureRow;
@@ -452,6 +485,9 @@ function CaptureSuggestion({
   titles: Map<string, string>;
   projects: Parameters<typeof DraftEditor>[0]["projects"];
   addProject: Parameters<typeof DraftEditor>[0]["addProject"];
+  busy: Busy;
+  createProject: (suggestedKey: string, key: string, title: string) => Promise<void>;
+  onError: (error: unknown) => void;
   onChange: (drafts: ProposalDraft[]) => void;
 }) {
   const said = capture.transcript ?? capture.raw_text ?? "";
@@ -465,6 +501,15 @@ function CaptureSuggestion({
       </p>
       {said && <blockquote className="review-quote">{said}</blockquote>}
       {drafts.length > 1 && <p className="review-split">Cortex split this into {drafts.length} notes. Untick any you don't want.</p>}
+      {suggestedProjects(drafts).map((project) => (
+        <NewProjectBanner
+          key={project.key}
+          project={project}
+          busy={busy}
+          onCreate={(key, title) => createProject(project.key, key, title)}
+          onError={onError}
+        />
+      ))}
       {drafts.map((draft, i) =>
         editing ? (
           <DraftEditor key={i} draft={draft} multiple={drafts.length > 1} projects={projects} addProject={addProject} titles={titles} onChange={(patch) => update(i, patch)} />
@@ -493,7 +538,7 @@ function CaptureSuggestion({
               </span>
               <span className="prop">
                 <i className="prop-key">project</i>
-                <ProjectSelect className="prop-edit" value={draft.project_key} projects={projects} onAdd={addProject} onChange={(project_key) => update(i, { project_key })} />
+                <ProjectSelect className="prop-edit" value={draft.project_key} projects={projects} onAdd={addProject} onChange={(project_key) => update(i, { project_key, new_project: null })} />
               </span>
               <span className="prop prop-tags">
                 <i className="prop-key">tags</i>
@@ -528,6 +573,37 @@ function CaptureSuggestion({
           </div>
         ),
       )}
+    </>
+  );
+}
+
+/** Triage thinks these notes belong to a project that doesn't exist yet; without a click they stay in "No project". */
+function NewProjectBanner({
+  project,
+  busy,
+  onCreate,
+  onError,
+}: {
+  project: ReturnType<typeof suggestedProjects>[number];
+  busy: Busy;
+  onCreate: (key: string, title: string) => Promise<void>;
+  onError: (error: unknown) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  return (
+    <>
+      <div className="review-new-project">
+        <span className="grow">
+          New project: <b>{project.title}</b> · <code>{project.key}</code> · {plural(project.count, "note")}
+        </span>
+        <Button disabled={busy !== null} onClick={() => setEditing(true)}>
+          Edit…
+        </Button>
+        <Button variant="primary" busy={busy === "project"} disabled={busy !== null} onClick={() => void onCreate(project.key, project.title).catch(onError)}>
+          Create project
+        </Button>
+      </div>
+      {editing && <AddProjectModal initial={project} onClose={() => setEditing(false)} onAdd={onCreate} />}
     </>
   );
 }

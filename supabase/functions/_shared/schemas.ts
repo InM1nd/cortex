@@ -59,9 +59,18 @@ export const TriageProposedLinkSchema = z.object({
   reason: z.string(),
 });
 
+/** A project triage suggests creating; nothing is created until the user confirms it in Review. */
+export const NewProjectSchema = z.object({
+  key: z.string().trim().toLowerCase().max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+  title: z.string().trim().min(1).max(200),
+});
+export type NewProject = z.infer<typeof NewProjectSchema>;
+
 export const TriageProposedItemSchema = z.object({
   type: NoteTypeSchema,
   project_key: z.string().min(1).nullable(),
+  // Absent in proposals from older servers; a malformed suggestion must not fail the whole capture.
+  new_project: NewProjectSchema.nullish().catch(null),
   title: z.string().trim().min(1).max(200),
   summary: z.string().max(MAX_SUMMARY_CHARS),
   body_md: NoteBodySchema,
@@ -92,10 +101,34 @@ export const TRIAGE_JSON_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["type", "project_key", "title", "summary", "body_md", "tags", "links", "confidence"],
+        required: [
+          "type",
+          "project_key",
+          "new_project",
+          "title",
+          "summary",
+          "body_md",
+          "tags",
+          "links",
+          "confidence",
+        ],
         properties: {
           type: { type: "string", enum: NoteTypeSchema.options },
           project_key: { anyOf: [{ type: "string" }, { type: "null" }] },
+          new_project: {
+            anyOf: [
+              {
+                type: "object",
+                additionalProperties: false,
+                required: ["key", "title"],
+                properties: {
+                  key: { type: "string", description: "Lowercase Latin kebab-case, at most 80 characters." },
+                  title: { type: "string" },
+                },
+              },
+              { type: "null" },
+            ],
+          },
           title: { type: "string" },
           summary: { type: "string", description: `At most ${MAX_SUMMARY_CHARS} characters.` },
           body_md: { type: "string", description: `Markdown, at most ${MAX_NOTE_BYTES} UTF-8 bytes.` },

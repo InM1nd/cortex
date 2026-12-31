@@ -5,10 +5,13 @@ import { TriageResultSchema } from "./schemas.ts";
 
 const base = { text: "Идея: retry captures", source: "android", createdAt: "2026-12-04T10:00:00Z" };
 
-Deno.test("triage prompt: empty project list instructs project_key null", () => {
+Deno.test("triage prompt: empty project list allows only new projects", () => {
   const { system, prompt } = buildTriagePrompt({ ...base, projects: [], candidates: [] });
   assertEquals(system, TRIAGE_SYSTEM_PROMPT);
-  assertStringIncludes(prompt, "Known projects: none yet. Set project_key to null for every item.");
+  assertStringIncludes(
+    prompt,
+    "Known projects: none yet. Set project_key to null for every item; use new_project only for a clearly new project.",
+  );
   assertStringIncludes(prompt, "Candidate notes for links: none.");
   assertStringIncludes(
     prompt,
@@ -43,6 +46,7 @@ Deno.test("system prompt states the limits and language rule", () => {
   assertStringIncludes(TRIAGE_SYSTEM_PROMPT, "6000 UTF-8 bytes");
   assertStringIncludes(TRIAGE_SYSTEM_PROMPT, "160 characters");
   assertStringIncludes(TRIAGE_SYSTEM_PROMPT, "Never translate");
+  assertStringIncludes(TRIAGE_SYSTEM_PROMPT, "Repeat the identical new_project on every item");
   assertStringIncludes(TRIAGE_SYSTEM_PROMPT, "make the FIRST item an overview");
 });
 
@@ -70,6 +74,34 @@ Deno.test("sanitize: keeps candidate links, drops unknown ones, resolves project
   assertEquals(result.items[0]!.links.map((l) => l.note_id), [candidate.id]);
   assertEquals(result.items[0]!.tags, ["supabase", "cron"]);
   assertEquals(result.items[1]!.project_key, null);
+});
+
+Deno.test("sanitize: new_project never duplicates a known project and stays identical across items", () => {
+  const murr = { key: "murr", title: "Мурр" };
+  const projects = [
+    { key: "cortex", title: "Cortex", summary: null, aliases: [] },
+    { key: "github.com/inm1nd/jobber", title: "github.com/inm1nd/jobber", summary: null, aliases: [] },
+  ];
+  const { items } = sanitizeTriageResult(
+    TriageResultSchema.parse({
+      items: [
+        validItem({ project_key: "cortex", new_project: murr }),
+        validItem({ new_project: { key: "jobber", title: "Jobber" } }),
+        validItem({ project_key: "murr", new_project: murr }),
+        validItem({ new_project: { key: "murr", title: "Murr app" } }),
+        validItem(),
+      ],
+    }),
+    projects,
+    [],
+  );
+  assertEquals(items.map(({ project_key, new_project }) => ({ project_key, new_project })), [
+    { project_key: "cortex", new_project: null },
+    { project_key: "github.com/inm1nd/jobber", new_project: null },
+    { project_key: null, new_project: murr },
+    { project_key: null, new_project: murr },
+    { project_key: null, new_project: null },
+  ]);
 });
 
 Deno.test("vocabulary: project titles first, deduplicated, capped", () => {

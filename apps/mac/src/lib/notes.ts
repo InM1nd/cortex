@@ -400,12 +400,13 @@ export async function listProjects(client: CortexClient): Promise<ProjectRow[]> 
   return check(await client.from("projects").select(PROJECT_COLUMNS).order("key"));
 }
 
+/** Creates the project; when the key is already taken, returns that project with its own title. */
 export async function addProject(client: CortexClient, key: string, title: string): Promise<ProjectRow> {
   const cleanKey = key.trim();
   if (!cleanKey) throw new Error("Enter a project key");
-  return check(
-    await client.from("projects").insert({ key: cleanKey, title: title.trim() || cleanKey }).select(PROJECT_COLUMNS).single(),
-  );
+  const created = await client.from("projects").insert({ key: cleanKey, title: title.trim() || cleanKey }).select(PROJECT_COLUMNS).single();
+  if (created.error?.code !== UNIQUE_VIOLATION) return check(created);
+  return check(await client.from("projects").select(PROJECT_COLUMNS).eq("key", cleanKey).single());
 }
 
 export async function renameProject(client: CortexClient, key: string, title: string): Promise<ProjectRow> {

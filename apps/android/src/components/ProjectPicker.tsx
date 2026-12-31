@@ -15,15 +15,21 @@ export function AddProjectModal({
   visible,
   onClose,
   onCreated,
+  initial,
+  onAdd,
 }: {
   visible: boolean;
   onClose: () => void;
   onCreated?: (project: ProjectRow) => void;
+  /** Prefilled values, read on mount: render the sheet only while it is open. */
+  initial?: { key: string; title: string };
+  /** Replaces the plain workspace insert, e.g. to also move waiting notes. */
+  onAdd?: (key: string, title: string) => Promise<ProjectRow>;
 }) {
   const { addProject } = useWorkspace();
   const { font } = useTheme();
-  const [key, setKey] = useState("");
-  const [title, setTitle] = useState("");
+  const [key, setKey] = useState(initial?.key ?? "");
+  const [title, setTitle] = useState(initial?.title ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -31,7 +37,7 @@ export function AddProjectModal({
     setBusy(true);
     setError(null);
     try {
-      const project = await addProject(key, title);
+      const project = await (onAdd ?? addProject)(key, title);
       setKey("");
       setTitle("");
       onCreated?.(project);

@@ -1,4 +1,4 @@
-import { estimateTokens, type ProviderKeys, type Tables, type TriageResult } from "@cortex/core";
+import { estimateTokens, slugify, type ProviderKeys, type Tables, type TriageResult } from "@cortex/core";
 
 /** Seed rows for the browser demo. Times are relative to page load so the day groups stay meaningful. */
 export const DEMO_USER_ID = "d0000000-0000-4000-8000-0000000000aa";
@@ -411,6 +411,36 @@ export function seedTables(now = Date.now()): DemoTables {
         },
       ]),
     }),
+    capture(405, 60, {
+      status: "proposed",
+      kind: "text",
+      source: "android",
+      raw_text: "New project Мурр: an app that logs cat purring. Needs a microphone meter and a weekly chart.",
+      proposal: proposal([
+        {
+          type: "idea",
+          project_key: null,
+          new_project: { key: "murr", title: "Мурр" },
+          title: "Microphone meter for purring",
+          summary: "Detect and log purring from the phone microphone.",
+          body_md: "- Sample the microphone level\n- Save each purring session",
+          tags: ["audio"],
+          links: [],
+          confidence: 0.84,
+        },
+        {
+          type: "task",
+          project_key: null,
+          new_project: { key: "murr", title: "Мурр" },
+          title: "Weekly purring chart",
+          summary: "Show minutes of purring per day for the last week.",
+          body_md: "- [ ] Aggregate sessions per day\n- [ ] Draw the chart",
+          tags: ["chart"],
+          links: [],
+          confidence: 0.8,
+        },
+      ]),
+    }),
     capture(404, 95, {
       status: "failed",
       kind: "audio",
@@ -468,6 +498,7 @@ export function demoProposal(text: string): TriageResult {
       {
         type: isTask ? "task" : "idea",
         project_key: /cortex|capture|inbox|android/i.test(clean) ? CORTEX : null,
+        new_project: /new project/i.test(clean) ? { key: slugify(title), title } : null,
         title,
         summary: clean.length > 140 ? `${clean.slice(0, 137).trimEnd()}…` : clean,
         body_md: clean,
