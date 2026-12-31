@@ -19,9 +19,11 @@ function InlineNodes({ nodes }: { nodes: InlineNode[] }) {
         return <Text key={index} style={{ fontWeight: "700" }}><InlineNodes nodes={node.children} /></Text>;
       case "em":
         return <Text key={index} style={{ fontStyle: "italic" }}><InlineNodes nodes={node.children} /></Text>;
+      case "strike":
+        return <Text key={index} style={{ textDecorationLine: "line-through" }}><InlineNodes nodes={node.children} /></Text>;
       case "link":
         return (
-          <Text key={index} style={styles.link} onPress={() => void Linking.openURL(node.url)}>
+          <Text key={index} style={styles.link} accessibilityRole="link" onPress={() => void Linking.openURL(node.url)}>
             <InlineNodes nodes={node.children} />
           </Text>
         );
@@ -35,7 +37,7 @@ function Inline({ text }: { text: string }) {
 
 type ToggleTask = (taskIndex: number) => void;
 
-function List({ items, onToggleTask }: { items: ListItem[]; onToggleTask?: ToggleTask | undefined }) {
+function List({ items, quoted, onToggleTask }: { items: ListItem[]; quoted: boolean; onToggleTask?: ToggleTask | undefined }) {
   const { font } = useTheme();
   const styles = useStyles();
   return (
@@ -46,7 +48,7 @@ function List({ items, onToggleTask }: { items: ListItem[]; onToggleTask?: Toggl
             <Text style={[font.body, styles.bullet, item.task && onToggleTask && styles.taskText]}>{item.number !== null ? `${item.number}.` : "•"}</Text>
           ) : null}
           {item.task ? <Checkbox checked={item.task.checked} index={item.task.index} label={inlineText(item.text)} onToggle={onToggleTask} /> : null}
-          <Text style={[font.body, { flex: 1 }, item.task && onToggleTask && styles.taskText, item.task?.checked && styles.done]} selectable>
+          <Text style={[font.body, { flex: 1 }, quoted && styles.quoted, item.task && onToggleTask && styles.taskText, item.task?.checked && styles.done]} selectable>
             <Inline text={item.text} />
           </Text>
         </View>
@@ -125,9 +127,13 @@ const HEADING_SIZE = [18, 16, 14.5] as const;
 
 /** `onToggleTask` makes task checkboxes tappable; pair it with `toggleMarkdownTask`. Without it they are read-only. */
 export function Markdown({ source, onToggleTask }: { source: string; onToggleTask?: ToggleTask | undefined }) {
+  const blocks = useMemo(() => parseMarkdown(source), [source]);
+  return <Blocks blocks={blocks} onToggleTask={onToggleTask} />;
+}
+
+function Blocks({ blocks, quoted = false, onToggleTask }: { blocks: Block[]; quoted?: boolean; onToggleTask?: ToggleTask | undefined }) {
   const { font } = useTheme();
   const styles = useStyles();
-  const blocks = useMemo(() => parseMarkdown(source), [source]);
   return (
     <View style={{ gap: 10 }}>
       {blocks.map((block, index) => {
@@ -151,18 +157,20 @@ export function Markdown({ source, onToggleTask }: { source: string; onToggleTas
               </View>
             );
           case "list":
-            return <List key={index} items={block.items} onToggleTask={onToggleTask} />;
+            return <List key={index} items={block.items} quoted={quoted} onToggleTask={onToggleTask} />;
           case "table":
             return <Table key={index} table={block} />;
           case "quote":
             return (
-              <Text key={index} style={[font.body, styles.quote]} selectable>
-                <Inline text={block.text} />
-              </Text>
+              <View key={index} style={styles.quote}>
+                <Blocks blocks={block.blocks} quoted onToggleTask={onToggleTask} />
+              </View>
             );
+          case "rule":
+            return <View key={index} style={styles.rule} />;
           case "paragraph":
             return (
-              <Text key={index} style={font.body} selectable>
+              <Text key={index} style={[font.body, quoted && styles.quoted]} selectable>
                 <Inline text={block.text} />
               </Text>
             );
@@ -215,5 +223,7 @@ const useStyles = makeStyles((colors) => ({
   cell: { paddingHorizontal: CELL_PADDING, paddingVertical: 7 },
   cellDivider: { borderLeftWidth: 1, borderLeftColor: gridColor(colors) },
   headerCell: { fontWeight: "600", color: colors.text },
-  quote: { borderLeftWidth: 2, borderLeftColor: colors.input, paddingLeft: space.md, color: colors.textMuted },
+  quote: { borderLeftWidth: 2, borderLeftColor: colors.input, paddingLeft: space.md },
+  quoted: { color: colors.textMuted },
+  rule: { height: 1, marginVertical: 6, backgroundColor: gridColor(colors) },
 }));
