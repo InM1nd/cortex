@@ -4,9 +4,9 @@
  * realtime, storage and a fake triage/attachment/promotion pipeline so the UI moves like the real
  * thing. Data resets on reload. Never imported unless the flag is set (see `lib/supabase.ts`).
  */
-import { estimateTokens } from "@cortex/core";
+import { estimateTokens, type ProviderKeys, type TriageProvider } from "@cortex/core";
 import type { CortexClient } from "../lib/supabase.ts";
-import { MOCK_USER, seedTables } from "./mockData.ts";
+import { MOCK_USER, mockServerKeys, seedTables } from "./mockData.ts";
 import { mockVaultState, seedSecrets } from "./mockVault.ts";
 
 type Row = Record<string, unknown>;
@@ -310,8 +310,17 @@ function search(db: MockDb, body: { query: string; project_key: string | null; t
   return { results: results.map(clone) };
 }
 
+/** The `provider-keys` function: keeps a status per provider and drops the key itself. */
+function providerKeys(keys: ProviderKeys, body?: { provider?: TriageProvider; api_key?: string }): ProviderKeys {
+  if (body?.provider) {
+    keys[body.provider] = body.api_key ? { source: "user", hint: body.api_key.slice(-4), updated_at: new Date().toISOString() } : mockServerKeys()[body.provider];
+  }
+  return { ...keys };
+}
+
 export function createMockClient(): CortexClient {
   const db = new MockDb();
+  const keys: ProviderKeys = { ...mockServerKeys(), anthropic: { source: "user", hint: "ab12", updated_at: now() } };
   const session = { access_token: "mock", refresh_token: "mock", expires_in: 3600, token_type: "bearer", user: MOCK_USER };
   const current = () => (db.signedIn ? session : null);
   let authListener: ((event: string, s: typeof session | null) => void) | null = null;
@@ -334,12 +343,13 @@ export function createMockClient(): CortexClient {
       return { data: gone.size, error: null };
     },
     functions: {
-      invoke: async (name: string, options: { body: Parameters<typeof search>[1] }) => {
+      invoke: async (name: string, options: { body?: unknown }) => {
         if (name === "transcribe") {
           await new Promise((resolve) => setTimeout(resolve, 2000)); // long enough to see "Transcribing…"
           return { data: { text: "Demo transcript: check the pg_cron retry job before Friday." }, error: null };
         }
-        return name === "search" ? { data: search(db, options.body), error: null } : { data: null, error: { message: `mock: no function ${name}` } };
+        if (name === "provider-keys") return { data: providerKeys(keys, options.body as Parameters<typeof providerKeys>[1]), error: null };
+        return name === "search" ? { data: search(db, options.body as Parameters<typeof search>[1]), error: null } : { data: null, error: { message: `mock: no function ${name}` } };
       },
     },
     storage: {

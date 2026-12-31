@@ -14,10 +14,15 @@ import {
   verifyWebhookSecret,
 } from "../_shared/supabase.ts";
 
-export interface ProcessFileDeps {
-  store: CortexStore;
+export interface FileModels {
   extractor: FileExtractor | null;
   embedder: Embedder | null;
+}
+
+export interface ProcessFileDeps {
+  store: CortexStore;
+  /** Models behind the owner's API keys, or the server's where the owner has none. */
+  models(ownerId: string): Promise<FileModels>;
 }
 
 export type ProcessFileOutcome =
@@ -115,7 +120,7 @@ function firstLineSummary(text: string): string {
 async function extract(
   attachment: AttachmentRow,
   data: Uint8Array<ArrayBuffer>,
-  deps: ProcessFileDeps,
+  extractor: FileExtractor | null,
   model: string,
 ): Promise<{ method: "text" | "gemini"; summary: string; extracted_text: string }> {
   const kind = classifyFile(attachment.mime, attachment.filename);
@@ -128,8 +133,8 @@ async function extract(
     };
   }
   if (kind === "gemini") {
-    if (!deps.extractor) throw new Error("GEMINI_API_KEY is not configured; cannot read PDFs or images");
-    const extracted = await deps.extractor.extractFileContent({
+    if (!extractor) throw new Error("GEMINI_API_KEY is not configured; cannot read PDFs or images");
+    const extracted = await extractor.extractFileContent({
       data,
       mimeType: attachment.mime,
       filename: attachment.filename,
@@ -153,17 +158,18 @@ export async function processFile(attachmentId: string, deps: ProcessFileDeps): 
     const data = await store.download("files", attachment.storage_path);
     if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new Error(`file exceeds ${MAX_ATTACHMENT_BYTES} bytes`);
     const settings = await store.getSettings(attachment.owner_id);
+    const { extractor, embedder } = await deps.models(attachment.owner_id);
     const { method, summary, extracted_text } = await extract(
       attachment,
       data,
-      deps,
+      extractor,
       settings.transcribe_model,
     );
 
     let embedding: number[] | null = null;
-    if (deps.embedder) {
+    if (embedder) {
       try {
-        embedding = await deps.embedder.embedText(
+        embedding = await embedder.embedText(
           `${attachment.filename}\n${summary}\n\n${extracted_text}`.slice(0, 8000),
           { taskType: "RETRIEVAL_DOCUMENT", model: settings.embed_model },
         );

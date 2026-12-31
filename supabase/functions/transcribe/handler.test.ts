@@ -11,7 +11,10 @@ function setup(transcriber: Transcriber | null = fakeTranscriber([])) {
   store.projects = [{ key: "github.com/me/cortex", title: "Cortex", summary: null, aliases: [] }];
   store.tags = ["supabase"];
   const handler = createTranscribeHandler({
-    transcriber,
+    transcriber(userId) {
+      assertEquals(userId, OWNER);
+      return Promise.resolve(transcriber);
+    },
     authenticate: (jwt) => Promise.resolve(jwt === "user-jwt" ? { userId: OWNER, store } : null),
   });
   return handler;

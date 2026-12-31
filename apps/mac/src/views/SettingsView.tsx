@@ -1,8 +1,20 @@
-import { TriageEffortSchema, TriageProviderSchema, type TablesUpdate } from "@cortex/core";
+import {
+  KEY_PROVIDERS,
+  TriageEffortSchema,
+  TriageProviderSchema,
+  clearProviderKey,
+  fetchProviderKeys,
+  providerKeyLabel,
+  saveProviderKey,
+  type ProviderKeyStatus,
+  type ProviderKeys,
+  type TablesUpdate,
+  type TriageProvider,
+} from "@cortex/core";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ConnectionForm } from "../components/ConnectionForm.tsx";
 import { Dropdown } from "../components/Dropdown.tsx";
-import { Button, ErrorText, Switch } from "../components/ui.tsx";
+import { Badge, Button, ErrorText, Switch } from "../components/ui.tsx";
 import { MODEL_PRESETS, RETENTION, effortLabel, formatDate, plural, providerLabel, timeAgo } from "../labels.ts";
 import { fetchSettings, updateSettings, type SettingsRow } from "../lib/notes.ts";
 import { errorMessage } from "../lib/outbox.ts";
@@ -34,6 +46,7 @@ const SECTIONS = [
   { id: "appearance", label: "Appearance", render: () => <AppearanceSection /> },
   { id: "capture", label: "Capture", render: () => <HotkeySection /> },
   { id: "sorting", label: "AI sorting", render: () => <TriageSection /> },
+  { id: "api-keys", label: "API keys", render: () => <ApiKeysSection /> },
   { id: "sync", label: "Sync", render: () => <OutboxSection /> },
   { id: "shortcuts", label: "Shortcuts", render: () => <ShortcutsSection /> },
   { id: "about", label: "About", render: () => <UpdateSection /> },
@@ -438,6 +451,88 @@ function TriageSection() {
         </>
       )}
     </SettingsGroup>
+  );
+}
+
+function ApiKeysSection() {
+  const client = useClient();
+  const [keys, setKeys] = useState<ProviderKeys | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetchProviderKeys(client).then(setKeys, (e: unknown) => setError(errorMessage(e)));
+  }, [client]);
+
+  /** True when the server accepted the change. */
+  const change = async (request: Promise<ProviderKeys>) => {
+    setError(null);
+    try {
+      setKeys(await request);
+      return true;
+    } catch (e) {
+      setError(errorMessage(e));
+      return false;
+    }
+  };
+
+  return (
+    <SettingsGroup title="API keys">
+      {!keys ? (
+        <SettingsRow label={<span className="muted">{error ?? "Loading…"}</span>} />
+      ) : (
+        <>
+          {KEY_PROVIDERS.map((provider) => (
+            <ApiKeyRow
+              key={provider}
+              provider={provider}
+              status={keys[provider]}
+              onSave={(apiKey) => change(saveProviderKey(client, provider, apiKey))}
+              onClear={() => change(clearProviderKey(client, provider))}
+            />
+          ))}
+          <SettingsRow label={<small>Your key is used instead of the server's. It is stored encrypted on your server and can't be read back.</small>} />
+          {error && <SettingsRow label={<ErrorText>{error}</ErrorText>} />}
+        </>
+      )}
+    </SettingsGroup>
+  );
+}
+
+function ApiKeyRow({ provider, status, onSave, onClear }: { provider: TriageProvider; status: ProviderKeyStatus; onSave: (apiKey: string) => Promise<boolean>; onClear: () => Promise<boolean> }) {
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState<"save" | "clear" | null>(null);
+  const label = providerLabel(provider);
+
+  const run = async (kind: "save" | "clear", action: () => Promise<boolean>) => {
+    setBusy(kind);
+    if (await action()) setDraft("");
+    setBusy(null);
+  };
+  const canSave = draft.trim() !== "" && busy === null;
+
+  return (
+    <SettingsRow label={label}>
+      <Badge tone={status.source === "user" ? "success" : "muted"}>{providerKeyLabel(status)}</Badge>
+      <input
+        className="input mono settings-input"
+        type="password"
+        aria-label={`${label} API key`}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => e.key === "Enter" && canSave && void run("save", () => onSave(draft))}
+        placeholder={status.source === "user" ? "Replace key" : "Paste key"}
+        autoComplete="off"
+        spellCheck={false}
+      />
+      <Button aria-label={`Save ${label} API key`} busy={busy === "save"} disabled={!canSave} onClick={() => void run("save", () => onSave(draft))}>
+        Save
+      </Button>
+      {status.source === "user" && (
+        <Button aria-label={`Clear ${label} API key`} variant="danger" busy={busy === "clear"} disabled={busy !== null} onClick={() => void run("clear", onClear)}>
+          Clear
+        </Button>
+      )}
+    </SettingsRow>
   );
 }
 

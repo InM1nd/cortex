@@ -1,3 +1,4 @@
+import { clearProviderKey, fetchProviderKeys, saveProviderKey } from "@cortex/core";
 import { describe, expect, it } from "vitest";
 import { saveNoteVersioned } from "../lib/noteSave.ts";
 import {
@@ -83,6 +84,16 @@ describe("dev mock client", () => {
     expect(row.multi_speaker).toBe(false);
     await updateSettings(client, row.owner_id, { multi_speaker: true });
     expect((await fetchSettings(client))!.multi_speaker).toBe(true);
+  });
+
+  it("saves and clears provider API keys, keeping only the hint", async () => {
+    const client = createMockClient();
+    expect((await fetchProviderKeys(client)).gemini.source).toBe("server");
+    const saved = await saveProviderKey(client, "gemini", "demo-provider-key-wxyz");
+    expect(saved.gemini).toMatchObject({ source: "user", hint: "wxyz" });
+    expect(JSON.stringify(await fetchProviderKeys(client))).not.toContain("demo-provider");
+    expect((await clearProviderKey(client, "gemini")).gemini.source).toBe("server");
+    expect((await clearProviderKey(client, "anthropic")).anthropic.source).toBe("none");
   });
 
   it("creates notes and detects version conflicts", async () => {

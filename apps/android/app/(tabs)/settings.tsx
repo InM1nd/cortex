@@ -1,10 +1,23 @@
-import { TriageEffortSchema, TriageProviderSchema, type Tables, type TablesUpdate } from "@cortex/core";
+import {
+  clearProviderKey,
+  fetchProviderKeys,
+  KEY_PROVIDERS,
+  providerKeyLabel,
+  saveProviderKey,
+  TriageEffortSchema,
+  TriageProviderSchema,
+  type ProviderKeys,
+  type ProviderKeyStatus,
+  type Tables,
+  type TablesUpdate,
+  type TriageProvider,
+} from "@cortex/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ScrollView, Switch, Text, View } from "react-native";
 import { useRouter } from "expo-router";
 import { ConnectionForm } from "../../src/components/ConnectionForm";
 import { Swatch } from "../../src/components/ProjectEditor";
-import { Button, Chip, Dot, ErrorText, Field, Icon, Segmented, SettingsGroup, SettingsRow, Sheet } from "../../src/components/ui";
+import { Badge, Button, Chip, Dot, ErrorText, Field, Icon, Segmented, SettingsGroup, SettingsRow, Sheet } from "../../src/components/ui";
 import { effortLabel, providerLabel, RETENTION } from "../../src/labels";
 import { errorMessage } from "../../src/lib/outboxSync";
 import { checkForUpdate, downloadAndInstall, type UpdateCheck } from "../../src/lib/updater";
@@ -168,6 +181,8 @@ export default function SettingsScreen() {
         )}
       </SettingsGroup>
 
+      <ApiKeysSection />
+
       <SettingsGroup title="Sync">
         <SettingsRow first label="Queued">
           <Text style={[styles.stat, queued > 0 && { color: colors.warning }]}>{queued}</Text>
@@ -283,6 +298,138 @@ const useStyles = makeStyles((colors, font) => ({
   errorText: { flex: 1, fontSize: 12.5, lineHeight: 17, color: colors.textMuted },
   note: { fontSize: 12, lineHeight: 17, color: colors.textFaint, marginTop: space.sm },
 }));
+
+function ApiKeysSection() {
+  const client = useClient();
+  const { online } = useApp();
+  const styles = useStyles();
+  const [keys, setKeys] = useState<ProviderKeys | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => setKeys(null), [client]);
+  const loaded = keys !== null;
+  useEffect(() => {
+    if (!online || loaded) return;
+    let current = true;
+    fetchProviderKeys(client).then(
+      (next) => {
+        if (!current) return;
+        setKeys(next);
+        setError(null);
+      },
+      (e: unknown) => {
+        if (current) setError(errorMessage(e));
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [client, online, loaded]);
+
+  /** True when the server accepted the change. */
+  const change = async (request: Promise<ProviderKeys>) => {
+    setError(null);
+    try {
+      setKeys(await request);
+      return true;
+    } catch (e) {
+      setError(errorMessage(e));
+      return false;
+    }
+  };
+
+  return (
+    <SettingsGroup title="API keys">
+      {keys ? (
+        KEY_PROVIDERS.map((provider, index) => (
+          <ApiKeyRow
+            key={provider}
+            first={index === 0}
+            provider={provider}
+            status={keys[provider]}
+            onSave={(apiKey) => change(saveProviderKey(client, provider, apiKey))}
+            onClear={() => change(clearProviderKey(client, provider))}
+          />
+        ))
+      ) : (
+        <SettingsRow first label={error ?? (online ? "Loading…" : "Offline: API keys are unavailable")} />
+      )}
+      {keys ? (
+        <SettingsRow stacked label="Storage">
+          {error ? <ErrorText>{error}</ErrorText> : null}
+          <Text style={styles.note}>Your key is used instead of the server's. It is stored encrypted on your server and can't be read back.</Text>
+        </SettingsRow>
+      ) : null}
+    </SettingsGroup>
+  );
+}
+
+function ApiKeyRow({
+  first,
+  provider,
+  status,
+  onSave,
+  onClear,
+}: {
+  first: boolean;
+  provider: TriageProvider;
+  status: ProviderKeyStatus;
+  onSave: (apiKey: string) => Promise<boolean>;
+  onClear: () => Promise<boolean>;
+}) {
+  const { colors } = useTheme();
+  const styles = useStyles();
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState<"save" | "clear" | null>(null);
+  const label = providerLabel[provider];
+
+  const run = async (kind: "save" | "clear", action: () => Promise<boolean>) => {
+    setBusy(kind);
+    if (await action()) setDraft("");
+    setBusy(null);
+  };
+
+  return (
+    <SettingsRow first={first} stacked label={label}>
+      <View style={styles.row}>
+        <Badge label={providerKeyLabel(status)} {...(status.source === "user" ? { color: colors.success } : {})} />
+      </View>
+      <View style={styles.row}>
+        <View style={{ flex: 1 }}>
+          <Field
+            value={draft}
+            onChangeText={setDraft}
+            placeholder={status.source === "user" ? "Replace key" : "Paste key"}
+            accessibilityLabel={`${label} API key`}
+            secureTextEntry
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoComplete="off"
+            importantForAutofill="no"
+            mono
+          />
+        </View>
+        <Button
+          label="Save"
+          accessibilityLabel={`Save ${label} API key`}
+          busy={busy === "save"}
+          disabled={!draft.trim() || busy !== null}
+          onPress={() => void run("save", () => onSave(draft))}
+        />
+        {status.source === "user" ? (
+          <Button
+            label="Clear"
+            accessibilityLabel={`Clear ${label} API key`}
+            variant="danger"
+            busy={busy === "clear"}
+            disabled={busy !== null}
+            onPress={() => void run("clear", onClear)}
+          />
+        ) : null}
+      </View>
+    </SettingsRow>
+  );
+}
 
 function UpdatesSection() {
   const styles = useStyles();

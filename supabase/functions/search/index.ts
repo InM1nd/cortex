@@ -1,11 +1,13 @@
-import { geminiFromEnv } from "../_shared/llm/providers.ts";
+import { createProviderResolver } from "../_shared/llm/providers.ts";
 import { DEFAULT_SETTINGS } from "../_shared/schemas.ts";
 import { createUserNoteReader } from "../_shared/store.ts";
-import { createUserClient } from "../_shared/supabase.ts";
+import { createServiceClient, createUserClient } from "../_shared/supabase.ts";
 import { createSearchHandler } from "./handler.ts";
 
+const providersFor = createProviderResolver(createServiceClient());
+
 Deno.serve(createSearchHandler({
-  embedder: geminiFromEnv(),
+  embedder: async (userId) => (await providersFor(userId)).gemini,
   async authenticate(jwt) {
     const db = createUserClient(jwt);
     const { data, error } = await db.auth.getUser(jwt);

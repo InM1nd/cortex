@@ -1,5 +1,5 @@
 // Seed rows for the dev mock (`VITE_MOCK=1`). Shapes follow packages/core/src/database.ts.
-import { estimateTokens } from "@cortex/core";
+import { estimateTokens, type ProviderKeys } from "@cortex/core";
 
 type Row = Record<string, unknown>;
 
@@ -363,4 +363,10 @@ export function seedTables(): Record<string, Row[]> {
       { ...base, project_key: T3, environment_key: "wsl", last_seen: ago(0.5) },
     ],
   };
+}
+
+/** What `provider-keys` reports without a custom key: the demo server has only a Gemini key. */
+export function mockServerKeys(): ProviderKeys {
+  const none = { source: "none", hint: null, updated_at: null } as const;
+  return { gemini: { ...none, source: "server" }, anthropic: none, openai: none };
 }

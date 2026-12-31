@@ -32,6 +32,13 @@ function setup(row: AttachmentRow, data: Uint8Array<ArrayBuffer>) {
 
 const embedder: Embedder = { embedText: () => Promise.resolve(vector()) };
 
+function models(extractor: FileExtractor | null, embedder: Embedder | null): ProcessFileDeps["models"] {
+  return (ownerId) => {
+    assertEquals(ownerId, OWNER);
+    return Promise.resolve({ extractor, embedder });
+  };
+}
+
 function extractor(seen: ExtractFileInput[] = []): FileExtractor {
   return {
     extractFileContent(input) {
@@ -44,7 +51,7 @@ function extractor(seen: ExtractFileInput[] = []): FileExtractor {
 Deno.test("plain text is read directly, without the model", async () => {
   const store = setup(attachment(), new TextEncoder().encode("﻿# Deploy notes\n\nUse supabase db push."));
   const seen: ExtractFileInput[] = [];
-  const outcome = await processFile(ATTACHMENT_ID, { store, extractor: extractor(seen), embedder });
+  const outcome = await processFile(ATTACHMENT_ID, { store, models: models(extractor(seen), embedder) });
   assertEquals(outcome, { status: "ready", method: "text", embedded: true });
   const row = store.attachments.get(ATTACHMENT_ID)!;
   assertEquals(row.status, "ready");
@@ -62,7 +69,7 @@ Deno.test("PDFs and images go to Gemini extraction", async () => {
       new Uint8Array([1, 2]),
     );
     const seen: ExtractFileInput[] = [];
-    const outcome = await processFile(ATTACHMENT_ID, { store, extractor: extractor(seen), embedder });
+    const outcome = await processFile(ATTACHMENT_ID, { store, models: models(extractor(seen), embedder) });
     assertEquals(outcome, { status: "ready", method: "gemini", embedded: true });
     assertEquals(seen[0]!.mimeType, mime);
     assertEquals(seen[0]!.model, "gemini-3.5-flash");
@@ -78,8 +85,7 @@ Deno.test("overload: PDFs and images fall back to another model, or fail with th
     const ready = setup(row, new Uint8Array([1]));
     const outcome = await processFile(ATTACHMENT_ID, {
       store: ready,
-      extractor: fallbackExtractor(paid),
-      embedder,
+      models: models(fallbackExtractor(paid), embedder),
     });
     assertEquals(outcome.status, "ready");
     assertEquals(ready.attachments.get(ATTACHMENT_ID)!.summary, "From Claude");
@@ -88,7 +94,7 @@ Deno.test("overload: PDFs and images fall back to another model, or fail with th
     const free = fakeProviders({});
     const failed = setup(row, new Uint8Array([1]));
     assertEquals(
-      await processFile(ATTACHMENT_ID, { store: failed, extractor: fallbackExtractor(free), embedder }),
+      await processFile(ATTACHMENT_ID, { store: failed, models: models(fallbackExtractor(free), embedder) }),
       { status: "failed", error: OVERLOADED.message },
     );
     assertEquals(free.calls.length, 3);
@@ -100,7 +106,7 @@ Deno.test("unsupported types and missing keys fail the attachment", async () => 
     attachment({ filename: "a.zip", mime: "application/zip", storage_path: `${OWNER}/a.zip` }),
     new Uint8Array([1]),
   );
-  const outcome = await processFile(ATTACHMENT_ID, { store: zip, extractor: extractor(), embedder });
+  const outcome = await processFile(ATTACHMENT_ID, { store: zip, models: models(extractor(), embedder) });
   assertEquals(outcome.status, "failed");
   assert(zip.attachments.get(ATTACHMENT_ID)!.error?.includes("unsupported"));
 
@@ -108,7 +114,7 @@ Deno.test("unsupported types and missing keys fail the attachment", async () => 
     attachment({ filename: "a.pdf", mime: "application/pdf", storage_path: `${OWNER}/a.pdf` }),
     new Uint8Array([1]),
   );
-  const noKey: ProcessFileDeps = { store: pdf, extractor: null, embedder: null };
+  const noKey: ProcessFileDeps = { store: pdf, models: models(null, null) };
   assertEquals((await processFile(ATTACHMENT_ID, noKey)).status, "failed");
   assertEquals(pdf.attachments.get(ATTACHMENT_ID)!.status, "failed");
 });
@@ -116,7 +122,7 @@ Deno.test("unsupported types and missing keys fail the attachment", async () => 
 Deno.test("embedding failure still leaves the attachment ready for full-text search", async () => {
   const store = setup(attachment(), new TextEncoder().encode("hello"));
   const failing: Embedder = { embedText: () => Promise.reject(new Error("quota")) };
-  assertEquals(await processFile(ATTACHMENT_ID, { store, extractor: null, embedder: failing }), {
+  assertEquals(await processFile(ATTACHMENT_ID, { store, models: models(null, failing) }), {
     status: "ready",
     method: "text",
     embedded: false,
@@ -125,7 +131,9 @@ Deno.test("embedding failure still leaves the attachment ready for full-text sea
 
 Deno.test("already processed attachments are skipped", async () => {
   const store = setup(attachment({ status: "ready" }), new Uint8Array([1]));
-  assertEquals(await processFile(ATTACHMENT_ID, { store, extractor: null, embedder }), { status: "skipped" });
+  assertEquals(await processFile(ATTACHMENT_ID, { store, models: models(null, embedder) }), {
+    status: "skipped",
+  });
 });
 
 Deno.test("classifyFile", () => {
@@ -143,8 +151,7 @@ Deno.test("http: webhook auth and 202", async () => {
   const tasks: Promise<unknown>[] = [];
   const handler = createProcessFileHandler({
     store,
-    extractor: null,
-    embedder: null,
+    models: models(null, null),
     webhookSecret: "s3cret",
     background: (task) => tasks.push(task),
   });

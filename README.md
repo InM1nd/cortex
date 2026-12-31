@@ -88,6 +88,7 @@ VITE_MOCK=1 pnpm --filter @cortex/mac dev   # http://localhost:1420
 
 On HTTP 408, 429, 500, 502, 503, 504 or 529 the functions try the next model. Any other error stops the chain. Providers
 without an API key are skipped, so leave `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` empty to stay on Gemini only.
+[A key saved in Settings](#your-own-api-keys) counts too.
 
 | Task | Order |
 | --- | --- |
@@ -99,6 +100,18 @@ Claude does not take audio. OpenAI transcripts have no speaker labels. HEIC imag
 `OPENAI_BASE_URL` set, the OpenAI steps go to that endpoint and work only if it serves these models. The function log names
 the model that answered.
 
+### Your own API keys
+
+Settings → API keys in the Mac and Android apps takes a Gemini, Anthropic or OpenAI key. It is used instead of the
+server's environment variable; **Clear** goes back to that variable.
+
+- Apps can save and clear a key but never read it back: they see where the key comes from and its last four characters.
+- Keys are stored with AES-256-GCM in `provider_api_keys`, which only the Edge Functions can access. The server decrypts
+  them to call the provider, so whoever runs the server can too.
+- Set `PROVIDER_KEYS_ENCRYPTION_KEY` to encrypt with a separate secret instead of one derived from the service-role key.
+- A saved OpenAI key always goes to OpenAI, even with `OPENAI_BASE_URL` set. Dictation, voice notes, files and embeddings
+  still need a Gemini key, yours or the server's.
+
 ## Repository layout
 
 - `apps/android` — `@cortex/android`: Expo app (capture with dictation, Review triage, Notes, Console / Desk styles, widget, Quick Settings tile, share target). See its README.
@@ -106,7 +119,7 @@ the model that answered.
 - `packages/brain` — `@cortex/brain`: `brain` CLI, MCP server (11 `brain_*` tools: search, get, save, projects, statuses, links, graph, secrets), client-side encrypted `brain secret` store, session in the macOS Keychain or a 0600 file, read-only `~/brain` mirror, `brain check` freshness. See its README.
 - `harvest/HARVEST.md` — playbook for harvesting repos into Cortex with an agent.
 - `packages/core` — `@cortex/core`: Zod schemas, budget/token helpers, repo identity, outbox, secret encryption (WebCrypto), typed `Database`. Runs in Node, browsers, React Native and Deno.
-- `supabase/functions` — Edge Functions (`process-capture`, `process-file`, `embed`, `search`, `transcribe` for dictation, and `main` router for self-hosted edge-runtime).
+- `supabase/functions` — Edge Functions (`process-capture`, `process-file`, `embed`, `search`, `transcribe` for dictation, `provider-keys` for users' own API keys, and `main` router for self-hosted edge-runtime).
 - `supabase/tests/verify_schema.sql` — schema contract checks (rolled back after running).
 - `supabase/tests/verify_security.sql` — adversarial RLS, FK, storage-traversal, injection and constraint checks (rolled back after running).
 - `scripts/security-scan.mjs` — public-repo hygiene gate (keys, tokens, JWTs, tailnet hosts, home paths, personal emails, secret files).
@@ -124,6 +137,7 @@ the model that answered.
 - `supabase/migrations/0009_search_vector_threshold.sql` — `search_notes` vector branch keeps only notes within cosine distance 0.65, so generic queries stop filling the limit with unrelated notes.
 - `supabase/migrations/0010_shared_origin_links_aliases.sql` — 0006 again, but also matching `projects.aliases`, so notes harvested from a fork link to the upstream project's card; idempotent.
 - `supabase/migrations/0011_secrets.sql` — `secrets` (ciphertext and metadata), `secret_vaults` (key check, one row per user) and the append-only `secret_access_log`; owner-only, no grants for `service_role`, no webhooks, not in realtime.
+- `supabase/migrations/0013_provider_api_keys.sql` — `provider_api_keys`: users' own provider keys as ciphertext, no access for clients; read and written only by the Edge Functions.
 
 </details>
 

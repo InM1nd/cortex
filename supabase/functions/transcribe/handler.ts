@@ -17,7 +17,8 @@ export interface TranscribeCaller {
 
 export interface TranscribeDeps {
   authenticate(jwt: string): Promise<TranscribeCaller | null>;
-  transcriber: Transcriber | null;
+  /** Transcriber with the caller's API keys, or the server's; null when there is no Gemini key. */
+  transcriber(userId: string): Promise<Transcriber | null>;
 }
 
 /**
@@ -54,16 +55,17 @@ export function createTranscribeHandler(deps: TranscribeDeps): (req: Request) =>
       return reply({ error: `audio too large (max ${MAX_AUDIO_BYTES} bytes)` }, 413);
     }
     if (!audio || audio.byteLength === 0) return reply({ error: "empty audio" }, 400);
-    if (!deps.transcriber) return reply({ error: "transcription is not configured" }, 503);
 
     const uploaded = Date.now();
     try {
+      const transcriber = await deps.transcriber(caller.userId);
+      if (!transcriber) return reply({ error: "transcription is not configured" }, 503);
       const [settings, projects, tags] = await Promise.all([
         caller.store.getSettings(caller.userId),
         caller.store.listProjects(caller.userId),
         caller.store.topTags(caller.userId, 40),
       ]);
-      const text = await deps.transcriber.transcribeAudio({
+      const text = await transcriber.transcribeAudio({
         audio,
         mimeType,
         model: settings.transcribe_model,

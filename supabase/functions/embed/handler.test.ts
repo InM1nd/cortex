@@ -4,6 +4,7 @@ import type { AttachmentRow, NoteContent } from "../_shared/schemas.ts";
 import { ATTACHMENT_ID, FakeStore, NOTE_ID, OWNER, vector, webhookRequest } from "../_shared/test_helpers.ts";
 import { CHUNK_CHARS, chunkText } from "./chunks.ts";
 import type { ChunkStore } from "./chunks.ts";
+import type { EmbedDeps } from "./handler.ts";
 import {
   createEmbedHandler,
   embedAttachment,
@@ -28,7 +29,14 @@ const note: NoteContent = {
   content_hash: "h1",
 };
 
-const embedder: Embedder = { embedText: () => Promise.resolve(vector()) };
+const embedder = use({ embedText: () => Promise.resolve(vector()) });
+
+function use(embedder: Embedder | null): EmbedDeps["embedder"] {
+  return (ownerId) => {
+    assertEquals(ownerId, OWNER);
+    return Promise.resolve(embedder);
+  };
+}
 
 /** In-memory ChunkStore for one attachment. */
 class FakeChunks implements ChunkStore {
@@ -79,15 +87,24 @@ Deno.test("skips the write when the note changed meanwhile", async () => {
       return Promise.resolve(vector());
     },
   };
-  assertEquals(await embedNote(NOTE_ID, { store, chunks, embedder: racing }), { status: "stale" });
+  assertEquals(await embedNote(NOTE_ID, { store, chunks, embedder: use(racing) }), { status: "stale" });
   assertEquals(store.notes.get(NOTE_ID)!.embedding, undefined);
+});
+
+Deno.test("skips notes and attachments whose owner has no Gemini key", async () => {
+  const store = new FakeStore();
+  store.notes.set(NOTE_ID, { ...note });
+  store.attachments.set(ATTACHMENT_ID, { ...attachment });
+  const deps = { store, chunks: new FakeChunks(), embedder: use(null) };
+  assertEquals(await embedNote(NOTE_ID, deps), { status: "skipped" });
+  assertEquals(await embedAttachment(ATTACHMENT_ID, deps), { status: "skipped" });
 });
 
 Deno.test("embedding text includes title, summary, tags and body", () => {
   assertEquals(noteEmbeddingText(note), "Pin versions\nReproducible builds\ndeps\n\nBody");
 });
 
-Deno.test("http: 503 without a Gemini key, 202 otherwise", async () => {
+Deno.test("http: authenticates, validates and embeds in the background", async () => {
   const store = new FakeStore();
   store.notes.set(NOTE_ID, { ...note });
   const tasks: Promise<unknown>[] = [];
@@ -97,10 +114,6 @@ Deno.test("http: 503 without a Gemini key, 202 otherwise", async () => {
     webhookSecret: "s3cret",
     background: (task: Promise<unknown>) => tasks.push(task),
   };
-  assertEquals(
-    (await createEmbedHandler({ ...base, embedder: null })(webhookRequest({ note_id: NOTE_ID }))).status,
-    503,
-  );
   const handler = createEmbedHandler({ ...base, embedder });
   assertEquals((await handler(webhookRequest({ note_id: NOTE_ID }, "x"))).status, 401);
   assertEquals((await handler(webhookRequest({ other: 1 }))).status, 400);
@@ -163,7 +176,7 @@ Deno.test("attachment: a run embeds a limited number of chunks, a failed one res
       return Promise.resolve(vector());
     },
   };
-  const deps = { store, chunks, embedder: flaky };
+  const deps = { store, chunks, embedder: use(flaky) };
   const embedded = () => chunks.rows.filter((row) => row.embedding).length;
 
   await assertRejects(() => embedAttachment(ATTACHMENT_ID, deps));

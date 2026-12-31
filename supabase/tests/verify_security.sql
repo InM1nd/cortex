@@ -1,4 +1,4 @@
--- Adversarial security checks for 0001–0003, 0008, 0011 and 0012. Run as the database owner (postgres):
+-- Adversarial security checks for 0001–0003, 0008 and 0011–0013. Run as the database owner (postgres):
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/verify_security.sql
 -- Everything runs in one transaction and is rolled back, so no rows or users are left behind.
 -- Any failed check raises and aborts.
@@ -575,6 +575,56 @@ BEGIN
     format('INSERT INTO attachment_chunks (owner_id, attachment_id, chunk_index, content) VALUES (%L, %L, 1, ''x'')',
       pg_temp.uid('bob'), pg_temp.uid('alice_attachment')), ARRAY['23503']);
 END $$;
+
+-- ---------------------------------------------------------------- 10. provider API keys (0013)
+INSERT INTO auth.users (id, aud, role, email)
+SELECT id, 'authenticated', 'authenticated', name || '@example.com' FROM t_ids WHERE name IN ('alice', 'bob');
+INSERT INTO provider_api_keys (owner_id, provider, ciphertext, nonce, hint)
+VALUES (pg_temp.uid('alice'), 'openai', 'sealed', repeat('n', 16), 'ab12');
+DO $$
+DECLARE
+  r text;
+  v_statement text;
+BEGIN
+  -- Write-only through the Edge Function: a user JWT reaches nothing, not even its own row or the hint.
+  FOREACH r IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+    FOREACH v_statement IN ARRAY ARRAY[
+      'SELECT count(*) FROM provider_api_keys',
+      'SELECT ciphertext FROM provider_api_keys',
+      'SELECT hint FROM provider_api_keys',
+      'INSERT INTO provider_api_keys (owner_id, provider, ciphertext, nonce, hint)
+         VALUES (auth.uid(), ''gemini'', ''x'', repeat(''n'', 16), ''ab12'')',
+      'UPDATE provider_api_keys SET ciphertext = ''x''',
+      'DELETE FROM provider_api_keys'
+    ] LOOP
+      PERFORM pg_temp.act_as('alice', r);
+      PERFORM pg_temp.expect_error(format('%s: %s', r, v_statement), v_statement, ARRAY['42501']);
+      RESET ROLE;
+    END LOOP;
+    ASSERT NOT has_table_privilege(r, 'public.provider_api_keys', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+       AND NOT has_any_column_privilege(r, 'public.provider_api_keys', 'SELECT, INSERT, UPDATE, REFERENCES'),
+      format('%s must have no privileges on provider_api_keys', r);
+    PERFORM pg_temp.pass();
+  END LOOP;
+  ASSERT (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid = 'public.provider_api_keys'::regclass),
+    'provider_api_keys must have ENABLE + FORCE ROW LEVEL SECURITY';
+  ASSERT NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'provider_api_keys'),
+    'provider_api_keys must have no policies';
+  ASSERT NOT has_table_privilege('service_role', 'public.provider_api_keys', 'TRUNCATE'), 'service_role must not truncate keys';
+  PERFORM pg_temp.pass();
+END $$;
+SELECT pg_temp.act_as(NULL, 'service_role');
+DO $$
+BEGIN
+  PERFORM pg_temp.expect_rows('service_role reads the key of an owner',
+    format('SELECT count(*) FROM provider_api_keys WHERE owner_id = %L', pg_temp.uid('alice')), 1);
+  PERFORM pg_temp.expect_ok('service_role upserts a key',
+    format('INSERT INTO provider_api_keys (owner_id, provider, ciphertext, nonce, hint) VALUES (%L, ''openai'', ''new'', repeat(''n'', 16), ''cd34'')
+      ON CONFLICT (owner_id, provider) DO UPDATE SET ciphertext = EXCLUDED.ciphertext, hint = EXCLUDED.hint', pg_temp.uid('alice')));
+  PERFORM pg_temp.expect_rows('service_role deletes a key',
+    format('DELETE FROM provider_api_keys WHERE owner_id = %L AND provider = ''openai''', pg_temp.uid('alice')), 1);
+END $$;
+RESET ROLE;
 
 SELECT format('verify_security: all %s checks passed', current_setting('verify.checks')) AS result;
 

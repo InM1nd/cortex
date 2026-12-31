@@ -1,4 +1,4 @@
-import { estimateTokens, type Tables, type TriageResult } from "@cortex/core";
+import { estimateTokens, type ProviderKeys, type Tables, type TriageResult } from "@cortex/core";
 
 /** Seed rows for the browser demo. Times are relative to page load so the day groups stay meaningful. */
 export const DEMO_USER_ID = "d0000000-0000-4000-8000-0000000000aa";
@@ -477,4 +477,10 @@ export function demoProposal(text: string): TriageResult {
       },
     ],
   };
+}
+
+/** What `provider-keys` reports without a custom key: the demo server has only a Gemini key. */
+export function mockServerKeys(): ProviderKeys {
+  const none = { source: "none", hint: null, updated_at: null } as const;
+  return { gemini: { ...none, source: "server" }, anthropic: none, openai: none };
 }

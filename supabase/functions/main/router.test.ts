@@ -8,6 +8,7 @@ Deno.test("router resolves allowed function names", () => {
   assertEquals(resolveFunctionName("/embed/extra/path"), "embed");
   assertEquals(resolveFunctionName("/functions/v1/search"), "search");
   assertEquals(resolveFunctionName("/functions/v1/transcribe"), "transcribe");
+  assertEquals(resolveFunctionName("/functions/v1/provider-keys"), "provider-keys");
 });
 
 Deno.test("router rejects everything else", () => {

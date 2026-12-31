@@ -66,9 +66,7 @@ Deno.test("security: webhook handlers return 401 without the secret and 405 for 
   const background: Promise<unknown>[] = [];
   const handler = createProcessCaptureHandler({
     store,
-    llm: () => ({ provider: "anthropic", triage: () => Promise.reject(new Error("unused")) }),
-    transcriber: null,
-    embedder: null,
+    models: () => Promise.reject(new Error("unused")),
     webhookSecret: "s3cret",
     background: (task) => background.push(task),
     invokeTriage: () => Promise.resolve(),
@@ -104,7 +102,7 @@ Deno.test("security: readJsonLimited caps declared and streamed bodies", async (
 Deno.test("security: embed webhook answers 413 for an oversized body", async () => {
   const handler = createEmbedHandler({
     store: new FakeStore(),
-    embedder: null,
+    embedder: () => Promise.resolve(null),
     webhookSecret: "s3cret",
     background: () => {},
   });
@@ -120,7 +118,7 @@ function searchHandler(reader: Partial<NoteReader> = {}) {
     ...reader,
   };
   return createSearchHandler({
-    embedder: null,
+    embedder: () => Promise.resolve(null),
     // Mirrors index.ts: only a JWT that GoTrue resolves to a user authenticates; an anon key does not.
     authenticate: (jwt) => Promise.resolve(jwt === "user-jwt" ? { userId: OWNER, notes } : null),
   });
@@ -211,14 +209,17 @@ Deno.test("security: process-capture refuses an audio_path outside the owner's f
   let transcribed = false;
   const outcome = await processCapture(CAPTURE_ID, {
     store,
-    llm: () => ({ provider: "anthropic", triage: () => Promise.reject(new Error("unused")) }),
-    transcriber: {
-      transcribeAudio: () => {
-        transcribed = true;
-        return Promise.resolve("leaked");
-      },
-    },
-    embedder: null,
+    models: () =>
+      Promise.resolve({
+        llm: () => ({ provider: "anthropic", triage: () => Promise.reject(new Error("unused")) }),
+        transcriber: {
+          transcribeAudio: () => {
+            transcribed = true;
+            return Promise.resolve("leaked");
+          },
+        },
+        embedder: null,
+      }),
   });
   assertEquals(outcome.status, "failed");
   assertFalse(transcribed, "another user's audio must never reach the transcriber");
@@ -241,7 +242,10 @@ Deno.test("security: process-file refuses a storage_path outside the owner's fol
     status: "queued",
   });
   store.files.set(`files/${stolen}`, new TextEncoder().encode("secret"));
-  const outcome = await processFile(ATTACHMENT_ID, { store, extractor: null, embedder: null });
+  const outcome = await processFile(ATTACHMENT_ID, {
+    store,
+    models: () => Promise.resolve({ extractor: null, embedder: null }),
+  });
   assertEquals(outcome.status, "failed");
   assertEquals(store.attachments.get(ATTACHMENT_ID)?.extracted_text, null);
 });
@@ -303,7 +307,10 @@ Deno.test("security: prompt-injected LLM output never proposes links to unowned 
       }));
     },
   });
-  const outcome = await processCapture(CAPTURE_ID, { store, llm, transcriber: null, embedder: null });
+  const outcome = await processCapture(CAPTURE_ID, {
+    store,
+    models: () => Promise.resolve({ llm, transcriber: null, embedder: null }),
+  });
   assertEquals(outcome.status, "proposed");
   const proposal = store.captures.get(CAPTURE_ID)?.proposal as TriageResult;
   assertEquals(proposal.items[0]!.links, []);
@@ -314,12 +321,22 @@ Deno.test("security: prompt-injected LLM output never proposes links to unowned 
 Deno.test("security: redactSecrets strips keys, JWTs, bearer tokens and DSNs", () => {
   const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4eHh4eHh4In0.c2lnbmF0dXJlc2lnbmF0dXJl"; // fake fixture; security-scan: allow
   const text = redactSecrets(
-    `anthropic ${SECRET} openai sk-proj-abcdefghijklmnopqrstuv gemini AIzaSyA1234567890abcdefghijklmno ` +
+    `anthropic ${SECRET} openai sk-proj-abcdefghijklmnopqrstuv gemini AIzaSyA1234567890abcdefghijklmno AQ.Ab8RN6abcdefghijklmnop ` +
       `gh ghp_abcdefghijklmnopqrstuvwxyz0123 jwt ${jwt} Authorization: Bearer abc.def.ghi-123456 ` +
       `url https://x.googleapis.com/v1?key=AIzaLEAK&alt=json dsn postgresql://u:p@h:5432/db`,
   );
   for (
-    const leak of ["secret123", "sk-proj-abc", "AIzaSyA", "ghp_abc", jwt, "abc.def.ghi", "AIzaLEAK", "u:p@h"]
+    const leak of [
+      "secret123",
+      "sk-proj-abc",
+      "AIzaSyA",
+      "AQ.Ab8",
+      "ghp_abc",
+      jwt,
+      "abc.def.ghi",
+      "AIzaLEAK",
+      "u:p@h",
+    ]
   ) {
     assertFalse(text.includes(leak), `${leak} leaked: ${text}`);
   }
@@ -331,12 +348,15 @@ Deno.test("security: errors stored on captures never contain provider keys", asy
   store.captures.set(CAPTURE_ID, captureRow());
   const outcome = await processCapture(CAPTURE_ID, {
     store,
-    llm: () => ({
-      provider: "anthropic",
-      triage: () => Promise.reject(new Error(`401 invalid x-api-key ${SECRET}`)),
-    }),
-    transcriber: null,
-    embedder: null,
+    models: () =>
+      Promise.resolve({
+        llm: () => ({
+          provider: "anthropic",
+          triage: () => Promise.reject(new Error(`401 invalid x-api-key ${SECRET}`)),
+        }),
+        transcriber: null,
+        embedder: null,
+      }),
   });
   assertEquals(outcome.status, "failed");
   const stored = store.captures.get(CAPTURE_ID)?.error ?? "";

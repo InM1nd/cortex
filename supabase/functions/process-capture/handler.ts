@@ -18,12 +18,17 @@ import {
   sanitizeTriageResult,
 } from "../_shared/triage.ts";
 
-export interface ProcessCaptureDeps {
-  store: CortexStore;
+export interface CaptureModels {
   /** Adapter for the user's configured provider; throws when its API key is missing. */
   llm(provider: TriageProvider): LlmAdapter;
   transcriber: Transcriber | null;
   embedder: Embedder | null;
+}
+
+export interface ProcessCaptureDeps {
+  store: CortexStore;
+  /** Models behind the owner's API keys, or the server's where the owner has none. */
+  models(ownerId: string): Promise<CaptureModels>;
 }
 
 export type ProcessCaptureOutcome =
@@ -67,9 +72,10 @@ export async function processCapture(
   if (!capture) return { status: "not_found" };
 
   try {
+    const models = await deps.models(capture.owner_id);
     if (capture.kind === "audio" && !capture.transcript) {
       if (!capture.audio_path) throw new Error("audio capture has no audio_path");
-      if (!deps.transcriber) throw new Error("GEMINI_API_KEY is not configured; cannot transcribe audio");
+      if (!models.transcriber) throw new Error("GEMINI_API_KEY is not configured; cannot transcribe audio");
       if (!(await store.claimCapture(capture.id, RETRYABLE, "transcribing"))) return { status: "skipped" };
 
       const [settings, projects, tags] = await Promise.all([
@@ -79,7 +85,7 @@ export async function processCapture(
       ]);
       assertOwnedStoragePath(capture.owner_id, capture.audio_path);
       const audio = await store.download("audio", capture.audio_path);
-      const transcript = await deps.transcriber.transcribeAudio({
+      const transcript = await models.transcriber.transcribeAudio({
         audio,
         mimeType: audioMimeType(capture.audio_path),
         model: settings.transcribe_model,
@@ -100,7 +106,7 @@ export async function processCapture(
       store.getSettings(capture.owner_id),
       store.listProjects(capture.owner_id),
     ]);
-    const embedding = await embedQuery(deps.embedder, text, settings.embed_model);
+    const embedding = await embedQuery(models.embedder, text, settings.embed_model);
     const candidates = await store.searchNotes(capture.owner_id, {
       query: text.slice(0, 500),
       embedding,
@@ -115,7 +121,7 @@ export async function processCapture(
       source: capture.source,
       createdAt: capture.created_at,
     });
-    const raw = await deps.llm(settings.triage_provider).triage({
+    const raw = await models.llm(settings.triage_provider).triage({
       system,
       prompt,
       model: settings.triage_model,

@@ -1,6 +1,6 @@
 -- Schema contract checks for 0001_init.sql, 0002_user_defaults.sql, 0003_security_hardening.sql,
--- 0007_done_and_reuse.sql, 0008_notes_trash.sql, 0009_search_vector_threshold.sql, 0011_secrets.sql
--- and 0012_search_and_chunks.sql. Run as the database owner (postgres):
+-- 0007_done_and_reuse.sql, 0008_notes_trash.sql, 0009_search_vector_threshold.sql, 0011_secrets.sql,
+-- 0012_search_and_chunks.sql and 0013_provider_api_keys.sql. Run as the database owner (postgres):
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/verify_schema.sql
 -- Everything runs in one transaction and is rolled back. Any failed check raises and aborts.
 
@@ -573,6 +573,42 @@ BEGIN
   ASSERT v_names = ARRAY['retry-failed', 'retry-no-text', 'retry-stuck'], format('retried %s', v_names);
   INSERT INTO notes (slug, type, title, updated_at) VALUES ('no-embedding', 'note', 'No embedding', '2000-01-01');
   ASSERT cortex_retry_embeddings() >= 1, 'a note without an embedding must be retried';
+END $$;
+
+-- ---------------------------------------------------------------- provider API keys (0013)
+DO $$
+DECLARE
+  v_owner uuid := gen_random_uuid();
+  v_insert text := 'INSERT INTO provider_api_keys (owner_id, provider, ciphertext, nonce, hint) VALUES (%L, %L, %L, %L, %L)';
+  v_nonce text := repeat('n', 16);
+  v_bad text;
+BEGIN
+  INSERT INTO auth.users (id, aud, role, email) VALUES (v_owner, 'authenticated', 'authenticated', 'keys@example.com');
+  EXECUTE format(v_insert, v_owner, 'openai', 'sealed', v_nonce, 'ab12');
+  UPDATE provider_api_keys SET updated_at = '2000-01-01' WHERE owner_id = v_owner;
+  ASSERT (SELECT updated_at = now() FROM provider_api_keys WHERE owner_id = v_owner), 'updates must stamp updated_at';
+  BEGIN
+    EXECUTE format(v_insert, v_owner, 'openai', 'sealed', v_nonce, 'cd34');
+    RAISE EXCEPTION 'a second key for the same provider must fail';
+  EXCEPTION WHEN unique_violation THEN NULL;
+  END;
+  -- Unknown provider, oversized ciphertext, wrong nonce size, a hint that shows more than four characters.
+  FOREACH v_bad IN ARRAY ARRAY[
+    format(v_insert, v_owner, 'mistral', 'sealed', v_nonce, 'ab12'),
+    format(v_insert, v_owner, 'gemini', repeat('c', 1001), v_nonce, 'ab12'),
+    format(v_insert, v_owner, 'gemini', 'sealed', 'short', 'ab12'),
+    format(v_insert, v_owner, 'gemini', 'sealed', v_nonce, 'sk-ab12')
+  ] LOOP
+    BEGIN
+      EXECUTE v_bad;
+      RAISE EXCEPTION 'must violate a check: %', left(v_bad, 200);
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+  END LOOP;
+  ASSERT NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE schemaname = 'public' AND tablename = 'provider_api_keys'),
+    'provider keys must not be published to realtime';
+  DELETE FROM auth.users WHERE id = v_owner;
+  ASSERT NOT EXISTS (SELECT 1 FROM provider_api_keys WHERE owner_id = v_owner), 'keys must go with their user';
 END $$;
 
 SELECT 'verify_schema: all checks passed' AS result;
