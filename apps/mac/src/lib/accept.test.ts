@@ -2,12 +2,15 @@ import { describe, expect, it } from "vitest";
 import { MAX_NOTE_BYTES, SLUG_MAX_LENGTH, type TablesInsert, type TriageProposedItem } from "@cortex/core";
 import {
   acceptProposal,
+  assignNewProject,
   buildLinkInserts,
   buildNoteInsert,
   draftCounters,
   draftFromProposal,
   parseTags,
+  resolveNewProject,
   slugCandidate,
+  suggestedProjects,
   validateDraft,
   type AcceptApi,
   type DbError,
@@ -127,6 +130,39 @@ describe("proposal acceptance", () => {
     const api = new FakeApi();
     api.upsertNote = async () => ({ error: { code: "23514", message: "notes_body_bytes" } });
     await expect(acceptProposal(api, CAPTURE, [draftFromProposal(proposal)])).rejects.toThrow("notes_body_bytes");
+  });
+
+  describe("suggested new project", () => {
+    const murr = { key: "murr", title: "Мурр" };
+    const suggested = () => draftFromProposal({ ...proposal, project_key: null, new_project: murr });
+
+    it("stays out of the note insert, which has no project until the user confirms", async () => {
+      const api = new FakeApi();
+      await acceptProposal(api, CAPTURE, [suggested()]);
+      expect(api.notes[0]).not.toHaveProperty("new_project");
+      expect(api.notes[0]?.project_key).toBeNull();
+      // Proposals from older servers have no new_project at all.
+      expect(draftFromProposal(proposal).new_project).toBeNull();
+    });
+
+    it("resolves to a project that exists by now and is left alone otherwise", () => {
+      const repo = { key: "github.com/inm1nd/murr", title: "github.com/inm1nd/murr", aliases: [] };
+      expect(resolveNewProject(suggested(), [repo])).toMatchObject({ project_key: repo.key, new_project: null });
+      expect(resolveNewProject(suggested(), [])).toMatchObject({ project_key: null, new_project: murr });
+      expect(resolveNewProject({ ...suggested(), project_key: "other" }, [])).toMatchObject({ project_key: "other", new_project: null });
+    });
+
+    it("groups notes per suggestion and assigns them all, even under an edited key", () => {
+      const other = { ...suggested(), new_project: { key: "purr", title: "Purr" } };
+      const drafts = [suggested(), other, suggested(), { ...suggested(), include: false }, draftFromProposal(proposal)];
+      expect(suggestedProjects(drafts)).toEqual([
+        { ...murr, count: 2 },
+        { key: "purr", title: "Purr", count: 1 },
+      ]);
+      const assigned = assignNewProject(drafts, "murr", "murr-app");
+      expect(assigned.map((d) => d.project_key)).toEqual(["murr-app", null, "murr-app", "murr-app", "github.com/me/cortex"]);
+      expect(suggestedProjects(assigned)).toEqual([{ key: "purr", title: "Purr", count: 1 }]);
+    });
   });
 
   it("parses tag input", () => {

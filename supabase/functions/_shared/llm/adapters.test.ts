@@ -6,6 +6,7 @@ import type {
   GenerateContentParameters,
   UploadFileParameters,
 } from "npm:@google/genai@3.6.1";
+import { TRIAGE_JSON_SCHEMA, TriageProposedItemSchema } from "../schemas.ts";
 import { validItem, vector } from "../test_helpers.ts";
 import { createAnthropicAdapter } from "./anthropic.ts";
 import type { AnthropicMessagesClient } from "./anthropic.ts";
@@ -174,6 +175,34 @@ Deno.test("openai: parses strict json_schema output", async () => {
   const format = params.response_format as OpenAI.ResponseFormatJSONSchema;
   assertEquals(format.type, "json_schema");
   assertEquals(format.json_schema.strict, true);
+});
+
+Deno.test("triage JSON Schema: strict mode lists every property and closes every object", () => {
+  const strict = (node: unknown): void => {
+    if (typeof node !== "object" || node === null) return;
+    const schema = node as {
+      type?: unknown;
+      additionalProperties?: unknown;
+      required?: string[];
+      properties?: object;
+    };
+    if (schema.type === "object") {
+      assertEquals(schema.additionalProperties, false);
+      assertEquals(schema.required, Object.keys(schema.properties ?? {}));
+    }
+    Object.values(node).forEach(strict);
+  };
+  strict(TRIAGE_JSON_SCHEMA);
+  const item = TRIAGE_JSON_SCHEMA.properties.items.items;
+  assertEquals([...item.required].sort(), Object.keys(TriageProposedItemSchema.shape).sort());
+});
+
+Deno.test("openai: keeps a suggested new project", async () => {
+  const new_project = { key: "murr", title: "Мурр" };
+  const adapter = createOpenAIAdapter({
+    client: openaiClient(JSON.stringify({ items: [validItem({ new_project })] })),
+  });
+  assertEquals((await adapter.triage(input)).items[0]!.new_project, new_project);
 });
 
 Deno.test("openai: omits reasoning_effort for non-reasoning models", async () => {

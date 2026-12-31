@@ -102,9 +102,10 @@ export async function processCapture(
       return { status: "skipped" };
     }
 
-    const [settings, projects] = await Promise.all([
+    const [settings, projects, tags] = await Promise.all([
       store.getSettings(capture.owner_id),
       store.listProjects(capture.owner_id),
+      store.topTags(capture.owner_id, 50),
     ]);
     const embedding = await embedQuery(models.embedder, text, settings.embed_model);
     const candidates = await store.searchNotes(capture.owner_id, {
@@ -118,6 +119,7 @@ export async function processCapture(
       text,
       projects,
       candidates,
+      tags,
       source: capture.source,
       createdAt: capture.created_at,
     });

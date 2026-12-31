@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeRepoKey, projectDisplayName, resolveRepoIdentity, slugify } from "./repoKey.ts";
+import { findProposedProject, normalizeRepoKey, projectDisplayName, resolveRepoIdentity, slugify } from "./repoKey.ts";
 
 describe("normalizeRepoKey", () => {
   it.each([
@@ -115,5 +115,24 @@ describe("projectDisplayName", () => {
     ["notes", "notes", "notes"],
   ] as const)("%s + %s → %s", (key, title, expected) => {
     expect(projectDisplayName(key, title)).toBe(expected);
+  });
+});
+
+describe("findProposedProject", () => {
+  const project = (key: string, title = key, aliases: string[] = []) => ({ key, title, aliases });
+  const murr = { key: "murr", title: "Мурр" };
+
+  it.each([
+    ["exact key", [project("murr"), project("github.com/a/murr")], "murr"],
+    ["exact alias", [project("github.com/a/cat", "Cat", ["murr"]), project("github.com/a/murr")], "github.com/a/cat"],
+    ["repo name", [project("github.com/inm1nd/Murr")], "github.com/inm1nd/Murr"],
+    ["local repo name", [project("local:murr")], "local:murr"],
+    ["alias repo name", [project("cat", "Cat", ["github.com/a/murr"])], "cat"],
+    ["title ignoring case", [project("cat", " мурр ")], "cat"],
+    ["ambiguous", [project("github.com/a/murr"), project("github.com/b/murr")], null],
+    ["partial name", [project("github.com/a/murr-web", "Murr Web")], null],
+    ["no projects", [], null],
+  ])("%s", (_name, projects, expected) => {
+    expect(findProposedProject(murr, projects)?.key ?? null).toBe(expected);
   });
 });

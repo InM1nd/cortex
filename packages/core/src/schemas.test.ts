@@ -56,6 +56,15 @@ describe("TriageResultSchema", () => {
     expect(TriageProposedItemSchema.safeParse({ ...item, body_md: "я".repeat(3001) }).success).toBe(false);
   });
 
+  it("normalizes new_project and drops a malformed one instead of failing the capture", () => {
+    const parse = (new_project: unknown) => TriageProposedItemSchema.parse({ ...item, new_project }).new_project;
+    expect(parse({ key: " Murr-App ", title: " Мурр " })).toEqual({ key: "murr-app", title: "Мурр" });
+    expect(TriageProposedItemSchema.parse(item).new_project ?? null).toBeNull();
+    for (const bad of [null, "murr", {}, { key: "мурр", title: "Мурр" }, { key: "a/b", title: "x" }, { key: "-a", title: "x" }, { key: "_shared", title: "x" }, { key: "a".repeat(81), title: "x" }, { key: "murr", title: " " }]) {
+      expect(parse(bad)).toBeNull();
+    }
+  });
+
   it("rejects bad confidence, types and link kinds", () => {
     expect(TriageProposedItemSchema.safeParse({ ...item, confidence: 1.1 }).success).toBe(false);
     expect(TriageProposedItemSchema.safeParse({ ...item, confidence: -0.1 }).success).toBe(false);

@@ -88,9 +88,18 @@ export const TriageProposedLinkSchema = z.object({
 });
 export type TriageProposedLink = z.infer<typeof TriageProposedLinkSchema>;
 
+/** A project triage suggests creating; nothing is created until the user confirms it in Review. */
+export const NewProjectSchema = z.object({
+  key: z.string().trim().toLowerCase().max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+  title: z.string().trim().min(1).max(200),
+});
+export type NewProject = z.infer<typeof NewProjectSchema>;
+
 export const TriageProposedItemSchema = z.object({
   type: NoteTypeSchema,
   project_key: z.string().min(1).nullable(),
+  // Absent in proposals from older servers; a malformed suggestion must not fail the whole capture.
+  new_project: NewProjectSchema.nullish().catch(null),
   title: z.string().trim().min(1).max(200),
   summary: z.string().max(MAX_SUMMARY_CHARS),
   body_md: NoteBodySchema,

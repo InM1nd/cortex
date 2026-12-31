@@ -7,7 +7,7 @@ import { Markdown } from "../../src/components/Markdown";
 import { OutboxBanner } from "../../src/components/OutboxBanner";
 import { ReviewQueueBanner } from "../../src/components/ReviewQueueBanner";
 import { ProjectGlyph } from "../../src/components/ProjectGlyph";
-import { ProjectPicker } from "../../src/components/ProjectPicker";
+import { AddProjectModal, ProjectPicker } from "../../src/components/ProjectPicker";
 import {
   Badge,
   Button,
@@ -26,10 +26,13 @@ import {
 import { noteTypeLabel, plural, relativeTime, sourceLabel } from "../../src/labels";
 import {
   acceptProposal,
+  assignNewProject,
   draftCounters,
   draftFromProposal,
   draftsProblem,
   parseTags,
+  resolveNewProject,
+  suggestedProjects,
   validateDraft,
   type ProposalDraft,
 } from "../../src/lib/accept";
@@ -59,6 +62,15 @@ function captureTitle(capture: CaptureRow, drafts: ProposalDraft[] | null): stri
   if (first) return first;
   const source = (capture.transcript ?? capture.raw_text ?? "").trim().split("\n")[0] ?? "";
   return source || "Capture";
+}
+
+/** The capture's edited drafts, else its proposal; suggested projects that exist by now are filled in. */
+function currentDrafts(edited: Record<string, ProposalDraft[]>, capture: CaptureRow, projects: readonly ProjectRow[]): ProposalDraft[] | null {
+  const resolve = (draft: ProposalDraft) => resolveNewProject(draft, projects);
+  const own = edited[capture.id];
+  if (own) return own.map(resolve);
+  const parsed = TriageResultSchema.safeParse(capture.proposal);
+  return parsed.success ? parsed.data.items.map(draftFromProposal).map(resolve) : null;
 }
 
 export default function InboxScreen() {
@@ -94,11 +106,7 @@ export default function InboxScreen() {
     setRefreshing(false);
   }, [reloadCaptures]);
 
-  const draftsFor = (capture: CaptureRow): ProposalDraft[] | null => {
-    if (drafts[capture.id]) return drafts[capture.id] ?? null;
-    const parsed = TriageResultSchema.safeParse(capture.proposal);
-    return parsed.success ? parsed.data.items.map(draftFromProposal) : null;
-  };
+  const draftsFor = (capture: CaptureRow) => currentDrafts(drafts, capture, projects);
 
   const visible = captures.filter((c) => !handled.has(c.id));
   const processing = visible.filter((c) => PROCESSING.has(c.status));
@@ -124,6 +132,12 @@ export default function InboxScreen() {
       editing={editing.has(item.id)}
       onToggleEditing={() => toggleEditing(item.id)}
       onDraftsChange={(next) => setDrafts((current) => ({ ...current, [item.id]: next }))}
+      onProjectCreated={(suggestedKey, projectKey) =>
+        setDrafts((current) => {
+          const list = currentDrafts(current, item, projects);
+          return list ? { ...current, [item.id]: assignNewProject(list, suggestedKey, projectKey) } : current;
+        })
+      }
       onDone={(accepted) => {
         setHandled((current) => new Set(current).add(item.id));
         if (accepted) bumpNotesVersion();
@@ -284,6 +298,7 @@ function CaptureCard({
   editing,
   onToggleEditing,
   onDraftsChange,
+  onProjectCreated,
   onDone,
 }: {
   capture: CaptureRow;
@@ -293,14 +308,15 @@ function CaptureCard({
   editing: boolean;
   onToggleEditing: () => void;
   onDraftsChange: (drafts: ProposalDraft[]) => void;
+  onProjectCreated: (suggestedKey: string, projectKey: string) => void;
   onDone: (accepted: boolean) => void;
 }) {
   const client = useClient();
   const router = useRouter();
   const { colors } = useTheme();
   const styles = useStyles();
-  const { projectName, queueReview } = useWorkspace();
-  const [busy, setBusy] = useState<"accept" | "promote" | "discard" | "retry" | null>(null);
+  const { projectName, queueReview, addProject } = useWorkspace();
+  const [busy, setBusy] = useState<"accept" | "promote" | "discard" | "retry" | "project" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(defaultExpanded);
   const source = capture.transcript ?? capture.raw_text ?? "";
@@ -350,6 +366,19 @@ function CaptureCard({
       await decide({ kind: "requeue" });
       onDone(false);
     });
+
+  /** Creates a suggested project and moves the waiting notes into it; Keep stays blocked meanwhile. */
+  const createProject = async (suggestedKey: string, key: string, title: string) => {
+    setBusy("project");
+    setError(null);
+    try {
+      const created = await addProject(key, title);
+      onProjectCreated(suggestedKey, created.key);
+      return created;
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const updateDraft = (index: number, patch: Partial<ProposalDraft>) => {
     if (!drafts) return;
@@ -435,6 +464,17 @@ function CaptureCard({
         </View>
       </Pressable>
 
+      {suggestedProjects(drafts ?? []).map((project) => (
+        <NewProjectBanner
+          key={project.key}
+          project={project}
+          busy={busy === "project"}
+          disabled={busy !== null}
+          onCreate={(key, title) => createProject(project.key, key, title)}
+          onError={(e) => setError(errorMessage(e))}
+        />
+      ))}
+
       {open ? (
         <View style={styles.details}>
           {source ? (
@@ -493,7 +533,7 @@ function CaptureCard({
             onToggleEditing();
           }}
         />
-        <ActionIcon icon="columns" label="Keep and add to board" disabled={!drafts} busy={busy === "promote"} onPress={() => void accept(true)} />
+        <ActionIcon icon="columns" label="Keep and add to board" disabled={!drafts || busy === "project"} busy={busy === "promote"} onPress={() => void accept(true)} />
         <View style={styles.flex} />
         <Button
           label="Keep"
@@ -501,11 +541,49 @@ function CaptureCard({
           variant="primary"
           size="sm"
           style={styles.keep}
-          disabled={!drafts}
+          disabled={!drafts || busy === "project"}
           busy={busy === "accept"}
           onPress={() => void accept(false)}
         />
       </View>
+    </View>
+  );
+}
+
+/** Triage thinks these notes belong to a project that doesn't exist yet; without a tap they stay in "No project". */
+function NewProjectBanner({
+  project,
+  busy,
+  disabled,
+  onCreate,
+  onError,
+}: {
+  project: ReturnType<typeof suggestedProjects>[number];
+  busy: boolean;
+  disabled: boolean;
+  onCreate: (key: string, title: string) => Promise<ProjectRow>;
+  onError: (error: unknown) => void;
+}) {
+  const styles = useStyles();
+  const [editing, setEditing] = useState(false);
+  return (
+    <View style={styles.newProject}>
+      <Text style={styles.newProjectText}>
+        New project: <Text style={styles.newProjectTitle}>{project.title}</Text> · {project.key} · {plural(project.count, "note")}
+      </Text>
+      <View style={styles.row}>
+        <Button label="Edit…" size="sm" disabled={disabled} onPress={() => setEditing(true)} />
+        <Button
+          label="Create project"
+          icon="plus"
+          variant="primary"
+          size="sm"
+          busy={busy}
+          disabled={disabled}
+          onPress={() => void onCreate(project.key, project.title).catch(onError)}
+        />
+      </View>
+      {editing ? <AddProjectModal visible initial={project} onAdd={onCreate} onClose={() => setEditing(false)} /> : null}
     </View>
   );
 }
@@ -613,7 +691,7 @@ function DraftEditor({
         ))}
       </HorizontalScroll>
       <Text style={styles.fieldLabel}>Project</Text>
-      <ProjectPicker projects={projects} value={draft.project_key} onChange={(project_key) => onChange({ project_key })} />
+      <ProjectPicker projects={projects} value={draft.project_key} onChange={(project_key) => onChange({ project_key, new_project: null })} />
       <Field
         label="Tags"
         value={tagsText}
@@ -720,6 +798,9 @@ const useStyles = makeStyles((colors, font) => ({
   cardSummary: { fontSize: colors.skin === "desk" ? 15 : 13.5, lineHeight: colors.skin === "desk" ? 22 : 19, color: colors.textSoft },
   cardTags: { fontFamily: monoFamily, fontSize: 11.5, color: colors.warning },
   details: { paddingHorizontal: 14, paddingBottom: 12, gap: space.md },
+  newProject: { marginHorizontal: 14, marginBottom: 12, padding: space.md, gap: space.sm, borderRadius: radius.sm, backgroundColor: colors.accentSurface },
+  newProjectText: { fontSize: 13, lineHeight: 19, color: colors.textSoft },
+  newProjectTitle: { fontWeight: "600", color: colors.text },
   cardError: { paddingHorizontal: 14, paddingBottom: 10 },
   actionIcon: { width: 36, height: 34, borderRadius: radius.sm, alignItems: "center", justifyContent: "center" },
   keep: { minWidth: 92 },

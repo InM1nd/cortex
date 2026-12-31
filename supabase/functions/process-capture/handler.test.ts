@@ -72,6 +72,7 @@ Deno.test("text capture: triages to proposed with candidates from search", async
   store.projects = [{ key: "cortex", title: "Cortex", summary: null, aliases: [] }];
   const candidate = searchRow();
   store.candidates = [candidate];
+  store.tags = Array.from({ length: 60 }, (_, i) => `tag-${i}`);
   const seen: { provider?: TriageProvider; input?: TriageInput } = {};
   const llm = fakeLlm(
     TriageResultSchema.parse({
@@ -96,6 +97,10 @@ Deno.test("text capture: triages to proposed with candidates from search", async
   assertEquals(seen.input?.model, "claude-opus-5-5");
   assertEquals(seen.input?.effort, "low");
   assert(seen.input?.prompt.includes(candidate.id));
+  assert(
+    seen.input?.prompt.includes(`:\n${store.tags.slice(0, 50).join(", ")}\n`),
+    "the top 50 tags are offered",
+  );
   assertEquals(store.searches[0]!.ownerId, OWNER);
   assertEquals(store.searches[0]!.params.embedding?.length, 768);
 });

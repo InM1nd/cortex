@@ -310,6 +310,25 @@ export function seedTables(): Record<string, Row[]> {
       },
     },
     {
+      ...base, id: id(205), client_id: id(305), source: "android", kind: "text", audio_path: null, transcript: null,
+      raw_text: "New project Мурр: an app that logs cat purring. Needs a microphone meter and a weekly chart.",
+      status: "proposed", error: null, retry_count: 0, created_at: ago(2), updated_at: ago(1.9),
+      proposal: {
+        items: [
+          {
+            type: "idea", project_key: null, new_project: { key: "murr", title: "Мурр" }, title: "Microphone meter for purring",
+            summary: "Detect and log purring from the phone microphone.",
+            body_md: "- Sample the microphone level\n- Save each purring session", tags: ["audio"], links: [], confidence: 0.84,
+          },
+          {
+            type: "task", project_key: null, new_project: { key: "murr", title: "Мурр" }, title: "Weekly purring chart",
+            summary: "Show minutes of purring per day for the last week.",
+            body_md: "- [ ] Aggregate sessions per day\n- [ ] Draw the chart", tags: ["chart"], links: [], confidence: 0.8,
+          },
+        ],
+      },
+    },
+    {
       ...base, id: id(203), client_id: id(303), source: "mac", kind: "text", audio_path: null, transcript: null,
       raw_text: "https://tauri.app/plugin/positioner/ — maybe use this to place the capture window near the tray icon",
       status: "triaging", proposal: null, error: null, retry_count: 0, created_at: ago(0.05), updated_at: ago(0.05),

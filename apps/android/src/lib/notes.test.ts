@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createMockClient, MockBackend } from "../dev/mockClient";
 import { cardStatusLabel, noteStatusLabel, reuseOutcomeLabel } from "../labels";
 import {
+  addProject,
   aggregateProjectStats,
   createNote,
   deleteNotesForever,
@@ -119,6 +120,15 @@ describe("done lifecycle", () => {
     expect(cardStatusLabel("cancelled").text).toBe("Cancelled on board");
     expect(cardStatusLabel("inReview").text).toBe("In review");
     expect(cardStatusLabel("todo").text).toBe("todo");
+  });
+});
+
+describe("addProject", () => {
+  it("returns the existing project with its title when the key is taken", async () => {
+    const client = createMockClient(new MockBackend());
+    const created = await addProject(client, " murr ", "Мурр");
+    expect(created).toMatchObject({ key: "murr", title: "Мурр" });
+    expect(await addProject(client, "murr", "Other title")).toEqual(created);
   });
 });
 

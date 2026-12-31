@@ -10,7 +10,7 @@ import {
   type TablesUpdate,
 } from "@cortex/core";
 import type { CortexClient } from "./supabase";
-import type { AcceptApi } from "./accept";
+import { UNIQUE_VIOLATION, type AcceptApi } from "./accept";
 import { promotionTargets, type EnvironmentRow, type PromotionTargets } from "./promotion";
 import { OPEN_CAPTURE_STATUSES } from "./workspace";
 
@@ -355,16 +355,17 @@ export async function listProjects(client: CortexClient): Promise<ProjectRow[]> 
   return check(await client.from("projects").select("key, title, aliases").order("key"));
 }
 
+/** Creates the project; when the key is already taken, returns that project with its own title. */
 export async function addProject(client: CortexClient, key: string, title: string): Promise<ProjectRow> {
   const cleanKey = key.trim();
   if (!cleanKey) throw new Error("Enter a project key");
-  return check(
-    await client
-      .from("projects")
-      .insert({ key: cleanKey, title: title.trim() || cleanKey })
-      .select("key, title, aliases")
-      .single(),
-  );
+  const created = await client
+    .from("projects")
+    .insert({ key: cleanKey, title: title.trim() || cleanKey })
+    .select("key, title, aliases")
+    .single();
+  if (created.error?.code !== UNIQUE_VIOLATION) return check(created);
+  return check(await client.from("projects").select("key, title, aliases").eq("key", cleanKey).single());
 }
 
 /** Renames a project (`projects.title`); the key never changes. */

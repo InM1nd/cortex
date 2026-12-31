@@ -56,7 +56,7 @@ export function DraftEditor({
         </label>
         <label className="field">
           <span>Project</span>
-          <ProjectSelect value={draft.project_key} projects={projects} onAdd={addProject} onChange={(project_key) => onChange({ project_key })} />
+          <ProjectSelect value={draft.project_key} projects={projects} onAdd={addProject} onChange={(project_key) => onChange({ project_key, new_project: null })} />
         </label>
         <label className="field span-2">
           <span>Tags</span>

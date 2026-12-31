@@ -4,7 +4,7 @@
  * realtime, storage and a fake triage/attachment/promotion pipeline so the UI moves like the real
  * thing. Data resets on reload. Never imported unless the flag is set (see `lib/supabase.ts`).
  */
-import { estimateTokens, type ProviderKeys, type TriageProvider } from "@cortex/core";
+import { estimateTokens, slugify, type ProviderKeys, type TriageProvider } from "@cortex/core";
 import type { CortexClient } from "../lib/supabase.ts";
 import { MOCK_USER, mockServerKeys, seedTables } from "./mockData.ts";
 import { mockVaultState, seedSecrets } from "./mockVault.ts";
@@ -130,6 +130,7 @@ function proposalFor(text: string) {
       {
         type: /\b(todo|fix|need|must)\b/i.test(text) ? "task" : "idea",
         project_key: /tauri|mac|cortex/i.test(text) ? "inm1nd/cortex" : null,
+        new_project: /new project/i.test(text) ? { key: slugify(title), title } : null,
         title,
         summary: text.slice(0, 150),
         body_md: `## Context\n${text}\n\n## Next step\n- [ ] Decide whether this is worth doing`,

@@ -448,6 +448,9 @@ select.input { width: auto; min-width: 140px; }
 .review-quote { margin: 0; padding: 10px 14px; border-left: 2px solid var(--input); background: var(--sunken); border-radius: 0 8px 8px 0; color: var(--text-soft); white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
 .review-source { font: 12px var(--mono); color: var(--muted); }
 .review-split { font-size: 12.5px; color: var(--muted); margin-top: 4px; }
+.review-new-project { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 10px; background: var(--accent-surface); color: var(--text-soft); font-size: 13px; }
+.review-new-project .grow { min-width: 200px; overflow-wrap: anywhere; }
+.review-new-project b { color: var(--text); font-weight: 600; }
 .review-failed { display: flex; gap: 12px; padding: 12px 14px; border-radius: 10px; background: var(--danger-surface); color: var(--text-soft); }
 .review-failed .icon { color: var(--danger); margin-top: 2px; }
 .review-failed b { display: block; color: var(--danger); font-weight: 600; margin-bottom: 2px; }

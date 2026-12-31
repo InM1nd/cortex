@@ -2,6 +2,7 @@ import { clearProviderKey, fetchProviderKeys, saveProviderKey } from "@cortex/co
 import { describe, expect, it } from "vitest";
 import { saveNoteVersioned } from "../lib/noteSave.ts";
 import {
+  addProject,
   countHarvestDrafts,
   createNote,
   deleteLink,
@@ -94,6 +95,13 @@ describe("dev mock client", () => {
     expect(JSON.stringify(await fetchProviderKeys(client))).not.toContain("demo-provider");
     expect((await clearProviderKey(client, "gemini")).gemini.source).toBe("server");
     expect((await clearProviderKey(client, "anthropic")).anthropic.source).toBe("none");
+  });
+
+  it("adds a project once: a taken key returns the existing project with its title", async () => {
+    const client = createMockClient();
+    const created = await addProject(client, " murr ", "Мурр");
+    expect(created).toMatchObject({ key: "murr", title: "Мурр" });
+    expect(await addProject(client, "murr", "Other title")).toEqual(created);
   });
 
   it("creates notes and detects version conflicts", async () => {

@@ -72,6 +72,13 @@ Deno.test("getNotes and topTags skip trashed notes", async () => {
   for (const req of requests) assertEquals(req.url.searchParams.get("deleted_at"), "is.null");
 });
 
+Deno.test("topTags ranks tags by frequency over the latest 1000 notes", async () => {
+  const { db, requests } = storeWith(() => [{ tags: ["b", "a"] }, { tags: ["c", "a"] }, { tags: ["c"] }]);
+  assertEquals(await createSupabaseStore(db).topTags(OWNER, 2), ["a", "c"]);
+  assertEquals(requests[0]!.url.searchParams.get("limit"), "1000");
+  assertEquals(requests[0]!.url.searchParams.get("owner_id"), `eq.${OWNER}`);
+});
+
 Deno.test("settings fall back to defaults when the user has no row", async () => {
   const { db } = storeWith(() => null);
   const settings = await createSupabaseStore(db).getSettings(OWNER);
