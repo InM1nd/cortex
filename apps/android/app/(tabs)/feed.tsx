@@ -43,7 +43,12 @@ const GROUPINGS: readonly { value: NotesGrouping; label: string; icon: IconName 
   { value: "type", label: "Type", icon: "tag" },
   { value: "none", label: "None", icon: "minus" },
 ];
-const LIFECYCLES: readonly { value: NoteLifecycle; label: string; icon: IconName }[] = [
+type StatusFilterValue = "archive" | "board" | NoteLifecycle;
+/** `null` = Active, the default list. */
+const STATUSES: readonly { value: StatusFilterValue | null; label: string; icon: IconName }[] = [
+  { value: null, label: "Active", icon: "activity" },
+  { value: "archive", label: "Archive", icon: "archive" },
+  { value: "board", label: "On board", icon: "layers" },
   { value: "done", label: "Done", icon: "check-circle" },
   { value: "proven", label: "Proven", icon: "award" },
   { value: "review", label: "Needs reuse review", icon: "help-circle" },
@@ -64,9 +69,10 @@ export default function FeedScreen() {
   const [query, setQuery] = useState("");
   const [project, setProject] = useState<string | null>(null);
   const [type, setType] = useState<NoteType | null>(null);
-  const [includeArchived, setIncludeArchived] = useState(false);
-  const [onBoard, setOnBoard] = useState(false);
-  const [lifecycle, setLifecycle] = useState<NoteLifecycle | null>(null);
+  const [status, setStatus] = useState<StatusFilterValue | null>(null);
+  const includeArchived = status === "archive";
+  const onBoard = status === "board";
+  const lifecycle = status === "archive" || status === "board" ? null : status;
   const [sort, setSort] = useState<Sort>("edited");
   const [menu, setMenu] = useState(false);
   const [notes, setNotes] = useState<FeedNote[]>([]);
@@ -173,7 +179,7 @@ export default function FeedScreen() {
 
   // Search results keep their relevance order; browsing sorts and groups like the Mac Notes view.
   const searching = query.trim().length > 0;
-  const browsingAll = !searching && project === null && type === null && !includeArchived && !onBoard && lifecycle === null;
+  const browsingAll = !searching && project === null && type === null && status === null;
   const filtered = notes.filter(
     (note) => (project !== NO_PROJECT_FILTER || note.project_key === null) && (!onBoard || isOnBoard(note)),
   );
@@ -236,24 +242,11 @@ export default function FeedScreen() {
       <View style={styles.filterRow}>
         <ProjectFilter projects={projects} value={project} onChange={setProject} onAdd={() => setAdding(true)} />
         <TypeFilter value={type} onChange={setType} counts={typeCounts} />
+        <StatusFilter value={status} onChange={setStatus} trashCount={trashCount} onOpenTrash={() => router.push("/trash")} />
         {selectedProject ? (
           <IconButton icon="edit-2" accessibilityLabel={`Edit ${projectName(selectedProject.key)}`} onPress={() => setEditingProject(selectedProject)} />
         ) : null}
       </View>
-      <HorizontalScroll contentContainerStyle={styles.chips}>
-        <Chip label="Archive" icon="archive" selected={includeArchived} onPress={() => setIncludeArchived((v) => !v)} />
-        <Chip label="On board" icon="layers" selected={onBoard} onPress={() => setOnBoard((v) => !v)} />
-        {LIFECYCLES.map((lens) => (
-          <Chip
-            key={lens.value}
-            label={lens.label}
-            icon={lens.icon}
-            selected={lifecycle === lens.value}
-            onPress={() => setLifecycle((current) => (current === lens.value ? null : lens.value))}
-          />
-        ))}
-        <Chip label={trashCount > 0 ? `Trash ${trashCount}` : "Trash"} icon="trash-2" onPress={() => router.push("/trash")} />
-      </HorizontalScroll>
       {offline ? (
         <View style={styles.offline}>
           <Icon name="cloud-off" size={12} color={colors.warning} />
@@ -298,7 +291,7 @@ export default function FeedScreen() {
         }
         ListEmptyComponent={
           loaded ? (
-            <Empty icon="file-text" title="Nothing found" hint={query || onBoard ? "Try a different search or filters" : "Kept notes show up here"} />
+            <Empty icon="file-text" title="Nothing found" hint={query || status !== null ? "Try a different search or filters" : "Kept notes show up here"} />
           ) : (
             <></>
           )
@@ -338,6 +331,69 @@ export default function FeedScreen() {
               onPress={() => setUiStyle({ notesDensity: option.value })}
             />
           ))}
+        </ScrollView>
+      </Sheet>
+    </>
+  );
+}
+
+/** Status filter, same pill + sheet as the project and type filters; Trash opens its own screen. */
+function StatusFilter({
+  value,
+  onChange,
+  trashCount,
+  onOpenTrash,
+}: {
+  value: StatusFilterValue | null;
+  onChange: (value: StatusFilterValue | null) => void;
+  trashCount: number;
+  onOpenTrash: () => void;
+}) {
+  const { colors } = useTheme();
+  const styles = useStyles();
+  const [open, setOpen] = useState(false);
+  const current = STATUSES.find((option) => option.value === value) ?? STATUSES[0]!;
+
+  return (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Status filter: ${current.label}`}
+        onPress={() => setOpen(true)}
+        hitSlop={{ top: 5, bottom: 5 }}
+        style={({ pressed }) => [styles.filterPill, value !== null && { borderColor: colors.accent }, pressed && { backgroundColor: colors.rowHover }]}
+      >
+        <Icon name={current.icon} size={13} color={colors.textMuted} />
+        <Text style={styles.filterPillText} numberOfLines={1}>
+          {current.label}
+        </Text>
+        <Icon name="chevron-down" size={14} color={colors.textMuted} />
+      </Pressable>
+      <Sheet visible={open} onClose={() => setOpen(false)}>
+        <Text style={styles.sheetTitle}>STATUS</Text>
+        <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={{ gap: 2 }}>
+          {STATUSES.map((option) => (
+            <OptionRow
+              key={option.label}
+              label={option.label}
+              icon={option.icon}
+              selected={value === option.value}
+              onPress={() => {
+                onChange(option.value);
+                setOpen(false);
+              }}
+            />
+          ))}
+          <OptionRow
+            label="Trash"
+            icon="trash-2"
+            selected={false}
+            {...(trashCount > 0 ? { count: trashCount } : {})}
+            onPress={() => {
+              setOpen(false);
+              onOpenTrash();
+            }}
+          />
         </ScrollView>
       </Sheet>
     </>
@@ -446,7 +502,23 @@ const useStyles = makeStyles((colors, font) => ({
   },
   searchInput: { flex: 1, height: 40, color: colors.text, fontSize: 14.5, paddingVertical: 0 },
   chips: { gap: 6, paddingVertical: 1 },
-  filterRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  // Wraps so three pills keep readable labels on narrow phones.
+  filterRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },
+  // Matches the pill in ProjectFilter.tsx.
+  filterPill: {
+    flexShrink: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    minHeight: 34,
+    paddingHorizontal: 12,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
+  filterPillText: { flexShrink: 1, fontSize: 13.5, fontWeight: "500", color: colors.text },
+  sheetTitle: { fontFamily: monoFamily, fontSize: 10.5, letterSpacing: 1, color: colors.textFaint },
   offline: { flexDirection: "row", alignItems: "center", gap: 6 },
   offlineText: { fontFamily: monoFamily, fontSize: 11, color: colors.warning },
   groupHeader: {

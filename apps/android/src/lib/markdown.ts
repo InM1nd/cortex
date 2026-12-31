@@ -22,14 +22,19 @@ export type Block =
   | { kind: "heading"; level: number; text: string }
   | { kind: "code"; text: string }
   | { kind: "list"; items: ListItem[] }
-  | { kind: "quote"; text: string }
+  | { kind: "quote"; blocks: Block[] }
+  | { kind: "rule" }
   | { kind: "table"; align: Align[]; header: string[]; rows: string[][] }
   | { kind: "paragraph"; text: string };
 
 /** List markers may precede a fence (`- ```ts`). */
 const FENCE_OPEN = /^(?:\s|[-*+]\s|\d+[.)]\s)*(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE = /^\s*(`{3,}|~{3,})\s*$/;
-const HEADING = /^(#{1,6})\s+(.*)$/;
+const HEADING = /^ {0,3}(#{1,6})(?:\s+(.*))?$/;
+/** Directly under a paragraph this line turns it into a heading, as in CommonMark. */
+const SETEXT = /^ {0,3}(={2,}|-{2,})\s*$/;
+const RULE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
+const QUOTE = /^\s*> ?/;
 const ITEM = /^((\s*)(?:[-*+]|(\d+)[.)])\s+)(.*)$/;
 /** Whitespace after `]` keeps the link `- [x](url)` a link. */
 const TASK = /^\[([ xX])\](?:\s+|$)/;
@@ -81,25 +86,37 @@ function tableAlign(header: string, delimiter: string | undefined): Align[] | nu
   return cells.map((cell) => (cell.endsWith(":") ? (cell.startsWith(":") ? "center" : "right") : "left"));
 }
 
-const startsOtherBlock = (line: string) => HEADING.test(line) || ITEM.test(line) || line.startsWith(">") || openingFence(line) !== null;
+const startsOtherBlock = (line: string) => [HEADING, RULE, ITEM, QUOTE].some((pattern) => pattern.test(line)) || openingFence(line) !== null;
 
-/** Small block-level parser: headings, fenced code, nested and task lists, quotes, GFM tables, paragraphs. No HTML, no images. */
+/** A soft line break is a space; two trailing spaces or a backslash make a hard one. */
+const joinLine = (before: string, line: string) => (/(?: {2}|\\)$/.test(before) ? `${before.replace(/(?: +|\\)$/, "")}\n${line}` : `${before} ${line}`);
+
+interface Line {
+  text: string;
+  /** Offset in the original source. */
+  start: number;
+}
+
+/** Small block-level parser: headings, fenced code, nested and task lists, quotes, GFM tables, rules, paragraphs. No HTML blocks. */
 export function parseMarkdown(source: string): Block[] {
-  const blocks: Block[] = [];
-  const lines: { text: string; start: number }[] = [];
+  const lines: Line[] = [];
   let start = 0;
   for (const raw of source.split("\n")) {
     lines.push({ text: raw.replace(/\r$/, ""), start });
     start += raw.length + 1;
   }
-  const textAt = (i: number) => lines[i]?.text;
+  return parseBlocks(lines, { tasks: 0 });
+}
 
-  let tasks = 0;
+/** `counter` is shared with nested quotes, so task indexes follow the document order. */
+function parseBlocks(lines: Line[], counter: { tasks: number }): Block[] {
+  const blocks: Block[] = [];
+  const textAt = (i: number) => lines[i]?.text;
   let levels: { indent: number; ordered: boolean; count: number }[] = [];
-  let paragraph: string[] = [];
+  let paragraph = "";
   const flush = () => {
-    if (paragraph.length) blocks.push({ kind: "paragraph", text: paragraph.join(" ") });
-    paragraph = [];
+    if (paragraph) blocks.push({ kind: "paragraph", text: paragraph.trimEnd() });
+    paragraph = "";
   };
 
   for (let i = 0; i < lines.length; i += 1) {
@@ -109,8 +126,10 @@ export function parseMarkdown(source: string): Block[] {
     if (fence) {
       flush();
       const code: string[] = [];
+      // Code inside a list item is indented like its fence; that indent is not part of the code.
+      const indent = new RegExp(`^\\s{0,${line.indexOf(fence)}}`);
       // The closer uses the same character and is at least as long; an unclosed fence runs to the end.
-      for (i += 1; i < lines.length && !FENCE_CLOSE.exec(textAt(i) ?? "")?.[1]?.startsWith(fence); i += 1) code.push(textAt(i) ?? "");
+      for (i += 1; i < lines.length && !FENCE_CLOSE.exec(textAt(i) ?? "")?.[1]?.startsWith(fence); i += 1) code.push((textAt(i) ?? "").replace(indent, ""));
       blocks.push({ kind: "code", text: code.join("\n") });
       continue;
     }
@@ -130,11 +149,21 @@ export function parseMarkdown(source: string): Block[] {
       continue;
     }
 
+    const setext = paragraph ? SETEXT.exec(line)?.[1] : undefined;
+    if (setext) {
+      blocks.push({ kind: "heading", level: setext.startsWith("=") ? 1 : 2, text: paragraph.trimEnd() });
+      paragraph = "";
+      continue;
+    }
+
     const heading = HEADING.exec(line);
     const item = ITEM.exec(line);
     if (heading) {
       flush();
-      blocks.push({ kind: "heading", level: heading[1]?.length ?? 1, text: heading[2] ?? "" });
+      blocks.push({ kind: "heading", level: heading[1]?.length ?? 1, text: (heading[2] ?? "").trimEnd().replace(/(?:^|\s+)#+$/, "") });
+    } else if (RULE.test(line)) {
+      flush();
+      blocks.push({ kind: "rule" });
     } else if (item) {
       flush();
       const [, prefix = "", space = "", digits, content = ""] = item;
@@ -164,15 +193,30 @@ export function parseMarkdown(source: string): Block[] {
         text: box ? content.slice(box[0].length) : content,
         depth: levels.length - 1,
         number: ordered ? level.count : null,
-        task: box ? { index: tasks++, checked: box[1] !== " ", offset: (lines[i]?.start ?? 0) + prefix.length + 1 } : null,
+        task: box ? { index: counter.tasks++, checked: box[1] !== " ", offset: (lines[i]?.start ?? 0) + prefix.length + 1 } : null,
       });
-    } else if (line.startsWith(">")) {
+    } else if (QUOTE.test(line)) {
       flush();
-      blocks.push({ kind: "quote", text: line.replace(/^>\s?/, "") });
+      const quoted: Line[] = [];
+      for (; i < lines.length; i += 1) {
+        const { text, start } = lines[i] ?? { text: "", start: 0 };
+        const marker = QUOTE.exec(text)?.[0];
+        if (!marker) break;
+        quoted.push({ text: text.slice(marker.length), start: start + marker.length });
+      }
+      i -= 1;
+      blocks.push({ kind: "quote", blocks: parseBlocks(quoted, counter) });
     } else if (line.trim() === "") {
       flush();
     } else {
-      paragraph.push(line.trim());
+      const text = line.trimStart();
+      const list = blocks.at(-1);
+      const entry = !paragraph && list?.kind === "list" ? list.items.at(-1) : undefined;
+      const afterBlank = textAt(i - 1)?.trim() === "";
+      // A wrapped line, or an indented paragraph after a blank line, still belongs to the list item.
+      if (entry && !afterBlank) entry.text = joinLine(entry.text, text);
+      else if (entry && /^\s{2}/.test(line)) entry.text = `${entry.text.trimEnd()}\n\n${text}`;
+      else paragraph = paragraph ? joinLine(paragraph, text) : text;
     }
   }
   flush();
@@ -184,61 +228,138 @@ export function parseMarkdown(source: string): Block[] {
  * offsets, so the index always means the checkbox on screen. An unknown index returns `md` unchanged.
  */
 export function toggleMarkdownTask(md: string, taskIndex: number): string {
-  for (const block of parseMarkdown(md)) {
-    if (block.kind !== "list") continue;
-    const task = block.items.find((item) => item.task?.index === taskIndex)?.task;
-    if (task) return `${md.slice(0, task.offset)}${task.checked ? " " : "x"}${md.slice(task.offset + 1)}`;
-  }
-  return md;
+  const find = (blocks: Block[]): Task | null => {
+    for (const block of blocks) {
+      const task = block.kind === "quote" ? find(block.blocks) : block.kind === "list" ? block.items.find((item) => item.task?.index === taskIndex)?.task : null;
+      if (task) return task;
+    }
+    return null;
+  };
+  const task = find(parseMarkdown(md));
+  return task ? `${md.slice(0, task.offset)}${task.checked ? " " : "x"}${md.slice(task.offset + 1)}` : md;
 }
 
 export type Inline =
   | { kind: "text" | "code" | "wikilink"; text: string }
-  | { kind: "strong" | "em"; children: Inline[] }
+  | { kind: "strong" | "em" | "strike"; children: Inline[] }
   | { kind: "link"; url: string; children: Inline[] };
 
-/** Emphasis content: code spans are atomic, so a `*` inside one never closes it. */
-const SPAN = "(?:`[^`]+`|[^`])*?";
-/** Leftmost match wins; at one position the order below decides. `_` needs word boundaries, so snake_case is plain text. */
-const INLINE = new RegExp(
+/** Everything except plain text. The leftmost match wins; at one position the order below decides. */
+const TOKEN = new RegExp(
   [
     String.raw`\\(?<escaped>[!-\/:-@\[-\x60\{-~])`,
     "(?<!`)(?<ticks>`+)(?!`)(?<code>[^]*?[^`])\\k<ticks>(?!`)",
     WIKILINK,
-    String.raw`\[(?<linkText>[^\]]+)\]\((?<url>https?:\/\/[^\)\s]+)\)`,
-    String.raw`\*\*(?!\s)(?<strong>${SPAN})(?<!\s)\*\*(?!\*)`,
-    String.raw`(?<![\p{L}\p{N}_])__(?!\s)(?<strongUnderscore>${SPAN})(?<!\s)__(?![\p{L}\p{N}_])`,
-    String.raw`\*(?![\s*])(?<em>${SPAN})(?<![\s*])\*(?!\*)`,
-    String.raw`(?<![\p{L}\p{N}_])_(?![\s_])(?<emUnderscore>${SPAN})(?<![\s_])_(?![\p{L}\p{N}_])`,
+    // Link or image: the text may hold code and one level of brackets, the address one level of parentheses and a title.
+    String.raw`!?\[(?<linkText>(?:\\[^]|\x60[^\x60]+\x60|\[[^\[\]]*\]|[^\[\]\\\x60])*)\]\(\s*<?(?<url>(?:[^()\s<>]|\([^()\s]*\))*)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)`,
+    String.raw`<(?<autolink>https?:\/\/[^\s<>]+)>`,
+    String.raw`(?<![\p{L}\p{N}])(?<bareUrl>https?:\/\/(?:[^\s<>\x60*|~«»“”]|~(?!~))+)`,
+    String.raw`(?<br><[bB][rR]\s*\/?>)`,
+    String.raw`(?<run>\*+|_+|~+)`,
   ].join("|"),
   "gu",
 );
 
-/** Inline code, bold, italic, http(s) links, `[[wikilinks]]` and backslash escapes. Other link schemes stay plain text. */
-export function parseInline(source: string): Inline[] {
+/** A run of `*`, `_` or `~` that may still open emphasis. */
+interface Run {
+  kind: "run";
+  char: string;
+  left: number;
+  opens: boolean;
+  closes: boolean;
+}
+
+/** GFM: sentence punctuation and an unbalanced `)` after a bare URL are not part of it. */
+function trimUrl(url: string): string {
+  let end = url.length;
+  let unbalanced = url.split(")").length - url.split("(").length;
+  while (/[?!.,:;'"_~…’\]]/.test(url.charAt(end - 1)) || (url[end - 1] === ")" && unbalanced > 0)) {
+    if (url[end - 1] === ")") unbalanced -= 1;
+    end -= 1;
+  }
+  return url.slice(0, end);
+}
+
+function pushNode<T extends Inline | Run>(out: (T | Inline)[], node: T | Inline): void {
+  const last = out.at(-1);
+  if (node.kind === "text" && last?.kind === "text") last.text += node.text;
+  else if (node.kind !== "text" || node.text) out.push(node);
+}
+
+/** Runs that found no partner are ordinary characters. */
+function settle(nodes: (Inline | Run)[]): Inline[] {
   const out: Inline[] = [];
-  const text = (value: string) => {
-    const last = out.at(-1);
-    if (last?.kind === "text") last.text += value;
-    else if (value) out.push({ kind: "text", text: value });
-  };
+  for (const node of nodes) pushNode(out, node.kind === "run" ? { kind: "text", text: node.char.repeat(node.left) } : node);
+  return out;
+}
+
+/** Stricter than CommonMark: `*` never takes half of `**`, so `**рейтинг A* и *.ts**` stays bold. Longer runs pair with any. */
+const canPair = (node: Inline | Run | undefined, run: Run) =>
+  node?.kind === "run" && node.char === run.char && (node.left === run.left || node.left > 2 || run.left > 2);
+
+/** Pairs `run` with the nearest openers before it, and keeps the rest as a possible opener. */
+function pushRun(out: (Inline | Run)[], run: Run): void {
+  while (run.closes && run.left > 0) {
+    let at = out.length - 1;
+    while (at >= 0 && !canPair(out[at], run)) at -= 1;
+    const opener = out[at];
+    if (opener?.kind !== "run") break;
+    const size = Math.min(opener.left, run.left, 2);
+    const children = settle(out.splice(at + 1));
+    opener.left -= size;
+    run.left -= size;
+    if (opener.left === 0) out.pop();
+    out.push({ kind: run.char === "~" ? "strike" : size === 2 ? "strong" : "em", children });
+  }
+  if (run.opens && run.left > 0) out.push(run);
+  else pushNode(out, { kind: "text", text: run.char.repeat(run.left) });
+}
+
+/**
+ * Inline code, bold, italic, strikethrough, links, bare URLs, `[[wikilinks]]`, `<br>` and backslash escapes.
+ * Only http(s) links are tappable; other links and images show their text, as in the Mac app.
+ */
+export function parseInline(source: string, insideLink = false): Inline[] {
+  const out: (Inline | Run)[] = [];
+  const text = (value: string) => pushNode(out, { kind: "text", text: value });
   let position = 0;
-  for (const match of source.matchAll(INLINE)) {
+  // `exec`, not `matchAll`: in Hermes the matches of `matchAll` have no `groups`, so all markup stayed raw on the phone.
+  // The recursion below shares `TOKEN`, so `lastIndex` is set before every step.
+  for (;;) {
+    TOKEN.lastIndex = position;
+    const match = TOKEN.exec(source);
+    if (!match) break;
     text(source.slice(position, match.index));
     position = match.index + match[0].length;
     const g = match.groups ?? {};
-    const strong = g.strong ?? g.strongUnderscore;
-    const em = g.em ?? g.emUnderscore;
+    const link = (url: string, children: Inline[]) => {
+      if (!insideLink && /^https?:\/\//i.test(url)) out.push({ kind: "link", url, children });
+      else for (const child of children) pushNode(out, child);
+    };
     if (g.escaped !== undefined) text(g.escaped);
-    else if (g.code !== undefined) out.push({ kind: "code", text: g.code });
+    else if (g.code !== undefined) out.push({ kind: "code", text: g.code.replace(/^ (.*\S.*) $/, "$1") });
     else if (g.slug !== undefined) out.push({ kind: "wikilink", text: g.label?.trim() || g.slug });
-    else if (g.url !== undefined) out.push({ kind: "link", url: g.url, children: parseInline(g.linkText ?? "") });
-    else if (strong) out.push({ kind: "strong", children: parseInline(strong) });
-    else if (em) out.push({ kind: "em", children: parseInline(em) });
-    else text(match[0]);
+    else if (g.url !== undefined) link(g.url, parseInline(g.linkText ?? "", true));
+    else if (g.autolink !== undefined) link(g.autolink, [{ kind: "text", text: g.autolink }]);
+    else if (g.bareUrl !== undefined) {
+      const url = trimUrl(g.bareUrl);
+      position = match.index + url.length;
+      link(url, [{ kind: "text", text: url }]);
+    } else if (g.br !== undefined) text("\n");
+    else if (g.run !== undefined) {
+      const char = g.run.charAt(0);
+      const before = source.charAt(match.index - 1);
+      const after = source.charAt(position);
+      // Looser than CommonMark: `**Label:**text` is bold here. `_` needs word boundaries, so snake_case is plain text.
+      const inWord = (neighbour: string) => char === "_" && /[\p{L}\p{N}]/u.test(neighbour);
+      const valid = char !== "~" || g.run.length === 2;
+      const opens = valid && /\S/.test(after) && !inWord(before);
+      const closes = valid && /\S/.test(before) && !inWord(after);
+      pushRun(out, { kind: "run", char, left: g.run.length, opens, closes });
+    }
   }
   text(source.slice(position));
-  return out;
+  return settle(out);
 }
 
 /** What the reader sees, without markup: column sizing and accessibility labels. */

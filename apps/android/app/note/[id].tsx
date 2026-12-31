@@ -5,7 +5,7 @@ import { Linking, Pressable, RefreshControl, ScrollView, Text, View } from "reac
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Markdown } from "../../src/components/Markdown";
 import { ProjectGlyph } from "../../src/components/ProjectGlyph";
-import { Badge, Button, Card, Empty, ErrorText, Field, Icon, IconButton, PropertyRow, PropertyTable, Sheet, TagList } from "../../src/components/ui";
+import { Badge, Button, Card, Empty, ErrorText, Field, Icon, PropertyRow, PropertyTable, Sheet, TagList, type IconName } from "../../src/components/ui";
 import {
   attachmentStatusLabel,
   cardStatusLabel,
@@ -55,6 +55,7 @@ export default function NoteScreen() {
   // `?edit=1` (New note) opens straight into the editor.
   const [editing, setEditing] = useState(edit === "1");
   const [promoting, setPromoting] = useState(promote === "1");
+  const [menu, setMenu] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const insets = useSafeAreaInsets();
@@ -65,6 +66,11 @@ export default function NoteScreen() {
   detailRef.current = detail;
   const taskSaveRef = useRef<Promise<void>>(Promise.resolve());
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+
+  // The error sits at the top; the task list, links or Save button that caused it may be far below.
+  useEffect(() => {
+    if (error) scrollRef.current?.scrollTo({ y: 0, animated: true });
+  }, [error]);
 
   const load = useCallback(async () => {
     try {
@@ -169,11 +175,7 @@ export default function NoteScreen() {
       failure = `Task not saved: ${errorMessage(e)}`;
     }
     showPendingBody(null);
-    if (failure) {
-      setError(failure);
-      // The error sits at the top; the task list may be far below it.
-      scrollRef.current?.scrollTo({ y: 0, animated: true });
-    }
+    if (failure) setError(failure);
   };
 
   // Trash right away, no confirm: Trash itself is the undo (restore from the Notes tab's Trash chip).
@@ -226,7 +228,8 @@ export default function NoteScreen() {
       />
       <ScrollView
         ref={scrollRef}
-        contentContainerStyle={styles.content}
+        // The dock covers the system bar inset, but it is hidden while editing.
+        contentContainerStyle={[styles.content, editing && { paddingBottom: space.xxl + insets.bottom }]}
         keyboardShouldPersistTaps="handled"
         refreshControl={
           <RefreshControl refreshing={refreshing} enabled={!editing} onRefresh={() => void refresh()} tintColor={colors.accent} />
@@ -285,11 +288,10 @@ export default function NoteScreen() {
                       <Pressable
                         key={link.id}
                         accessibilityRole="link"
+                        style={({ pressed }) => [styles.linkRow, pressed && { backgroundColor: colors.rowHover }]}
                         onPress={() => router.push({ pathname: "/note/[id]", params: { id: link.id } })}
                       >
-                        <Text style={styles.link} numberOfLines={2}>
-                          {link.title}
-                        </Text>
+                        <Text style={styles.link}>{link.title}</Text>
                       </Pressable>
                     ))}
                   </View>
@@ -346,60 +348,62 @@ export default function NoteScreen() {
 
         {detail.attachments.length > 0 ? (
           <Section title="Attachments" count={detail.attachments.length}>
-            {detail.attachments.map((attachment) => {
-              const status = attachmentStatusLabel[attachment.status];
-              return (
-                <Pressable
-                  key={attachment.id}
-                  accessibilityRole="button"
-                  style={({ pressed }) => [styles.item, pressed && { backgroundColor: colors.rowHover }]}
-                  onPress={() => {
-                    void (async () => {
-                      try {
-                        const url = await openAttachmentUrl(client, attachment.storage_path);
-                        await downloadAndOpen(url, attachment.filename).catch(() => Linking.openURL(url));
-                      } catch (e) {
-                        setError(errorMessage(e));
-                      }
-                    })();
-                  }}
-                >
-                  <View style={styles.itemHead}>
-                    <Icon name="paperclip" size={13} color={colors.textMuted} />
-                    <Text style={styles.itemTitle} numberOfLines={1}>
-                      {attachment.filename}
-                    </Text>
-                    <Text style={styles.itemMeta}>{formatBytes(attachment.bytes)}</Text>
-                    <Text style={[styles.itemMeta, { color: toneColor(colors, status.tone) }]}>{status.text}</Text>
-                  </View>
-                  {attachment.summary ? <Text style={styles.itemDetail}>{attachment.summary}</Text> : null}
-                  {attachment.error ? <ErrorText>{attachment.error}</ErrorText> : null}
-                </Pressable>
-              );
-            })}
+            <View style={styles.list}>
+              {detail.attachments.map((attachment, index) => {
+                const status = attachmentStatusLabel[attachment.status];
+                return (
+                  <Pressable
+                    key={attachment.id}
+                    accessibilityRole="button"
+                    style={({ pressed }) => [styles.listRow, index > 0 && styles.listDivider, pressed && { backgroundColor: colors.rowHover }]}
+                    onPress={() => {
+                      void (async () => {
+                        try {
+                          const url = await openAttachmentUrl(client, attachment.storage_path);
+                          await downloadAndOpen(url, attachment.filename).catch(() => Linking.openURL(url));
+                        } catch (e) {
+                          setError(errorMessage(e));
+                        }
+                      })();
+                    }}
+                  >
+                    <Icon name="paperclip" size={15} color={colors.textMuted} />
+                    <View style={styles.listText}>
+                      <Text style={styles.itemTitle} numberOfLines={2} ellipsizeMode="middle">
+                        {attachment.filename}
+                      </Text>
+                      <Text style={styles.itemMeta}>
+                        {formatBytes(attachment.bytes)} · <Text style={{ color: toneColor(colors, status.tone) }}>{status.text}</Text>
+                      </Text>
+                      {attachment.summary ? <Text style={styles.itemDetail}>{attachment.summary}</Text> : null}
+                      {attachment.error ? <ErrorText>{attachment.error}</ErrorText> : null}
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
           </Section>
         ) : null}
 
         {detail.links.length > 0 ? (
           <Section title="Connections" count={detail.links.length}>
-            {detail.links.map((link) => (
-              <Pressable
-                key={`${link.id}-${link.kind}-${link.direction}`}
-                accessibilityRole="link"
-                style={({ pressed }) => [styles.item, pressed && { backgroundColor: colors.rowHover }]}
-                onPress={() => router.push({ pathname: "/note/[id]", params: { id: link.id } })}
-              >
-                <View style={styles.itemHead}>
-                  <Text style={styles.arrow}>{link.direction === "out" ? "→" : "←"}</Text>
-                  <Text style={styles.itemTitle} numberOfLines={2}>
-                    {link.title}
-                  </Text>
-                  <Text style={[styles.itemMeta, styles.linkKind]} numberOfLines={1}>
-                    {linkGroupLabel(link.kind, link.direction)}
-                  </Text>
-                </View>
-              </Pressable>
-            ))}
+            <View style={styles.list}>
+              {detail.links.map((link, index) => (
+                <Pressable
+                  key={`${link.id}-${link.kind}-${link.direction}`}
+                  accessibilityRole="link"
+                  style={({ pressed }) => [styles.listRow, index > 0 && styles.listDivider, pressed && { backgroundColor: colors.rowHover }]}
+                  onPress={() => router.push({ pathname: "/note/[id]", params: { id: link.id } })}
+                >
+                  <Icon name={link.direction === "out" ? "arrow-up-right" : "arrow-down-left"} size={15} color={colors.textMuted} />
+                  <View style={styles.listText}>
+                    <Text style={styles.itemMeta}>{linkGroupLabel(link.kind, link.direction)}</Text>
+                    <Text style={styles.itemTitle}>{link.title}</Text>
+                  </View>
+                  <Icon name="chevron-right" size={16} color={colors.textFaint} />
+                </Pressable>
+              ))}
+            </View>
           </Section>
         ) : null}
 
@@ -412,7 +416,7 @@ export default function NoteScreen() {
                 <Card key={promotion.id} style={styles.boardCard}>
                   <View style={styles.itemHead}>
                     <Icon name="layers" size={14} color={labelColor} />
-                    <Text style={styles.itemTitle} numberOfLines={1}>
+                    <Text style={[styles.itemTitle, styles.flex]} numberOfLines={1}>
                       {promotion.card_status ? `Card · ${cardStatusLabel(promotion.card_status).text}` : "Tandem card"}
                     </Text>
                     <Badge label={label.text} color={labelColor} />
@@ -430,32 +434,84 @@ export default function NoteScreen() {
 
       {!editing ? (
         <View style={[styles.dock, { paddingBottom: space.md + insets.bottom }]}>
-          <Button label="Edit" icon="edit-2" disabled={cached} onPress={() => setEditing(true)} />
-          {trashed ? (
-            <Button label="Restore" icon="rotate-ccw" disabled={cached} busy={busy} accessibilityLabel="Restore from Trash" onPress={() => void setTrashed(false)} />
+          <Button label="Edit" icon="edit-2" style={styles.dockButton} disabled={cached} onPress={() => setEditing(true)} />
+          {trashed || archived ? (
+            <Button
+              label="Restore"
+              variant="primary"
+              icon="rotate-ccw"
+              style={[styles.dockButton, styles.flex]}
+              disabled={cached}
+              busy={busy}
+              accessibilityLabel={trashed ? "Restore from Trash" : "Restore from archive"}
+              onPress={() => void (trashed ? setTrashed(false) : save({ status: "active" }))}
+            />
           ) : (
-            <>
-              <Button
-                label={archived ? "Restore" : "Archive"}
-                icon={archived ? "rotate-ccw" : "archive"}
-                disabled={cached}
-                busy={busy}
-                accessibilityLabel={archived ? "Restore from archive" : "Archive note"}
-                onPress={() => void save({ status: archived ? "active" : "archived" })}
-              />
-              <IconButton icon="trash-2" size={touchLarge} color={colors.danger} accessibilityLabel="Move to Trash" onPress={() => !cached && !busy && void setTrashed(true)} />
-            </>
+            <Button
+              label="To board"
+              variant="primary"
+              icon="arrow-up-right"
+              style={[styles.dockButton, styles.flex]}
+              disabled={cached}
+              onPress={() => setPromoting(true)}
+            />
           )}
           <Button
-            label="To board"
-            variant="primary"
-            icon="arrow-up-right"
-            style={[styles.flex, { minHeight: touchLarge }]}
+            label="More"
+            icon="more-horizontal"
+            style={styles.dockButton}
             disabled={cached}
-            onPress={() => setPromoting(true)}
+            busy={busy}
+            accessibilityLabel="More actions"
+            onPress={() => setMenu(true)}
           />
         </View>
       ) : null}
+
+      <Sheet visible={menu} onClose={() => setMenu(false)}>
+        <Text style={styles.sectionTitle}>NOTE ACTIONS</Text>
+        <View>
+          {trashed || archived ? (
+            <ActionRow
+              icon="arrow-up-right"
+              label="Send to board"
+              hint="Create a Tandem card from this note"
+              disabled={cached || busy}
+              onPress={() => {
+                setMenu(false);
+                setPromoting(true);
+              }}
+            />
+          ) : (
+            <ActionRow
+              icon="archive"
+              label="Archive"
+              hint="Hide from the feed, keep the note"
+              disabled={cached || busy}
+              onPress={() => {
+                setMenu(false);
+                void save({ status: "archived" });
+              }}
+            />
+          )}
+          {trashed ? null : (
+            <View style={styles.dangerGroup}>
+              <ActionRow
+                icon="trash-2"
+                label="Move to Trash"
+                hint="Can be restored from Trash"
+                danger
+                disabled={cached || busy}
+                onPress={() => {
+                  setMenu(false);
+                  void setTrashed(true);
+                }}
+              />
+            </View>
+          )}
+        </View>
+        <Button label="Close" variant="ghost" onPress={() => setMenu(false)} />
+      </Sheet>
 
       <PromoteModal
         visible={promoting}
@@ -468,6 +524,40 @@ export default function NoteScreen() {
         }}
       />
     </View>
+  );
+}
+
+function ActionRow({
+  icon,
+  label,
+  hint,
+  danger = false,
+  disabled,
+  onPress,
+}: {
+  icon: IconName;
+  label: string;
+  hint: string;
+  danger?: boolean;
+  disabled: boolean;
+  onPress: () => void;
+}) {
+  const { colors } = useTheme();
+  const styles = useStyles();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [styles.action, pressed && { backgroundColor: colors.rowActive }, disabled && { opacity: 0.4 }]}
+    >
+      <Icon name={icon} size={17} color={danger ? colors.danger : colors.textMuted} />
+      <View style={styles.listText}>
+        <Text style={[styles.actionLabel, danger && { color: colors.danger }]}>{label}</Text>
+        <Text style={styles.actionHint}>{hint}</Text>
+      </View>
+    </Pressable>
   );
 }
 
@@ -599,17 +689,17 @@ function PromoteModal({
         </Text>
       ) : null}
       {targets?.kind === "ok" ? (
-        <View style={styles.targets}>
+        <View style={styles.list}>
           {targets.environments.map((env, index) => (
             <Pressable
               key={env.environment_key}
               accessibilityRole="button"
               disabled={busy !== null}
               onPress={() => void send(env.environment_key)}
-              style={({ pressed }) => [styles.target, index > 0 && styles.targetDivider, pressed && { backgroundColor: colors.rowActive }]}
+              style={({ pressed }) => [styles.listRow, index > 0 && styles.listDivider, pressed && { backgroundColor: colors.rowActive }]}
             >
               <Icon name="monitor" size={14} color={colors.textMuted} />
-              <View style={{ flex: 1 }}>
+              <View style={styles.listText}>
                 <Text style={styles.itemTitle}>{env.label ?? env.environment_key}</Text>
                 <Text style={styles.itemMeta}>
                   {env.environment_key}
@@ -646,17 +736,14 @@ const useStyles = makeStyles((colors, font) => ({
   section: { borderTopWidth: 1, borderTopColor: colors.border, paddingTop: space.md, gap: 2 },
   sectionHead: { flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 4 },
   sectionTitle: { fontFamily: monoFamily, fontSize: 10.5, letterSpacing: 1, color: colors.textMuted },
-  item: { paddingVertical: 9, paddingHorizontal: 2, borderBottomWidth: 1, borderBottomColor: colors.hairline, gap: 3 },
   itemHead: { flexDirection: "row", alignItems: "center", gap: 8 },
-  itemTitle: { flex: 1, minWidth: 0, fontSize: 14, fontWeight: "500", color: colors.text },
-  itemMeta: { fontFamily: monoFamily, fontSize: 11, color: colors.textFaint },
+  itemTitle: { fontSize: 14, lineHeight: 20, fontWeight: "500", color: colors.text },
+  itemMeta: { fontFamily: monoFamily, fontSize: 11, lineHeight: 16, color: colors.textMuted },
   // RN rows don't shrink children by default (flexShrink 0): long values must, or they push past the screen edge.
   shrink: { flexShrink: 1 },
-  linkKind: { flexShrink: 1, maxWidth: "40%", textAlign: "right" },
   boardCard: { padding: space.md, gap: 4, marginTop: 4 },
   boardMeta: { fontFamily: monoFamily, fontSize: 11, color: colors.textMuted, paddingLeft: 22 },
-  itemDetail: { fontSize: 12.5, lineHeight: 17, color: colors.textMuted, paddingLeft: 21 },
-  arrow: { fontFamily: monoFamily, fontSize: 13, color: colors.textMuted, width: 13 },
+  itemDetail: { fontSize: 12.5, lineHeight: 17, color: colors.textMuted },
   dock: {
     flexDirection: "row",
     gap: space.sm,
@@ -666,14 +753,21 @@ const useStyles = makeStyles((colors, font) => ({
     borderTopColor: colors.border,
     backgroundColor: colors.chrome,
   },
+  dockButton: { minHeight: touchLarge },
+  action: { flexDirection: "row", alignItems: "center", gap: 14, minHeight: 56, paddingVertical: 8, paddingHorizontal: 4, borderRadius: radius.sm },
+  actionLabel: { fontSize: 15, lineHeight: 20, fontWeight: "500", color: colors.text },
+  actionHint: { fontSize: 12.5, lineHeight: 17, color: colors.textMuted },
+  dangerGroup: { borderTopWidth: 1, borderTopColor: colors.input, marginTop: space.sm, paddingTop: space.sm },
   inlineRow: { flexDirection: "row", gap: space.sm },
   flex: { flex: 1 },
-  targets: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface, overflow: "hidden" },
-  target: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: space.md, minHeight: 52 },
-  targetDivider: { borderTopWidth: 1, borderTopColor: colors.border },
+  list: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface, overflow: "hidden" },
+  listRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: space.md, paddingVertical: 10, minHeight: 52 },
+  listText: { flex: 1, minWidth: 0, gap: 2 },
+  listDivider: { borderTopWidth: 1, borderTopColor: colors.border },
   alert: { flexDirection: "row", alignItems: "flex-start", gap: 8, borderRadius: radius.md, paddingHorizontal: space.md, paddingVertical: 10 },
   alertText: { flex: 1, fontSize: 13, lineHeight: 18 },
   lifecycle: { gap: 6, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface, padding: space.md },
   lifecycleHead: { flexDirection: "row", alignItems: "center", gap: 8 },
-  link: { fontSize: 14, color: colors.accent },
+  linkRow: { minHeight: 44, justifyContent: "center", borderRadius: radius.sm },
+  link: { fontSize: 14, lineHeight: 20, color: colors.accent },
 }));
